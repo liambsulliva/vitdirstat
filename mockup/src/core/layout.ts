@@ -36,11 +36,38 @@ interface FolderLayout {
 
 export interface LayoutOptions {
 	minTile: number;
+	/** Gap between siblings at each depth. Depth 0 is 0 because top-level frames share their outline. */
 	gutters: number[];
 	minFolder: number;
+	/** Padding inside a top-level frame, and the most it shrinks to on small frames. */
+	framePad: number;
+	/** Height of a top-level frame's label band. */
+	frameHeader: number;
 }
 
-export const DEFAULT_LAYOUT: LayoutOptions = { minTile: 3, gutters: [3, 2, 1, 1], minFolder: 5 };
+export const DEFAULT_LAYOUT: LayoutOptions = {
+	minTile: 3,
+	gutters: [0, 1, 1, 1],
+	minFolder: 5,
+	framePad: 4,
+	frameHeader: 22
+};
+
+/**
+ * Top-level tiles are frames, as in the Ghost Trick progress map: a 1 px outline on every edge
+ * (shared with the neighbour), a label band along the top and padding around the children.
+ * Returns the band's height, or 0 when the frame is too short to carry a label.
+ */
+export function frameHeader(t: Rect, opts: LayoutOptions = DEFAULT_LAYOUT): number {
+	const band = Math.min(opts.frameHeader, Math.floor(t.h / 5));
+	return band >= 18 && t.w >= 48 ? band : 0;
+}
+
+export function frameInner(t: Rect, opts: LayoutOptions = DEFAULT_LAYOUT): Rect {
+	const pad = Math.max(1, Math.min(opts.framePad, Math.floor(t.w / 8), Math.floor(t.h / 8)));
+	const top = frameHeader(t, opts) || pad;
+	return { x: t.x + 1 + pad, y: t.y + 1 + top, w: t.w - 1 - 2 * pad, h: t.h - 1 - top - pad };
+}
 
 /**
  * Keeps each folder's squarified layout once computed, relative to the folder, so zooming in only
@@ -131,7 +158,7 @@ function folderLayout(tree: Tree, sizes: Sizes, id: NodeId, w: number, h: number
 
 /**
  * Lays out `root` in `rect` (pixels). Children snap to whole pixels, files too small for a 3 px
- * tile merge into one block per folder, and gutters narrow with depth.
+ * tile merge into one block per folder, top-level tiles become frames, and deeper tiles sit 1 px apart.
  */
 export function layout(
 	tree: Tree,
@@ -184,15 +211,17 @@ export function layout(
 			}
 			firstTile.push(tiles.length);
 			const childTop = depth === 0 ? tiles.length : top;
+			const inner = depth === 0 ? frameInner(px, opts) : px;
 			const canOpen =
 				tree.isDir[child] &&
 				tree.children[child].length > 0 &&
-				px.w >= opts.minFolder &&
-				px.h >= opts.minFolder;
+				inner.w >= opts.minFolder &&
+				inner.h >= opts.minFolder;
 			tiles.push({ node: child, ...px, depth: depth + 1, top: childTop, isOpen: canOpen });
-			if (canOpen) visit(child, px, depth + 1, childTop);
+			if (canOpen) visit(child, inner, depth + 1, childTop);
 		}
 	};
-	visit(root, { ...rect }, 0, -1);
+	// One pixel short on the right and bottom, so the last frames' outlines stay on the map.
+	visit(root, { x: rect.x, y: rect.y, w: rect.w - 1, h: rect.h - 1 }, 0, -1);
 	return tiles;
 }

@@ -12,10 +12,10 @@
 </script>
 
 <header class="col-span-2 flex border-b border-line">
-	<div class="flex w-[700px] min-w-0 flex-col justify-between pt-3 pl-6">
+	<div class="flex w-[700px] min-w-0 flex-col justify-between pt-2 pl-6">
 		<div class="flex min-w-0 items-baseline gap-4 pr-6">
 			<span class="shrink-0 text-heading leading-none font-bold tracking-[-0.02em]">
-				VitDirStat<span class="text-brand">.</span>
+				VitDirStat
 			</span>
 			<nav
 				class="flex min-w-0 items-baseline overflow-hidden text-meta whitespace-nowrap text-muted"
@@ -37,7 +37,7 @@
 				<button
 					role="tab"
 					aria-selected={app.tab === tab.id}
-					class="h-[30px] border-b-2 text-body leading-none {app.tab === tab.id
+					class="h-[34px] border-b-2 pb-2.5 text-body leading-none {app.tab === tab.id
 						? 'border-fg font-bold text-fg'
 						: 'border-transparent text-muted hover:text-fg'}"
 					onclick={() => app.setTab(tab.id)}

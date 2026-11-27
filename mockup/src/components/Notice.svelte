@@ -17,14 +17,13 @@
 	<div class="flex flex-col gap-3 px-6 py-5">
 		{#if note && target !== undefined}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{app.tree().name[target]} is locked</h2>
-			<p class="text-body leading-snug">
-				<span class="font-bold">{note.lead}</span>
-				{#if note.holds}It holds <span class="break-all">{note.holds}</span>, which is{/if}
-				{note.category}{#if note.rule}&nbsp;(rule <code class="bg-card px-1">
-						{note.rule}
-					</code>){/if}.
-				{note.text}
+			<p class="text-body leading-snug"><span class="font-bold">{note.lead}</span> {note.text}</p>
+			<p class="text-meta text-muted">
+				{note.category}{#if note.rule}&nbsp;· rule <code>{note.rule}</code>{/if}
 			</p>
+			{#if note.holds}
+				<p class="text-small break-all text-muted">Contains {note.holds}</p>
+			{/if}
 		{:else}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{title}</h2>
 			{#each lines as line, i (i)}

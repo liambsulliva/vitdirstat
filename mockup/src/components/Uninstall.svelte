@@ -27,7 +27,7 @@
 		<h2 class="truncate text-title leading-none font-bold tracking-[-0.03em]">
 			Uninstall {overlay.name}
 		</h2>
-		<p class="shrink-0 pl-4 text-meta text-muted">The system uninstaller keeps LiveArea in step.</p>
+		<p class="shrink-0 pl-4 text-meta text-muted">Keeps LiveArea in sync.</p>
 	</div>
 	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 		{#each overlay.rows as row, i (i)}

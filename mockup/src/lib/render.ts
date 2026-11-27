@@ -4,10 +4,12 @@ import {
 	dominantCategory,
 	formatCount,
 	formatSize,
+	frameHeader,
 	layout,
 	paletteIndex,
 	type LayoutCache,
 	type NodeId,
+	type Rect,
 	type Sizes,
 	type Tile,
 	type Tree
@@ -150,47 +152,104 @@ export function tileSize(t: Tile, sizes: Sizes): number {
 	return t.small ? t.small.size : sizes.value[t.node];
 }
 
+function tileTextColour(fill: string, freed: boolean, tokens: ThemeTokens): string {
+	if (freed) return tokens.fg;
+	if (fill === tokens.greyed) return tokens.fgMuted;
+	return luminance(fill) > 0.3 ? '#0f0f0f' : '#ffffff';
+}
+
+/** Name over size, top-left with a 6 px inset, truncated at the tile's edge. */
+function drawTileLabel(ctx: CanvasRenderingContext2D, t: Rect, label: TileLabel, o: DrawOptions) {
+	if (t.w < 24 || t.h < 22) return;
+	ctx.font = `500 ${label.nameSize}px ${o.font}`;
+	const name = fit(ctx, label.name, t.w - 12);
+	if (!name) return;
+	ctx.fillStyle = label.colour;
+	ctx.fillText(name, t.x + 6, t.y + 6);
+	if (t.h < label.nameSize + 25) return;
+	ctx.font = `400 13px ${o.font}`;
+	const size = fit(ctx, label.size, t.w - 12);
+	if (size) ctx.fillText(size, t.x + 6, t.y + label.nameSize + 9);
+}
+
+interface TileLabel {
+	name: string;
+	size: string;
+	nameSize: number;
+	colour: string;
+}
+
 /** Draws the map in map pixels; the caller has already scaled the context. */
 export function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, o: DrawOptions): void {
 	ctx.fillStyle = o.tokens.bg;
 	ctx.fillRect(0, 0, frame.w, frame.h);
-	for (const t of frame.tiles) {
-		if (t.isOpen) continue;
-		const freed = !t.small && o.isFreed(t.node);
-		ctx.fillStyle = freed && o.hatch ? o.hatch : o.palette[tileColourIndex(t, o)];
-		ctx.fillRect(t.x, t.y, t.w, t.h);
-	}
 	ctx.textBaseline = 'top';
-	for (const i of frame.top) {
-		const t = frame.tiles[i];
-		if (t.w < 64 || t.h < 26) continue;
-		const fill = o.palette[tileColourIndex(t, o)];
+	const tileFill = (t: Tile) => {
 		const freed = !t.small && o.isFreed(t.node);
-		const name = tileName(t, o.tree);
-		const size = freed ? 'Freed' : formatSize(tileSize(t, o.sizes));
-		const showSize = t.h >= 44;
-		ctx.font = `500 15px ${o.font}`;
-		const nameText = fit(ctx, name, t.w - 12);
-		const nameW = ctx.measureText(nameText).width;
-		ctx.font = `400 13px ${o.font}`;
-		const sizeW = showSize ? ctx.measureText(size).width : 0;
-		if (t.isOpen || freed) {
-			ctx.fillStyle = freed ? o.tokens.card : fill;
-			ctx.fillRect(t.x, t.y, Math.min(t.w, Math.max(nameW, sizeW) + 12), showSize ? 44 : 26);
-		}
-		const textColour = freed
-			? o.tokens.fg
-			: fill === o.tokens.greyed
-				? o.tokens.fgMuted
-				: luminance(fill) > 0.3
-					? '#0f0f0f'
-					: '#ffffff';
-		ctx.fillStyle = textColour;
-		ctx.font = `500 15px ${o.font}`;
-		ctx.fillText(nameText, t.x + 6, t.y + 6);
-		if (showSize) {
-			ctx.font = `400 13px ${o.font}`;
-			ctx.fillText(size, t.x + 6, t.y + 25);
+		return freed && o.hatch ? o.hatch : o.palette[tileColourIndex(t, o)];
+	};
+	for (const t of frame.tiles) {
+		if (t.depth === 1) {
+			ctx.fillStyle = t.isOpen ? o.tokens.panel : tileFill(t);
+			ctx.fillRect(t.x + 1, t.y + 1, t.w - 1, t.h - 1);
+			ctx.fillStyle = o.tokens.frame;
+			ctx.fillRect(t.x, t.y, t.w + 1, 1);
+			ctx.fillRect(t.x, t.y + t.h, t.w + 1, 1);
+			ctx.fillRect(t.x, t.y, 1, t.h + 1);
+			ctx.fillRect(t.x + t.w, t.y, 1, t.h + 1);
+		} else if (!t.isOpen) {
+			ctx.fillStyle = tileFill(t);
+			ctx.fillRect(t.x, t.y, t.w, t.h);
 		}
 	}
+	for (const t of frame.tiles) {
+		const freed = !t.small && o.isFreed(t.node);
+		const size = freed ? 'Freed' : formatSize(tileSize(t, o.sizes));
+		if (t.depth === 1 && t.isOpen) {
+			const band = frameHeader(t);
+			if (!band) continue;
+			ctx.font = `400 13px ${o.font}`;
+			const sizeW = ctx.measureText(size).width;
+			ctx.font = `600 15px ${o.font}`;
+			const room = t.w - 13 - sizeW - 10;
+			const name = fit(ctx, tileName(t, o.tree), room > 40 ? room : t.w - 13);
+			if (!name) continue;
+			ctx.fillStyle = o.tokens.fg;
+			const baseline = t.y + 1 + Math.floor((band - 15) / 2);
+			ctx.fillText(name, t.x + 7, baseline);
+			if (room > 40) {
+				ctx.font = `400 13px ${o.font}`;
+				ctx.fillStyle = o.tokens.fgMuted;
+				ctx.fillText(
+					size,
+					t.x + 7 + ctx.measureText(' ').width + measureAt(ctx, name, `600 15px ${o.font}`),
+					baseline + 2
+				);
+			}
+			continue;
+		}
+		if (t.isOpen || t.depth > 2) continue;
+		const fill = o.palette[tileColourIndex(t, o)];
+		const inset = t.depth === 1 ? 1 : 0;
+		const box = { x: t.x + inset, y: t.y + inset, w: t.w - inset, h: t.h - inset };
+		drawTileLabel(
+			ctx,
+			box,
+			{
+				name: tileName(t, o.tree),
+				size,
+				nameSize: t.depth === 1 ? 15 : 13,
+				colour: tileTextColour(fill, freed, o.tokens)
+			},
+			o
+		);
+	}
+}
+
+function measureAt(ctx: CanvasRenderingContext2D, text: string, font: string): number {
+	const before = ctx.font;
+	ctx.font = font;
+	const w = ctx.measureText(text).width;
+	ctx.font = before;
+	return w;
 }

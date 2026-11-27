@@ -11,6 +11,10 @@ export interface ThemeTokens {
 	greyed: string;
 	unscanned: string;
 	tileText: string;
+	/** Fill of a top-level frame, which also shows through the 1 px gaps between its tiles. */
+	panel: string;
+	/** Outline of a top-level frame. */
+	frame: string;
 }
 
 export const TOKENS: Record<Theme, ThemeTokens> = {
@@ -22,7 +26,9 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		card: '#151515',
 		greyed: '#262626',
 		unscanned: '#333333',
-		tileText: '#0f0f0f'
+		tileText: '#0f0f0f',
+		panel: '#1a1a1a',
+		frame: '#6e6e6e'
 	},
 	light: {
 		bg: '#ffffff',
@@ -32,7 +38,9 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		card: '#f0f0f0',
 		greyed: '#cccccc',
 		unscanned: '#dddddd',
-		tileText: '#ffffff'
+		tileText: '#ffffff',
+		panel: '#f0f0f0',
+		frame: '#9a9a9a'
 	}
 };
 

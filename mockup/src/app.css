@@ -11,7 +11,6 @@
 	--card: #151515;
 	--control-hover: #2a2a2a;
 	--greyed: #262626;
-	--brand: #ff8400;
 	--ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 	color-scheme: dark;
 }
@@ -36,7 +35,6 @@
 	--color-card: var(--card);
 	--color-hover: var(--control-hover);
 	--color-greyed: var(--greyed);
-	--color-brand: var(--brand);
 	--text-display: 40px;
 	--text-title: 28px;
 	--text-heading: 22px;

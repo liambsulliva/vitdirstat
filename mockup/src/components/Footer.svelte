@@ -55,13 +55,34 @@
 		{#if app.scanProgress !== null}
 			<span class="text-muted">Scanning {Math.round(app.scanProgress * 100)}%</span>
 		{:else}
-			<span class="text-muted">Scanned {status.date}</span>
+			<span class="flex items-center gap-1.5 self-center text-muted">
+				Scanned {status.date}
+				<button
+					class="flex size-[28px] items-center justify-center hover:text-fg"
+					aria-label="Rescan"
+					title="Rescan"
+					onclick={() => app.rescan()}
+				>
+					<svg
+						viewBox="0 0 24 24"
+						class="size-[16px]"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="square"
+						aria-hidden="true"
+					>
+						<path d="M20 12a8 8 0 1 1-2.34-5.66" />
+						<path d="M20 4v5h-5" />
+					</svg>
+				</button>
+			</span>
 		{/if}
 		<span>{status.free}</span>
 	</div>
 	{#if app.scanProgress !== null}
 		<div
-			class="absolute bottom-0 left-0 h-[3px] bg-brand"
+			class="absolute bottom-0 left-0 h-[3px] bg-fg"
 			style="width: {app.scanProgress * 100}%"
 			role="progressbar"
 			aria-label="Scan progress"

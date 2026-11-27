@@ -53,11 +53,9 @@ export function protectionNote(
 					? 'Caution.'
 					: '';
 	let text = rule?.explain ?? '';
-	if (level === 'managed' && !rule?.explain)
-		text =
-			'Uninstall removes it through the system, so LiveArea and the app database stay in step.';
-	if (level === 'caution' && !text) text = 'There is no undo once it is deleted.';
-	if (level === 'safe') text = 'Safe to delete. Nothing depends on it.';
+	if (level === 'managed' && !rule?.explain) text = 'Use Uninstall so LiveArea stays in sync.';
+	if (level === 'caution' && !text) text = 'Deleting it is permanent.';
+	if (level === 'safe') text = 'Nothing depends on it.';
 	return {
 		level,
 		lead,
@@ -69,7 +67,5 @@ export function protectionNote(
 }
 
 export function noteSentence(note: ProtectionNote): string {
-	const where = note.holds ? `It holds ${note.holds}, which is ${note.category}` : note.category;
-	const rule = note.rule ? ` (rule ${note.rule})` : '';
-	return `${note.lead} ${where}${rule}. ${note.text}`.trim();
+	return `${note.lead} ${note.text}`.trim();
 }

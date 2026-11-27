@@ -341,8 +341,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'managed',
 		owner: 'tid',
 		part: 'base',
-		explain:
-			'Uninstall removes it through the system, so LiveArea and the app database stay in step.'
+		explain: 'Use Uninstall so LiveArea stays in sync.'
 	},
 	{
 		id: 'psm',
