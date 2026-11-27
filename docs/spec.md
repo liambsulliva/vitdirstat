@@ -1,0 +1,335 @@
+# VitDirStat spec
+
+VitDirStat is a disk usage analyzer for the PS Vita. It scans the Vita's storage devices and draws them as a block treemap, in the tradition of WinDirStat and GrandPerspective, with a flat, square-edged look taken from the Swiss design of [liambsullivan.com](https://liambsullivan.com). It is written in Rust.
+
+This spec records the decisions made before the first line of code. `docs/research.md` has the research behind them.
+
+## Why another storage app
+
+Three Vita apps show storage use today, and none of them draws a treemap.
+
+- [Vita Storage Manager](https://github.com/StaticLift/vita-storage-manager) has 8 fixed categories, scans ux0 only, has no folder browser and no touch input. Its "System & Other" bucket is whatever is left over, and it can't be opened.
+- [Free Space Analyzer](https://theherogac00.itch.io/freespaceanalyzer) is a folder list. Its extension filters miscount: `.bin` catches every homebrew `eboot.bin`, and Vita games don't count as games.
+- [PSV Cleaner](https://github.com/theheroGAC/PSV-Cleaner) has a storage screen that sorts files by root folder name only.
+
+VitDirStat's advantages:
+
+1. A block treemap of every mounted device, plus a combined view.
+2. Categories decided by ordered, editable rules, with subtypes and per-title overrides, so the user decides what counts as a game, an app or media.
+3. A Library view that groups a title's base app, update, DLC, mods, data and saves into one block, across devices.
+4. Tapping a type in the legend greys out everything else in the treemap.
+5. Full touch and full button control.
+6. Safe deletion with a reason shown for every locked item, and uninstall through the system's promoter so LiveArea stays consistent.
+
+## Platform and stack
+
+| Item | Choice |
+|---|---|
+| Title ID | `VDST00001` |
+| Language | Rust, std, `nightly-2026-06-01` with `rust-src` |
+| Build | cargo-vita 0.2.2, VitaSDK, `cargo vita build vpk --release` |
+| Graphics | SDL2 from vdpm (2.32.8) through rust-sdl2 0.38, drawing on the GPU |
+| Fallback graphics | software framebuffer through `sceDisplay` |
+| Text | the Vita's system font (PGF/PVF) for now; revisit custom fonts later |
+| Scanner | raw `sceIoDopen` / `sceIoDread`, on worker threads |
+| App data | `ux0:data/VitDirStat/` (cache, `rules.toml`, `settings.toml`, `reports/`, `log.txt`) |
+| Permissions | unsafe homebrew (`vita_make_fself_flags = []`); needed for ur0, other devices, devctl and the promoter |
+
+Constraints the research found:
+
+- `std::fs` reports wrong sizes for files of 2 GiB or more on this target, because newlib's `off_t` is 32-bit. The scanner must read sizes from `SceIoStat` through `sceIoDread`, which also saves one stat call per entry.
+- cargo-vita sets `RUSTFLAGS` itself, so link arguments go in `build.rs`, not `.cargo/config.toml`.
+- Free, total and cluster size per device come from `sceIoDevctl(dev, 0x3001)`. In safe mode that call fails, and the app should tell the user to enable unsafe homebrew.
+- Walk the tree iteratively, never recursively, and set the main thread stack and newlib heap size explicitly.
+
+### Workspace layout
+
+```
+crates/vitdirstat-core   pure Rust, no I/O; tested on the host, later compiled to wasm
+crates/vitdirstat        the Vita app: scanner, SDL2 frontend, input, devices, promoter
+mockup/                  Vite + TypeScript + Svelte 5 web mockup
+docs/                    spec, research
+```
+
+`vitdirstat-core` holds the tree arena, the squarified layout, the classification rules engine, the `param.sfo` parser, the title ownership pass, the size formatting, and a `DirSource` trait the scanner drives. It has no `std::fs`, no threads and no clock, so the same code runs in host tests, on the Vita and in WebAssembly.
+
+## Screens and navigation
+
+The screen is 960×544.
+
+```
+┌──────────────────────────────────────────┬───────────────────┐
+│ VitDirStat.  ux0: / data / gtasa         │  ux0  uma0  ur0  All
+│ Folders   Library                        │                   │
+├──────────────────────────────────────────┼───────────────────┤
+│                                          │ gtasa             │
+│                                          │ 2.41 GB · 9.8%    │
+│            treemap ~700×440              │ Games › Port      │
+│                                          │ ───────────────── │
+│                                          │ ■ Games   41.2 GB │
+│                                          │ ■ Apps     6.1 GB │
+│                                          │ ■ Media    3.0 GB │
+│                                          │ ■ Saves    0.4 GB │
+│                                          │ ■ Cruft    1.1 GB │
+├──────────────────────────────────────────┴───────────────────┤
+│ × Open  ○ Up  △ View  □ Mark  START Menu        18.3 GB free │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- **Header.** The wordmark "VitDirStat." (the full stop in #ff8400), a breadcrumb path in the current tab, the two tabs, and the device switcher: every mounted storage device plus "All".
+- **Main area.** The current tab's view.
+- **Sidebar.** Details of the selection (name, size, share of the current view, category › subtype, owner, protection), then the legend.
+- **Footer.** Button hints on the left and free space on the right. During a scan, a progress bar runs along the bottom edge.
+
+### Tabs
+
+L and R switch between two tabs.
+
+- **Folders** is the real directory tree of the current device.
+- **Library** groups storage by owning title: category, then title, then the title's parts (base, update, DLC, mods, data, saves). Things that can't be tied to a title go in an "Unassigned" block inside their category. Titles span devices, so a game on ux0 with data on uma0 is one block.
+
+### Views
+
+△ cycles the main area of the current tab through three views. The sidebar stays the same in each.
+
+1. **Map**, the treemap.
+2. **Largest**, a ranked list of what the tab contains. In Folders it lists files and folders by size. In Library it lists titles by their combined size.
+3. **Marked**, the delete queue for this tab, with a total and the delete action.
+
+The legend highlight greys out non-matching rows in the lists the same way it greys out tiles.
+
+### Devices
+
+- Every mounted user storage device gets its own treemap: ux0, uma0, imc0, xmc0, grw0.
+- ur0 is shown, and locked.
+- "All" puts each device in as one top-level tile.
+- os0, vs0, vd0, tm0, ud0, sa0, pd0, gro0 and the debug devices are hidden. gro0 (game card, read-only) counts toward its title in Library but is never deletable.
+
+## Treemap
+
+### Layout
+
+- Squarified (Bruls, Huizing and van Wijk), with each folder's children sorted by size once when the scan finishes.
+- Rectangles snap to whole pixels. The minimum tile is 3 px. Files below that merge into one "N small files" block per folder, so no area is left blank.
+- Going into a folder uses snap-zoom. The folder's rectangle stretches to fill the map, so nothing already on screen moves, and only the newly visible deeper levels are laid out.
+- Selection works one level at a time. The current folder's children are the selectable tiles. Deeper levels are drawn inside them for texture and context but can't be selected until you go in.
+
+### Rendering
+
+Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bloom or glow.
+
+- Flat fills in the category colour, or a subtype step of it.
+- Gutters between tiles narrow with depth: 3, 2, 1, 1 px in the background colour. Gutters stop once a folder rectangle is under about 5 px.
+- Square corners everywhere.
+- The selection is a 2 px outline in the foreground colour, inset by 2 px.
+- Labels sit flush top-left in a tile with a 6 px inset, name over size, and are hidden when the tile is narrower than about 64 px.
+- The CPU draws the map into a 960×544 paletted (P8) texture whenever the layout changes. The same pass fills a hit-test buffer that maps each pixel to its item. Each frame the GPU draws that texture plus the overlays: selection, labels, cursor. Greying out other types only rewrites the 256-entry palette, so it's instant and can fade over a few frames.
+- Freed space after a delete shows as hatched tiles until the next rescan.
+
+### Legend
+
+- Seven categories, each with a total size. Each row expands to its subtypes.
+- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#262626 in dark mode), and the gutters stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
+- Soloing a subtype greys out the rest of its category too.
+- "Show only" (in the Start menu) lays the map out again with only the soloed type's files. The grey-out keeps the layout; "Show only" changes it.
+
+## Categories and colours
+
+The categories use liambsullivan.com's section colours at full strength. Subtypes are lighter and darker steps of their category's colour.
+
+| Category | Site token | Dark | Light | Subtypes |
+|---|---|---|---|---|
+| Games | engineering | #81d7a5 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
+| Apps | career | #7baeff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
+| Media | design | #e99af7 | #c800e0 | video, music, pictures |
+| Saves | photography | #f5cf77 | #957000 | Vita save, PSP save, savestate |
+| System | walnut | #cea580 | #5c3a21 | licence, plugins, database, system files |
+| Cruft | writing | #ffa581 | #e8360a | temp, crash dump, partial download, installer, orphan |
+| Other | rail grey | #8a8a8a | #5a5a5a | |
+
+PNC orange from the site is unused, because it sits too close to the writing red-orange and to the #ff8400 brand orange. #ff8400 appears only in the wordmark's full stop and the scan progress bar.
+
+In settings, categories can be renamed and switched off. A category that's off sends its files to the next rule that matches.
+
+## Classification rules
+
+Rules live in `ux0:data/VitDirStat/rules.toml`, and the app ships a default set. The app reloads the file on rescan.
+
+- Rules are ordered, and the first match decides the category.
+- Protection is decided separately: the strictest level among all matching rules wins. Editing or reordering rules can't remove protection by accident.
+- A rule can match on a path glob (case-insensitive, `{dev}` expands to every user storage device, `{TID}` captures a title ID segment), extension, title ID pattern, `param.sfo` CATEGORY, the owning title's kind (retail, homebrew, Adrenaline bubble), and files present in the folder.
+- Each "never" rule carries a plain explanation that the app shows when the user tries to delete a match.
+- On the device, the settings screen lists the built-in rules with on/off switches, and "Reclassify as…" in the Start menu adds a per-title or per-folder override. Writing new glob rules happens in the file.
+
+Signals the default rules use (details and sources in `docs/research.md`):
+
+- `ux0:app/<TID>` with `menucolor.bin` is an Adrenaline bubble.
+- `CONTENT_ID` starting with `HB0001-`, or an all-zero `sce_sys/package/work.bin`, is homebrew.
+- `sce_pfs/`, a licence in `ux0:license/app/<TID>`, or a retail title ID (`PCS[A-H]\d{5}`, `V[CL](JS|JM|AS)\d{5}`) is retail.
+- `PCSI\d{5}` is a first-party app. `NPXS\d{5}` is system.
+- PSP and PS1 titles live in `pspemu/ISO` and `pspemu/PSP/GAME`; IDs and `EBOOT.PBP` SFO data tell them apart.
+- ROM extensions count as games anywhere. Ambiguous extensions (`.bin`, `.zip`, `.7z`, `.img`) count only inside a ROM folder.
+- Known port and emulator folders under `ux0:data` (gtasa, Bully, maxpayne, gta3, xash3d, Quake, retroarch, DaedalusX64 and others) map to their categories and owners through an editable table.
+
+## Ownership (Library tab)
+
+1. Build a title table from every device's `app/*/sce_sys/param.sfo`, `ur0:app`, gro0, `ur0:shell/db/app.db` (read-only, through the system SQLite), `pspemu/PSP/GAME` and `pspemu/ISO`.
+2. Attribute by path: `app`, `patch`, `appmeta`, `rePatch`, `reAddcont`, `addcont`, `psm`, `cache`, `license` and `grw0` folders named `<TID>` go to that title.
+3. Saves map through `INSTALL_DIR_SAVEDATA` (or the title ID) and its `_ADD_x` variants. A save claimed by no title is an orphan save.
+4. `ux0:data/<folder>` matches through the editable table, then a folder named after an installed title ID, then a fuzzy match on title names with a confidence score. Anything left is "unowned data".
+5. A title in app.db or gro0 with no `ux0:app` folder is a game card title; its update and saves are not orphans.
+
+## Scanning
+
+- On launch the app shows the cached scan straight away, stamped with its date. If the device's free space differs from the cached value, it shows "Card changed since last scan. Rescan?" It never rescans on its own.
+- A scan updates the treemap live, two to four times a second. The total stays fixed at the device's used space, and a grey "not scanned yet" block shrinks as the scan runs. A progress bar runs along the bottom edge of the screen.
+- Sizes default to space on disk: each file rounded up to the device's cluster size. Settings can switch to logical bytes, and the detail panel shows both.
+- The cache is a binary snapshot written atomically (`.tmp` then rename). Deletes made in the app update it directly.
+- Worker threads read whole directories with `sceIoDread`, close each handle before going deeper, and share a small queue. Benchmark one to three workers on hardware before fixing the number.
+- While scanning, the app keeps a heap of the largest files for the Largest view.
+
+## Controls
+
+× and ○ swap automatically on units whose system setting makes ○ confirm (`SCE_SYSTEM_PARAM_ID_ENTER_BUTTON`).
+
+| Button | Treemap or list focused | Sidebar focused |
+|---|---|---|
+| D-pad | move between tiles spatially (or rows in a list) | move through legend rows |
+| × | go into folder, or open file details | solo that type |
+| ○ | up one level | clear highlight, focus back to the main area |
+| △ | cycle view: Map, Largest, Marked | same |
+| □ | mark or unmark for deletion | mark everything of this type in the view |
+| L / R | previous or next tab | same |
+| Select | move focus between main area and sidebar | same |
+| Start | menu | same |
+| Left stick | free cursor that selects the tile under it | scroll |
+
+D-pad movement in the treemap uses a virtual cursor, as GrandPerspective does: the cursor keeps its position on the other axis, steps 1 px past the selected tile's edge, and selects whatever tile the hit-test buffer has there, skipping gutters.
+
+Front touch:
+
+- Tap a tile to select it. Tap it again to go in.
+- Pinch out to go in, pinch in to go up. A two-finger tap also goes up.
+- Long-press a tile to open the Start menu for it.
+- Tap a legend row to solo that type; tap again to clear.
+- Tap a tab or device in the header to switch to it.
+
+The rear touchpad moves a hover crosshair that shows details live. It never selects or deletes, and touches near its edges are ignored.
+
+The PSTV gets the same button map without touch.
+
+### Start menu
+
+```
+┌ gtasa · 2.41 GB · Games › Port ──────┐
+│ Details                              │
+│ Mark for deletion                    │
+│ Delete…  /  Uninstall…               │
+│ Reclassify as…                       │
+│ Show only Games                      │
+├──────────────────────────────────────┤
+│ Device   ux0  uma0  ur0  All         │
+│ Rescan                               │
+│ Export report                        │
+│ Settings                             │
+└──────────────────────────────────────┘
+```
+
+The top half follows the current selection. A locked item still lists Delete, greyed out, with its reason underneath.
+
+## Deleting
+
+Four protection levels:
+
+| Level | Examples | Behaviour |
+|---|---|---|
+| Never | `tai`, `id.dat`, `license`, `nonpdrm`, `ur0:shell`, `ur0:user`, system partitions | Can't be marked. Shows a lock and the rule's explanation. |
+| Managed | `app/<TID>`, `appmeta/<TID>`, `psm`, themes | Routed to Uninstall. |
+| Caution | saves, patches, DLC, ROMs, media, port data | Deletable, with a warning line. |
+| Safe | `temp`, crash dumps, `data/pkg`, leftover `.vpk` files, stale partial downloads | Deletable without a warning. |
+
+A lock explanation names the category, the rule and the consequence. For example:
+
+> Locked. System › Plugins (rule `tai`). HENkaku loads your plugins from `ux0:tai`. Deleting it makes HENkaku fall back to `ur0:tai`, so your plugins stop loading and your setup changes.
+
+Flow:
+
+1. Mark items with □ or from the Start menu. The Marked view lists them with sizes and a total.
+2. Choose Delete. The confirm screen lists what goes and any warnings.
+3. Hold × for 1.5 seconds (adjustable in settings) to confirm. There's no undo, because the Vita has no trash.
+4. Freed space shows as hatched tiles, and the cache updates.
+
+### Uninstall
+
+Started from a title in Library, or from a `ux0:app` folder. A checklist shows the base app (always on), update, DLC, rePatch and reAddcont, data folders and saves. Data folders show how sure the match is; only sure matches start ticked. Saves start unticked.
+
+It runs `sceAppMgrDestroyOtherApp`, loads PAF and the promoter, calls `scePromoterUtilityDeletePkg(titleid)`, then unloads them, as VitaShell does. Afterwards the app rechecks `patch`, `addcont`, `appmeta`, `license` and saves for that title and reports what's left. Before 0.4 ships, a hardware test must show exactly what `scePromoterUtilityDeletePkg` removes.
+
+## Export
+
+"Export report" writes the current scan to `ux0:data/VitDirStat/reports/<date>.md` (readable summary) and `<date>.csv` (path, size, category, subtype, owner).
+
+## Settings
+
+- Theme: dark (default) or light.
+- Size metric: space on disk (default) or logical bytes.
+- Categories: rename, switch on or off.
+- Built-in rules: switch on or off.
+- Hold-to-confirm length.
+- Motion off.
+- Rear touchpad on or off.
+- Clear cache.
+
+## Visual design
+
+Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded cards, pills, centred titles and spring motion.
+
+| Token | Dark | Light |
+|---|---|---|
+| bg | #0f0f0f | #ffffff |
+| fg | #ffffff | #000000 |
+| fg-muted | #b5b5b5 | #3a3a3a |
+| border | #333333 | #cccccc |
+| card | #151515 | #f0f0f0 |
+| control-hover | #2a2a2a | #d0d0d0 |
+| greyed tile | #262626 | #cccccc |
+| brand | #ff8400 | #ff8400 |
+
+- Hierarchy comes from size and weight, not caps or tracking. Text is flush left and ragged right; sizes and dates hang at the right edge.
+- 1px hairlines in the border colour. Square corners on tiles and panels.
+- Spacing scale 4, 8, 12, 16, 24, 32, 48 px. 24 px outer margins. Touch targets at least 44 px.
+- Type scale at 960×544: display 40, title 28, heading 22, body 18, meta 15, small 13.
+- Motion: 150 ms for selection, 200 ms for zoom, eased `cubic-bezier(0.22, 1, 0.36, 1)`. A setting turns motion off.
+
+## Mockup
+
+`mockup/` is a Vite, TypeScript and Svelte 5 app that shows how the finished app will look and behave. It serves over Tailscale for testing on a phone.
+
+- An exact 960×544 frame, scaled to fit the window.
+- Zen Kaku Gothic New (Google Fonts) stands in for the Vita system font, and the mockup says so.
+- Screens: Folders and Library tabs, each with Map, Largest and Marked views; legend highlight and "Show only"; live scan with the progress bar; the Start menu with context actions and the device switcher; delete confirm with hold-to-confirm and lock explanations; uninstall checklist; settings; All storage.
+- Keyboard: arrow keys for the D-pad, Z for ×, X for ○, S for △, A for □, Q and W for L and R, Shift for Select, Enter for Start. Touch and mouse work as on the Vita's front screen.
+- Data: a made-up fixture in the repo, modelled on a modded card. A local snapshot of a real card (`mockup/data/local/`, gitignored) replaces it when present.
+- The first version lays out the treemap in TypeScript, shaped like the planned Rust API. The "wasm mockup" milestone replaces that with `vitdirstat-core` compiled to WebAssembly.
+
+## Milestones
+
+Each 0.x tag publishes a GitHub pre-release. 1.0 is the first full release.
+
+| Milestone | Scope |
+|---|---|
+| 0.1 Scan and treemap | Device list and free space, scanner, cache, Folders tab with Map and Largest, D-pad and touch navigation, export. Read-only. |
+| 0.2 Library and rules | Rules engine and default rules, categories and legend highlight, Show only, Library tab, ownership pass, settings. |
+| 0.3 Delete | Protection levels, lock explanations, Marked view, delete flow, hatched freed space, cache updates. |
+| 0.4 Uninstall | Promoter-based uninstall with checklist and leftover report, after the hardware test. Tag 1.0 once it passes on hardware. |
+| Wasm mockup | Compile `vitdirstat-core` to WebAssembly and drive the mockup's layout and classification from it. |
+
+## Open questions for hardware
+
+- How much faster `sceIoDread` is than `std::fs::read_dir`, and how many scan workers help.
+- Which `ux0:` path spelling works for writes (`ux0:data/...` or `ux0:/data/...`).
+- SDL2 frame time with a full-screen P8 texture and overlays.
+- What `scePromoterUtilityDeletePkg` removes besides `app/<TID>`.
+- Whether `sceIoDevctl` free space on ux0 excludes a system reserve.
+- Whether reading `ur0:shell/db/app.db` read-only is safe while SceShell runs.
+- Whether `VDST00001` is free on VitaDB.

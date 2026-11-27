@@ -1,0 +1,8 @@
+/target
+node_modules/
+dist/
+*.vpk
+*.velf
+*.self
+mockup/data/local/
+.DS_Store
