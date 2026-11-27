@@ -170,8 +170,6 @@ impl App {
         self.fill(Rect::new(0, HEADER_H - 1, SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(0, MAP.bottom(), SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(SIDEBAR.x, SIDEBAR.y, 1, SIDEBAR.h), palette::BORDER);
-        // Wordmark stand-in: the brand full stop.
-        self.fill(Rect::new(MARGIN, 20, 8, 8), palette::BRAND);
 
         let x = SIDEBAR.x + MARGIN;
         let width = SIDEBAR.w - 2 * MARGIN;

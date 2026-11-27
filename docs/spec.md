@@ -59,7 +59,7 @@ The screen is 960×544.
 
 ```
 ┌──────────────────────────────────────────┬───────────────────┐
-│ VitDirStat.  ux0: / data / gtasa         │  ux0  uma0  ur0  All
+│ VitDirStat   ux0: / data / gtasa         │  ux0  uma0  ur0  All
 │ Folders   Library                        │                   │
 ├──────────────────────────────────────────┼───────────────────┤
 │                                          │ gtasa             │
@@ -72,14 +72,14 @@ The screen is 960×544.
 │                                          │ ■ Saves    0.4 GB │
 │                                          │ ■ Cruft    1.1 GB │
 ├──────────────────────────────────────────┴───────────────────┤
-│ × Open  ○ Up  △ View  □ Mark  START Menu        18.3 GB free │
+│ × Open  ○ Up  △ View  □ Mark  START   Scanned 27 Nov ⟳ 18.3 GB │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-- **Header.** The wordmark "VitDirStat." (the full stop in #ff8400), a breadcrumb path in the current tab, the two tabs, and the device switcher: every mounted storage device plus "All".
+- **Header.** The wordmark "VitDirStat", a breadcrumb path in the current tab, the two tabs, and the device switcher: every mounted storage device plus "All".
 - **Main area.** The current tab's view.
 - **Sidebar.** Details of the selection (name, size, share of the current view, category › subtype, owner, protection), then the legend.
-- **Footer.** Button hints on the left and free space on the right. During a scan, a progress bar runs along the bottom edge.
+- **Footer.** Button hints on the left. On the right, the scan date with a rescan icon, then free space. During a scan, a progress bar in the foreground colour runs along the bottom edge.
 
 ### Tabs
 
@@ -119,17 +119,17 @@ The legend highlight greys out non-matching rows in the lists the same way it gr
 Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bloom or glow.
 
 - Flat fills in the category colour, or a subtype step of it.
-- Gutters between tiles narrow with depth: 3, 2, 1, 1 px in the background colour. Gutters stop once a folder rectangle is under about 5 px.
+- Dividers follow the [Ghost Trick progress map](https://liambsulliva.github.io/ghost-trick-vita/). Each top-level tile is a frame: a 1 px outline (#6e6e6e dark, #9a9a9a light) shared with its neighbours, a dark panel fill (#1a1a1a dark, #f0f0f0 light), a 22 px label band along the top with the name and size, and up to 4 px of padding around its children. Inside a frame, tiles at every depth sit 1 px apart, and the panel shows through the gaps. Frames too short for a label band use the padding on all four sides.
 - Square corners everywhere.
 - The selection is a 2 px outline in the foreground colour, inset by 2 px.
-- Labels sit flush top-left in a tile with a 6 px inset, name over size, and are hidden when the tile is narrower than about 64 px.
+- Labels sit directly on the tile with no background, flush top-left with a 6 px inset, name over size, on top-level tiles and the tiles one level inside a frame. They truncate with an ellipsis at the tile's edge and are hidden only when the tile is too small to show any text.
 - The CPU draws the map into a 960×544 paletted (P8) texture whenever the layout changes. The same pass fills a hit-test buffer that maps each pixel to its item. Each frame the GPU draws that texture plus the overlays: selection, labels, cursor. Greying out other types only rewrites the 256-entry palette, so it's instant and can fade over a few frames.
 - Freed space after a delete shows as hatched tiles until the next rescan.
 
 ### Legend
 
 - Seven categories, each with a total size. Each row expands to its subtypes.
-- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#262626 in dark mode), and the gutters stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
+- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#262626 in dark mode), and the frames and gaps stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
 - Soloing a subtype greys out the rest of its category too.
 - "Show only" (in the Start menu) lays the map out again with only the soloed type's files. The grey-out keeps the layout; "Show only" changes it.
 
@@ -147,7 +147,7 @@ The categories use liambsullivan.com's section colours at full strength. Subtype
 | Cruft | writing | #ffa581 | #e8360a | temp, crash dump, partial download, installer, orphan |
 | Other | rail grey | #8a8a8a | #5a5a5a | |
 
-PNC orange from the site is unused, because it sits too close to the writing red-orange and to the #ff8400 brand orange. #ff8400 appears only in the wordmark's full stop and the scan progress bar.
+PNC orange from the site is unused, because it sits too close to the writing red-orange. The site's #ff8400 brand orange belongs to liambsullivan.com and doesn't appear in the app.
 
 In settings, categories can be renamed and switched off. A category that's off sends its files to the next rule that matches.
 
@@ -181,7 +181,7 @@ Signals the default rules use (details and sources in `docs/research.md`):
 
 ## Scanning
 
-- On launch the app shows the cached scan straight away, stamped with its date. If the device's free space differs from the cached value, it shows "Card changed since last scan. Rescan?" It never rescans on its own.
+- On launch the app shows the cached scan straight away, stamped with its date. The rescan icon next to the date starts a new scan, as does Rescan in the Start menu. If the device's free space differs from the cached value, it shows "Card changed since last scan. Rescan?" It never rescans on its own.
 - A scan updates the treemap live, two to four times a second. The total stays fixed at the device's used space, and a grey "not scanned yet" block shrinks as the scan runs. A progress bar runs along the bottom edge of the screen.
 - Sizes default to space on disk: each file rounded up to the device's cluster size. Settings can switch to logical bytes, and the detail panel shows both.
 - The cache is a binary snapshot written atomically (`.tmp` then rename). Deletes made in the app update it directly.
@@ -293,7 +293,6 @@ Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded car
 | card | #151515 | #f0f0f0 |
 | control-hover | #2a2a2a | #d0d0d0 |
 | greyed tile | #262626 | #cccccc |
-| brand | #ff8400 | #ff8400 |
 
 - Hierarchy comes from size and weight, not caps or tracking. Text is flush left and ragged right; sizes and dates hang at the right edge.
 - 1px hairlines in the border colour. Square corners on tiles and panels.

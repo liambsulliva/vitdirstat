@@ -13,7 +13,6 @@ pub const FG_MUTED: u8 = 2;
 pub const BORDER: u8 = 3;
 pub const CARD: u8 = 4;
 pub const GREYED: u8 = 5;
-pub const BRAND: u8 = 6;
 /// The "not scanned yet" block.
 pub const UNSCANNED: u8 = 7;
 
@@ -43,7 +42,6 @@ pub fn dark() -> [u32; 256] {
     p[BORDER as usize] = 0x333333;
     p[CARD as usize] = 0x151515;
     p[GREYED as usize] = 0x262626;
-    p[BRAND as usize] = 0xff8400;
     p[UNSCANNED as usize] = 0x2a2a2a;
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
         for step in 0..16u32 {

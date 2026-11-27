@@ -170,7 +170,7 @@ fn frontend(shared: &Mutex<Scan>, usage: Usage) -> Result<(), String> {
             canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2) as u32, (r.h - 2) as u32))?;
         }
         if let Some(p) = progress {
-            canvas.set_draw_color(Color::RGB(0xff, 0x84, 0x00));
+            canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));
             let w = (p * SCREEN_W as f64).round() as u32;
             if w > 0 {
                 canvas.fill_rect(SdlRect::new(0, SCREEN_H as i32 - 4, w, 4))?;
