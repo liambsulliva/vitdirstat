@@ -1,0 +1,322 @@
+[
+	{
+		"titleId": "PCSE00120",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Persona 4 Golden",
+		"STITLE": "Persona 4 Golden",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP0177-PCSE00120_00-PERSONA4GOLDEN01",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSA00011",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Gravity Rush",
+		"STITLE": "Gravity Rush",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP9000-PCSA00011_00-GRAVITYRUSH00001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSA00029",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Uncharted: Golden Abyss",
+		"STITLE": "Uncharted: Golden Abyss",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP9000-PCSA00029_00-UNCHARTEDGA00001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSB00204",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Tearaway",
+		"STITLE": "Tearaway",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "EP9000-PCSB00204_00-TEARAWAY00000001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSB00395",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Rayman Legends",
+		"STITLE": "Rayman Legends",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "EP0001-PCSB00395_00-RAYMANLEGENDS001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "VLJS00071",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Dangan Ronpa",
+		"STITLE": "Dangan Ronpa",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "JP0102-VLJS00071_00-DANGANRONPAVITA1",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSE00317",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Borderlands 2",
+		"STITLE": "Borderlands 2",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP1001-PCSE00317_00-BORDERLANDS20001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSE00412",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Freedom Wars",
+		"STITLE": "Freedom Wars",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP9000-PCSE00412_00-FREEDOMWARS00001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSB00182",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Need for Speed Most Wanted",
+		"STITLE": "Need for Speed Most Wanted",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "EP0006-PCSB00182_00-NFSMOSTWANTED001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSA00099",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Hotline Miami",
+		"STITLE": "Hotline Miami",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP9000-PCSA00099_00-HOTLINEMIAMI0001",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "VITASHELL",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "VitaShell",
+		"STITLE": "VitaShell",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-VITASHELL_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PKGJ00000",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "PKGj",
+		"STITLE": "PKGj",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-PKGJ00000_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "RETROVITA",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "RetroArch",
+		"STITLE": "RetroArch",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-RETROVITA_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PSPEMUCFW",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Adrenaline",
+		"STITLE": "Adrenaline",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-PSPEMUCFW_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "AUTOPLUG2",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "AutoPlugin 2",
+		"STITLE": "AutoPlugin 2",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-AUTOPLUG2_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "MLCL00001",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Moonlight",
+		"STITLE": "Moonlight",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-MLCL00001_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "VHBB00001",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Vita Homebrew Browser",
+		"STITLE": "Vita Homebrew Browser",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-VHBB00001_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "VDST00001",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "VitDirStat",
+		"STITLE": "VitDirStat",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-VDST00001_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "DEDALOX64",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "DaedalusX64",
+		"STITLE": "DaedalusX64",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-DEDALOX64_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "GTASA0000",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "GTA: San Andreas",
+		"STITLE": "GTA: San Andreas",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-GTASA0000_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "XASH00000",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Half-Life (Xash3D)",
+		"STITLE": "Half-Life (Xash3D)",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-XASH00000_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "SRB200000",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Sonic Robo Blast 2",
+		"STITLE": "Sonic Robo Blast 2",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-SRB200000_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "RETROFLOW",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "RetroFlow",
+		"STITLE": "RetroFlow",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-RETROFLOW_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PSPEMU001",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Crisis Core",
+		"STITLE": "Crisis Core",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-PSPEMU001_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PSPEMU002",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Final Fantasy VII",
+		"STITLE": "Final Fantasy VII",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-PSPEMU002_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PSPEMU003",
+		"device": "ux0",
+		"kind": "app",
+		"TITLE": "Persona 3 Portable",
+		"STITLE": "Persona 3 Portable",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "HB0001-PSPEMU003_00-0000000000000000",
+		"APP_VER": "01.00"
+	},
+	{
+		"titleId": "PCSE00120",
+		"device": "ux0",
+		"kind": "patch",
+		"TITLE": "Persona 4 Golden",
+		"STITLE": "Persona 4 Golden",
+		"CATEGORY": "gp",
+		"CONTENT_ID": "UP0177-PCSE00120_00-PERSONA4GOLDEN01",
+		"APP_VER": "01.01"
+	},
+	{
+		"titleId": "PCSA00029",
+		"device": "ux0",
+		"kind": "patch",
+		"TITLE": "Uncharted: Golden Abyss",
+		"STITLE": "Uncharted: Golden Abyss",
+		"CATEGORY": "gp",
+		"CONTENT_ID": "UP9000-PCSA00029_00-UNCHARTEDGA00001",
+		"APP_VER": "01.04"
+	},
+	{
+		"titleId": "PCSA00011",
+		"device": "ux0",
+		"kind": "patch",
+		"TITLE": "Gravity Rush",
+		"STITLE": "Gravity Rush",
+		"CATEGORY": "gp",
+		"CONTENT_ID": "UP9000-PCSA00011_00-GRAVITYRUSH00001",
+		"APP_VER": "01.02"
+	},
+	{
+		"titleId": "PCSE00411",
+		"device": "ux0",
+		"kind": "patch",
+		"TITLE": "Ys: Memories of Celceta",
+		"STITLE": "Ys: Memories of Celceta",
+		"CATEGORY": "gp",
+		"CONTENT_ID": "UP0001-PCSE00411_00-YSCELCETA0000001",
+		"APP_VER": "01.03"
+	},
+	{
+		"titleId": "PCSE00274",
+		"device": "ux0",
+		"kind": "patch",
+		"TITLE": "Killzone Mercenary",
+		"STITLE": "Killzone Mercenary",
+		"CATEGORY": "gp",
+		"CONTENT_ID": "UP9000-PCSE00274_00-KILLZONEMERC0001",
+		"APP_VER": "01.12"
+	},
+	{
+		"titleId": "PCSE00274",
+		"device": "uma0",
+		"kind": "app",
+		"TITLE": "Killzone Mercenary",
+		"STITLE": "Killzone Mercenary",
+		"CATEGORY": "gd",
+		"CONTENT_ID": "UP9000-PCSE00274_00-KILLZONEMERC0001",
+		"APP_VER": "01.00"
+	}
+]

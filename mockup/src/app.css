@@ -1,0 +1,72 @@
+@import 'tailwindcss';
+
+@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
+
+:root,
+[data-theme='dark'] {
+	--bg: #0f0f0f;
+	--fg: #ffffff;
+	--fg-muted: #b5b5b5;
+	--border: #333333;
+	--card: #151515;
+	--control-hover: #2a2a2a;
+	--greyed: #262626;
+	--brand: #ff8400;
+	--ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+	color-scheme: dark;
+}
+
+[data-theme='light'] {
+	--bg: #ffffff;
+	--fg: #000000;
+	--fg-muted: #3a3a3a;
+	--border: #cccccc;
+	--card: #f0f0f0;
+	--control-hover: #d0d0d0;
+	--greyed: #cccccc;
+	color-scheme: light;
+}
+
+@theme inline {
+	--font-sans: 'Zen Kaku Gothic New', system-ui, sans-serif;
+	--color-bg: var(--bg);
+	--color-fg: var(--fg);
+	--color-muted: var(--fg-muted);
+	--color-line: var(--border);
+	--color-card: var(--card);
+	--color-hover: var(--control-hover);
+	--color-greyed: var(--greyed);
+	--color-brand: var(--brand);
+	--text-display: 40px;
+	--text-title: 28px;
+	--text-heading: 22px;
+	--text-body: 18px;
+	--text-meta: 15px;
+	--text-small: 13px;
+	--ease-swiss: var(--ease-out);
+}
+
+html,
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--fg);
+	font-family: var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+	-webkit-tap-highlight-color: transparent;
+}
+
+[data-motion='off'] *,
+[data-motion='off'] *::before,
+[data-motion='off'] *::after {
+	transition: none !important;
+	animation: none !important;
+}
+
+.no-scrollbar {
+	scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+	display: none;
+}
