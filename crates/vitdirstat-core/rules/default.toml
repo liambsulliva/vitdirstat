@@ -1,0 +1,440 @@
+# VitDirStat's built-in rules.
+#
+# The first rule that matches decides a file's category. Protection works
+# differently: every matching rule counts and the strictest level wins, so a
+# rule further down can still lock a file. Files no rule protects are
+# "caution". Leave protection off broad category rules, or they would raise
+# safe files to caution.
+#
+# Matchers (a rule needs every matcher it lists):
+#   path          globs; {dev} is ux0, uma0, imc0, xmc0 or grw0; {TID} is a
+#                 title ID segment; ** spans folders. Case doesn't matter.
+#   ext           file extensions
+#   title_id      patterns such as 'PCS[A-H]\d{5}'; the ID comes from the path
+#   sfo_category  CATEGORY from the owning title's param.sfo
+#   owner         retail, homebrew, bubble, system, first-party, psp, ps1, game-card
+#   has           a file inside the folder (or the file's folder)
+#   dir           true for folders only, false for files only
+#   data_table    take the category from the [[data]] table below
+#
+# Every "never" rule needs an explain line. The app shows it when you try to
+# delete a match.
+
+# Locked
+
+[[rule]]
+id = "tai"
+path = "{dev}:tai/**"
+category = "system"
+subtype = "plugins"
+protection = "never"
+explain = "HENkaku loads your plugins from ux0:tai. Deleting it makes HENkaku fall back to ur0:tai, so your plugins stop loading and your setup changes."
+
+[[rule]]
+id = "ur0-tai"
+path = "ur0:tai/**"
+category = "system"
+subtype = "plugins"
+protection = "never"
+explain = "taiHEN reads its plugin list from ur0:tai when ux0:tai is missing. Deleting it can stop your plugins loading at boot."
+
+[[rule]]
+id = "app-db"
+path = "ur0:shell/db/app.db"
+category = "system"
+subtype = "database"
+protection = "never"
+explain = "The home screen reads the list of installed apps from this database. Deleting it while the system runs can leave the home screen broken."
+
+[[rule]]
+id = "ur0"
+path = "ur0:**"
+category = "system"
+subtype = "files"
+protection = "never"
+explain = "ur0 is the Vita's internal user partition, with the app database, system settings and fallback plugins. VitDirStat shows it but never deletes from it."
+
+[[rule]]
+id = "licence"
+path = "{dev}:license/**"
+category = "system"
+subtype = "licence"
+protection = "never"
+explain = "Licences let installed games and DLC run. A game or DLC without its licence won't start."
+
+[[rule]]
+id = "nonpdrm"
+path = "{dev}:nonpdrm/**"
+category = "system"
+subtype = "licence"
+protection = "never"
+explain = "NoNpDrm keeps the licences it made here. Without them the games they unlock won't start."
+
+[[rule]]
+id = "id-dat"
+path = "{dev}:id.dat"
+category = "system"
+subtype = "files"
+protection = "never"
+explain = "The system writes id.dat to tie this card to the console and its account. Deleting it can stop the card's content from loading."
+
+[[rule]]
+id = "iconlayout"
+path = "{dev}:iconlayout.ini"
+category = "system"
+subtype = "files"
+protection = "never"
+explain = "The home screen keeps its icon layout in this file. Deleting it resets the order of your icons."
+
+[[rule]]
+id = "mtp"
+path = "{dev}:mtp/**"
+category = "system"
+subtype = "files"
+protection = "never"
+explain = "The system uses this folder for Content Manager transfers. Deleting it can break copying to and from a computer."
+
+[[rule]]
+id = "mms"
+path = "{dev}:mms/**"
+category = "system"
+subtype = "database"
+protection = "never"
+explain = "The Music, Video and Photos apps keep their media database here. Deleting it makes the system rebuild it, and playlists can be lost."
+
+[[rule]]
+id = "sceiotrash"
+path = "{dev}:SceIoTrash/**"
+category = "system"
+subtype = "files"
+protection = "never"
+explain = "The system empties this folder itself. Deleting from it by hand can interrupt a removal the system has started."
+
+[[rule]]
+id = "h-encore"
+path = ["{dev}:app/PCSG90096/**", "**/bootstrap.self"]
+protection = "never"
+explain = "h-encore boots HENkaku from this title (PCSG90096). Deleting it removes the exploit you start HENkaku with."
+
+[[rule]]
+id = "adrenaline-firmware"
+path = ["{dev}:app/PSPEMUCFW/flash0/**", "**/adrenaline.bin"]
+protection = "never"
+explain = "Adrenaline boots the PSP firmware from these files. Without them Adrenaline won't start."
+
+# Uninstall only. Deleting these by hand leaves the home screen's database
+# stale, so the app routes them through the system's promoter.
+
+[[rule]]
+id = "managed"
+path = ["{dev}:app/**", "{dev}:appmeta/**", "{dev}:psm/**", "{dev}:theme/**"]
+protection = "managed"
+
+# Cruft. These come early so a leftover installer inside another folder
+# still counts as cruft.
+
+[[rule]]
+id = "temp"
+path = "{dev}:temp/**"
+category = "cruft"
+subtype = "temp"
+protection = "safe"
+
+[[rule]]
+id = "crash-dump"
+path = "**/*.psp2dmp"
+category = "cruft"
+subtype = "dump"
+protection = "safe"
+
+[[rule]]
+id = "pkg-staging"
+path = "{dev}:data/pkg/**"
+category = "cruft"
+subtype = "installer"
+protection = "safe"
+
+[[rule]]
+id = "vpk"
+path = "**/*.vpk"
+category = "cruft"
+subtype = "installer"
+protection = "safe"
+
+[[rule]]
+id = "pkgj-partial"
+path = "{dev}:pkgj/**"
+category = "cruft"
+subtype = "partial"
+protection = "safe"
+
+# A queued background download is in use; only a stale one is cruft.
+[[rule]]
+id = "bgdl"
+path = "{dev}:bgdl/**"
+category = "cruft"
+subtype = "partial"
+protection = "caution"
+
+# Installed titles, most reliable signal first.
+
+[[rule]]
+id = "app-bubble"
+path = "{dev}:app/**"
+owner = "bubble"
+category = "apps"
+subtype = "bubble"
+
+[[rule]]
+id = "app-system"
+path = "{dev}:app/**"
+title_id = 'NPXS\d{5}'
+category = "system"
+subtype = "files"
+
+[[rule]]
+id = "app-first-party"
+path = "{dev}:app/**"
+title_id = 'PCSI\d{5}'
+category = "apps"
+
+[[rule]]
+id = "retail"
+path = ["{dev}:app/**", "{dev}:patch/**", "{dev}:addcont/**", "{dev}:appmeta/**", "{dev}:rePatch/**", "{dev}:reAddcont/**", "gro0:**"]
+title_id = ['PCS[A-H]\d{5}', 'V[CL](JS|JM|AS)\d{5}']
+category = "games"
+subtype = "vita"
+
+[[rule]]
+id = "app-retail-owner"
+path = "{dev}:app/**"
+owner = ["retail", "game-card"]
+category = "games"
+subtype = "vita"
+
+[[rule]]
+id = "app-homebrew"
+path = "{dev}:app/**"
+category = "apps"
+subtype = "homebrew"
+
+[[rule]]
+id = "patch"
+path = ["{dev}:patch/**", "{dev}:addcont/**", "{dev}:rePatch/**", "{dev}:reAddcont/**"]
+category = "games"
+subtype = "vita"
+
+[[rule]]
+id = "appmeta"
+path = "{dev}:appmeta/**"
+category = "apps"
+
+[[rule]]
+id = "psm"
+path = "{dev}:psm/**"
+category = "games"
+subtype = "psm"
+
+[[rule]]
+id = "theme"
+path = "{dev}:theme/**"
+category = "apps"
+subtype = "theme"
+
+[[rule]]
+id = "vitashell"
+path = "ux0:VitaShell/**"
+category = "apps"
+subtype = "homebrew"
+
+# Saves
+
+[[rule]]
+id = "vita-saves"
+path = "{dev}:user/*/savedata/**"
+category = "saves"
+subtype = "vita"
+
+[[rule]]
+id = "psp-saves"
+path = "{dev}:pspemu/PSP/SAVEDATA/**"
+category = "saves"
+subtype = "psp"
+
+[[rule]]
+id = "psp-savestates"
+path = "{dev}:pspemu/PSP/SAVESTATE/**"
+category = "saves"
+subtype = "savestate"
+
+[[rule]]
+id = "savestates"
+path = "**/*.state*"
+category = "saves"
+subtype = "savestate"
+
+[[rule]]
+id = "user"
+path = "{dev}:user/**"
+category = "system"
+subtype = "files"
+
+[[rule]]
+id = "cache"
+path = "{dev}:cache/**"
+category = "system"
+subtype = "files"
+
+# PSP and PS1 through Adrenaline
+
+[[rule]]
+id = "psp-iso"
+path = "{dev}:pspemu/ISO/**"
+category = "games"
+subtype = "psp"
+
+[[rule]]
+id = "ps1"
+path = "{dev}:pspemu/PSP/GAME/**"
+title_id = ['S[CL][UEPJAK][SMDT]\d{5}', 'NP[A-Z][EFIJ]\d{5}']
+category = "games"
+subtype = "ps1"
+
+[[rule]]
+id = "psp-game"
+path = "{dev}:pspemu/PSP/GAME/**"
+category = "games"
+subtype = "psp"
+
+[[rule]]
+id = "pspemu"
+path = "{dev}:pspemu/**"
+category = "apps"
+subtype = "emulator"
+
+# ROMs. Ambiguous extensions count only inside a ROM folder.
+
+[[rule]]
+id = "rom-folder"
+path = "**/roms/**"
+ext = ["bin", "zip", "7z", "img", "cue", "iso", "chd", "ccd", "sub", "m3u"]
+category = "games"
+subtype = "rom"
+
+[[rule]]
+id = "rom-ext"
+ext = [
+  "gb", "gbc", "gba", "nes", "fds", "sfc", "smc", "n64", "z64", "v64",
+  "md", "gen", "smd", "sms", "gg", "32x", "pce", "sgx", "ngp", "ngc",
+  "ws", "wsc", "lnx", "a26", "a78", "col", "vb", "nds",
+]
+category = "games"
+subtype = "rom"
+
+# ux0:data
+
+[[rule]]
+id = "data-table"
+path = "{dev}:data/*/**"
+data_table = true
+
+[[rule]]
+id = "media-folders-video"
+path = "{dev}:video/**"
+category = "media"
+subtype = "video"
+
+[[rule]]
+id = "media-folders-music"
+path = "{dev}:music/**"
+category = "media"
+subtype = "music"
+
+[[rule]]
+id = "media-folders-pictures"
+path = "{dev}:picture/**"
+category = "media"
+subtype = "pictures"
+
+[[rule]]
+id = "data-unowned"
+path = "{dev}:data/**"
+category = "apps"
+subtype = "data"
+
+# Media anywhere else
+
+[[rule]]
+id = "video"
+ext = ["mp4", "m4v", "mkv", "avi", "mov", "webm", "wmv", "flv", "mpg", "mpeg"]
+category = "media"
+subtype = "video"
+
+[[rule]]
+id = "music"
+ext = ["mp3", "m4a", "aac", "ogg", "opus", "flac", "wav", "wma"]
+category = "media"
+subtype = "music"
+
+[[rule]]
+id = "pictures"
+ext = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff"]
+category = "media"
+subtype = "pictures"
+
+# Port and emulator folders under ux0:data. The Library tab uses the owner
+# names; the data-table rule above uses the categories.
+
+[[data]]
+folder = "gtasa"
+owner = "Grand Theft Auto: San Andreas"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "gta3"
+owner = "Grand Theft Auto III"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "Bully"
+owner = "Bully"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "maxpayne"
+owner = "Max Payne"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "xash3d"
+owner = "Xash3D (Half-Life)"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "Quake"
+owner = "vitaQuake"
+category = "games"
+subtype = "port"
+
+[[data]]
+folder = "retroarch"
+owner = "RetroArch"
+category = "apps"
+subtype = "emulator"
+
+[[data]]
+folder = "DaedalusX64"
+owner = "DaedalusX64"
+category = "apps"
+subtype = "emulator"
+
+[[data]]
+folder = "RetroFlow"
+owner = "RetroFlow"
+category = "apps"
+subtype = "homebrew"

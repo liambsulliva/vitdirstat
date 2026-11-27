@@ -1,0 +1,257 @@
+//! The walking logic shared by the Vita scanner and host tests. A
+//! [`DirSource`] reads one directory; the [`Walker`] decides what to read
+//! next and feeds the tree. The walk is iterative, so deep trees can't
+//! overflow the stack.
+
+use std::collections::HashMap;
+
+use crate::rules::{Rules, Subject};
+use crate::tree::{NodeId, Tree, flags, join};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// Logical size in bytes; ignored for directories.
+    pub size: u64,
+    pub is_dir: bool,
+    /// Packed class from [`Walker::classify`]; 0 until then.
+    pub class: u8,
+}
+
+impl Entry {
+    pub fn new(name: &str, size: u64, is_dir: bool) -> Entry {
+        Entry { name: name.into(), size, is_dir, class: 0 }
+    }
+
+    pub fn file(name: &str, size: u64) -> Entry {
+        Entry::new(name, size, false)
+    }
+
+    pub fn dir(name: &str) -> Entry {
+        Entry::new(name, 0, true)
+    }
+}
+
+pub trait DirSource {
+    type Error;
+
+    /// Appends every entry of `path` to `out`, closing the directory before
+    /// it returns. On an error, entries already appended still count.
+    fn read_dir(&mut self, path: &str, out: &mut Vec<Entry>) -> Result<(), Self::Error>;
+}
+
+/// Walks a tree one directory at a time. The Vita app calls
+/// [`Walker::next_dir`] and [`Walker::apply`] separately, so it can read a
+/// directory without holding the lock on the shared tree.
+#[derive(Debug, Default)]
+pub struct Walker {
+    pending: Vec<(NodeId, String)>,
+    dirs_read: u64,
+    errors: u64,
+}
+
+impl Walker {
+    /// A walk of `tree` from its root.
+    pub fn new(tree: &Tree) -> Walker {
+        Walker { pending: vec![(tree.root(), tree.name(tree.root()).to_string())], dirs_read: 0, errors: 0 }
+    }
+
+    /// The next directory to read: its node and full path.
+    pub fn next_dir(&mut self) -> Option<(NodeId, String)> {
+        self.pending.pop()
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub fn dirs_read(&self) -> u64 {
+        self.dirs_read
+    }
+
+    pub fn errors(&self) -> u64 {
+        self.errors
+    }
+
+    /// Fills in each entry's class. The Vita scanner calls this before
+    /// taking the tree's lock, so matching rules doesn't block the frontend.
+    pub fn classify(path: &str, entries: &mut [Entry], rules: &Rules) {
+        let mut child_path = String::with_capacity(path.len() + 64);
+        for e in entries {
+            child_path.clear();
+            child_path.push_str(path);
+            join(&mut child_path, &e.name);
+            e.class = rules.classify(&Subject::new(&child_path, e.is_dir)).pack();
+        }
+    }
+
+    /// Adds the entries read from `dir` to the tree and queues its
+    /// subdirectories. With `rules`, every new node gets its class;
+    /// without, it keeps the class already in the entry.
+    pub fn apply(&mut self, tree: &mut Tree, dir: NodeId, path: &str, entries: &[Entry], rules: Option<&Rules>) {
+        let mut child_path = String::with_capacity(path.len() + 64);
+        for e in entries {
+            if e.name.is_empty() || e.name == "." || e.name == ".." {
+                continue;
+            }
+            child_path.clear();
+            child_path.push_str(path);
+            join(&mut child_path, &e.name);
+            let id = if e.is_dir { tree.add_dir(dir, &e.name) } else { tree.add_file(dir, &e.name, e.size) };
+            tree.node_mut(id).class = match rules {
+                Some(rules) => rules.classify(&Subject::new(&child_path, e.is_dir)).pack(),
+                None => e.class,
+            };
+            if e.is_dir {
+                self.pending.push((id, child_path.clone()));
+            }
+        }
+        tree.node_mut(dir).flags |= flags::SCANNED;
+        self.dirs_read += 1;
+    }
+
+    /// Marks a directory that failed to open or read to the end.
+    pub fn fail(&mut self, tree: &mut Tree, dir: NodeId) {
+        tree.node_mut(dir).flags |= flags::UNREADABLE;
+        self.errors += 1;
+    }
+
+    /// Walks everything left, for sources that don't need to share the tree.
+    pub fn run<S: DirSource>(&mut self, src: &mut S, tree: &mut Tree, rules: Option<&Rules>) {
+        let mut entries = Vec::new();
+        while let Some((dir, path)) = self.next_dir() {
+            entries.clear();
+            let result = src.read_dir(&path, &mut entries);
+            self.apply(tree, dir, &path, &entries, rules);
+            if result.is_err() {
+                self.fail(tree, dir);
+            }
+        }
+    }
+}
+
+/// A directory tree held in memory, for tests and the web mockup.
+#[derive(Clone, Debug, Default)]
+pub struct MemSource {
+    dirs: HashMap<String, Vec<Entry>>,
+}
+
+impl MemSource {
+    /// Adds a file at a full path such as `ux0:data/gtasa/main.obb`,
+    /// creating its parent directories.
+    pub fn file(&mut self, path: &str, size: u64) -> &mut Self {
+        self.insert(path, Some(size));
+        self
+    }
+
+    pub fn dir(&mut self, path: &str) -> &mut Self {
+        self.insert(path, None);
+        self
+    }
+
+    fn insert(&mut self, path: &str, size: Option<u64>) {
+        let (device, rest) = path.split_once(':').expect("MemSource paths start with a device");
+        let mut parent = format!("{device}:");
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        for (i, part) in parts.iter().enumerate() {
+            let last = i == parts.len() - 1;
+            let entries = self.dirs.entry(parent.clone()).or_default();
+            if !entries.iter().any(|e| e.name == *part) {
+                entries.push(match (last, size) {
+                    (true, Some(s)) => Entry::file(part, s),
+                    _ => Entry::dir(part),
+                });
+            }
+            join(&mut parent, part);
+        }
+        if size.is_none() {
+            self.dirs.entry(parent).or_default();
+        }
+    }
+}
+
+impl DirSource for MemSource {
+    type Error = ();
+
+    fn read_dir(&mut self, path: &str, out: &mut Vec<Entry>) -> Result<(), ()> {
+        out.extend(self.dirs.get(path).ok_or(())?.iter().cloned());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{Category, Classification};
+    use crate::tree::Metric;
+
+    #[test]
+    fn walks_everything_and_totals_match() {
+        let mut src = MemSource::default();
+        src.file("ux0:app/PCSE00001/eboot.bin", 10)
+            .file("ux0:app/PCSE00001/sce_sys/param.sfo", 2)
+            .file("ux0:data/gtasa/main.obb", 3 << 30)
+            .file("ux0:id.dat", 1)
+            .dir("ux0:empty");
+        let mut tree = Tree::new("ux0:", 0);
+        let mut w = Walker::new(&tree);
+        w.run(&mut src, &mut tree, None);
+        assert!(w.is_done());
+        assert_eq!(w.errors(), 0);
+        assert_eq!(tree.node(tree.root()).size, 13 + (3 << 30));
+        assert_eq!(tree.node(tree.root()).files, 4);
+        assert_eq!(w.dirs_read(), 7);
+    }
+
+    #[test]
+    fn classifies_while_walking() {
+        let mut src = MemSource::default();
+        src.file("ux0:data/gtasa/main.obb", 5).file("ux0:temp/x", 1);
+        let mut tree = Tree::new("ux0:", 0);
+        let rules = Rules::builtin();
+        Walker::new(&tree).run(&mut src, &mut tree, Some(&rules));
+        tree.sort_children(Metric::Logical);
+        let data = tree.children(tree.root()).find(|&c| tree.name(c) == "data").unwrap();
+        let gtasa = tree.children(data).next().unwrap();
+        let obb = tree.children(gtasa).next().unwrap();
+        assert_eq!(Classification::unpack(tree.node(obb).class), (Category::Games, Some(5)));
+    }
+
+    #[test]
+    fn classify_before_apply_gives_the_same_classes() {
+        let rules = Rules::builtin();
+        let mut entries = vec![Entry::file("x.vpk", 3), Entry::dir("tai")];
+        Walker::classify("ux0:", &mut entries, &rules);
+        let mut tree = Tree::new("ux0:", 0);
+        let mut w = Walker::new(&tree);
+        let (root, path) = w.next_dir().unwrap();
+        w.apply(&mut tree, root, &path, &entries, None);
+        let classes: Vec<_> = tree.children(root).map(|c| Classification::unpack(tree.node(c).class).0).collect();
+        assert_eq!(classes, [Category::System, Category::Cruft]);
+    }
+
+    #[test]
+    fn unreadable_directories_are_flagged_and_skipped() {
+        struct Broken;
+        impl DirSource for Broken {
+            type Error = ();
+            fn read_dir(&mut self, path: &str, out: &mut Vec<Entry>) -> Result<(), ()> {
+                match path {
+                    "ux0:" => {
+                        out.push(Entry::dir("locked"));
+                        out.push(Entry::file("a", 7));
+                        Ok(())
+                    }
+                    _ => Err(()),
+                }
+            }
+        }
+        let mut tree = Tree::new("ux0:", 0);
+        let mut w = Walker::new(&tree);
+        w.run(&mut Broken, &mut tree, None);
+        assert_eq!(w.errors(), 1);
+        let locked = tree.children(tree.root()).find(|&c| tree.name(c) == "locked").unwrap();
+        assert_ne!(tree.node(locked).flags & flags::UNREADABLE, 0);
+        assert_eq!(tree.node(tree.root()).size, 7);
+    }
+}

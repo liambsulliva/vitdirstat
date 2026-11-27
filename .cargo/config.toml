@@ -1,0 +1,2 @@
+[env]
+TARGET_AR = "arm-vita-eabi-ar"

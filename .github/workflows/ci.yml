@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+# Only a newer push to a pull request cancels a run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core:
+    name: Core tests and wasm check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup toolchain install nightly-2026-06-01 --profile minimal --component rust-src --target wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: host-nightly-2026-06-01
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test the core
+        run: cargo test -p vitdirstat-core
+
+      # The mockup will load the core as WebAssembly, so it must keep
+      # building without I/O, threads or a clock.
+      - name: Build the core for wasm32
+        run: cargo build -p vitdirstat-core --target wasm32-unknown-unknown
+
+      - name: Build the app for the host
+        run: cargo build -p vitdirstat
+
+  vpk:
+    name: VPK
+    uses: ./.github/workflows/vpk.yml

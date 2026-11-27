@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the workspace version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$tag" != "$version" ]; then
+            echo "Tag $GITHUB_REF_NAME needs version = \"$tag\" in Cargo.toml's [workspace.package], but it is \"$version\"."
+            exit 1
+          fi
+
+  vpk:
+    name: VPK
+    needs: check
+    uses: ./.github/workflows/vpk.yml
+    with:
+      name: vitdirstat-${{ github.ref_name }}
+
+  publish:
+    name: Publish
+    needs: vpk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: vitdirstat-${{ github.ref_name }}
+          path: dist/
+
+      # Every 0.x tag is a pre-release, and so is any tag with a suffix
+      # such as v1.0.0-rc1. Full releases start at v1.0.0.
+      - name: Publish the release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: VitDirStat ${{ github.ref_name }}
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/vitdirstat-${{ github.ref_name }}.vpk
+            dist/vitdirstat-${{ github.ref_name }}.vpk.sha256

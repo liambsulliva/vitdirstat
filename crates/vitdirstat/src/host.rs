@@ -1,0 +1,57 @@
+//! The host runner: scans a folder with `std::fs`, lays it out as the Vita
+//! would, and writes the screen to `treemap.ppm`.
+
+use std::io::Write;
+
+use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
+use vitdirstat_core::{DirSource, Entry, Metric, Rules, Tree, Walker};
+
+use crate::app::{App, Usage};
+use crate::log::log;
+
+struct StdSource;
+
+impl DirSource for StdSource {
+    type Error = std::io::Error;
+
+    fn read_dir(&mut self, path: &str, out: &mut Vec<Entry>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            out.push(Entry::new(&entry.file_name().to_string_lossy(), meta.len(), meta.is_dir()));
+        }
+        Ok(())
+    }
+}
+
+pub fn run() {
+    crate::log::init(".", "vitdirstat.log");
+    let root = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    let mut tree = Tree::new(&root, 4096);
+    let rules = Rules::builtin();
+    let mut walker = Walker::new(&tree);
+    walker.run(&mut StdSource, &mut tree, Some(&rules));
+    tree.sort_children(Metric::Allocated);
+    log!("scanned {root}: {} nodes, {} dirs, {} errors", tree.len(), walker.dirs_read(), walker.errors());
+
+    let mut app = App::new(&tree);
+    let total = tree.node(tree.root()).allocated;
+    app.relayout(&tree, Usage { total: total + total / 4, free: total / 4 });
+    let mut rgba = vec![0u8; SCREEN_W * SCREEN_H * 4];
+    app.expand(&mut rgba, SCREEN_W * 4);
+    if let Err(e) = write_ppm("treemap.ppm", &rgba) {
+        eprintln!("can't write treemap.ppm: {e}");
+        std::process::exit(1);
+    }
+    println!("{} tiles from {} nodes; wrote treemap.ppm", app.layout.tiles.len(), tree.len());
+}
+
+fn write_ppm(path: &str, argb: &[u8]) -> std::io::Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    write!(f, "P6\n{SCREEN_W} {SCREEN_H}\n255\n")?;
+    for px in argb.chunks_exact(4) {
+        // Little-endian ARGB: bytes are B, G, R, A.
+        f.write_all(&[px[2], px[1], px[0]])?;
+    }
+    f.flush()
+}

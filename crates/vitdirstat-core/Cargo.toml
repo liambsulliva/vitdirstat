@@ -1,0 +1,12 @@
+[package]
+name = "vitdirstat-core"
+description = "Tree, treemap layout, classification rules and param.sfo parsing for VitDirStat. No I/O, threads or clock."
+version.workspace = true
+edition.workspace = true
+license-file = "../../LICENSE"
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"

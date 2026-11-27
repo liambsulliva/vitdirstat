@@ -1,0 +1,540 @@
+//! Squarified treemap layout (Bruls, Huizing and van Wijk) into whole
+//! pixels, and the pass that draws a layout into the P8 and hit-test
+//! buffers.
+//!
+//! Every rectangle edge is rounded from one shared float, so neighbours
+//! meet exactly: no gaps, no overlaps. Items whose share would be under
+//! the minimum tile merge into one "N small files" tile per folder.
+
+use std::collections::VecDeque;
+
+use crate::palette;
+use crate::tree::{Metric, NodeId, NodeKind, Tree};
+
+/// Screen size the Vita frontend draws into.
+pub const SCREEN_W: usize = 960;
+pub const SCREEN_H: usize = 544;
+
+/// Hit-test value for pixels outside every tile.
+pub const NO_TILE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    pub fn right(&self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.h
+    }
+
+    pub fn area(&self) -> i64 {
+        self.w.max(0) as i64 * self.h.max(0) as i64
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub fn intersects(&self, o: &Rect) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
+
+    pub fn contains_rect(&self, o: &Rect) -> bool {
+        o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileKind {
+    Node(NodeId),
+    /// Everything in `parent` too small for its own tile.
+    SmallFiles { parent: NodeId, count: u32, bytes: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tile {
+    /// The visible tile, with its gutter already taken off.
+    pub rect: Rect,
+    pub kind: TileKind,
+    /// 1 for a child of the view, 2 for a grandchild and so on.
+    pub depth: u8,
+    /// Index of the tile it sits in, or [`NO_TILE`] at depth 1.
+    pub parent: u32,
+    /// Index of the depth-1 tile this one sits in; its own index at depth 1.
+    pub top: u32,
+    /// At least one child tile is laid out inside it, so it fills with the
+    /// background and they draw over it.
+    pub has_children: bool,
+    /// Palette index for a tile drawn solid.
+    pub colour: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub metric: Metric,
+    /// The smallest tile side, in pixels.
+    pub min_tile: i32,
+    /// Gutter width between tiles at depth 1, 2, 3 and below.
+    pub gutters: [i32; 4],
+    /// Folders smaller than this on either side draw solid.
+    pub frame_min: i32,
+    pub max_depth: u8,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { metric: Metric::Allocated, min_tile: 3, gutters: [3, 2, 1, 1], frame_min: 5, max_depth: u8::MAX }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub bounds: Rect,
+    pub view: NodeId,
+    pub tiles: Vec<Tile>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Layout {
+    /// Lays out `view`'s children inside `bounds`, and their children inside
+    /// them, until tiles get too small.
+    pub fn new(tree: &Tree, view: NodeId, bounds: Rect, opts: &Options) -> Layout {
+        let mut tiles: Vec<Tile> = Vec::new();
+        let mut queue = VecDeque::new();
+        // (node, its rect, its depth, its tile, its depth-1 tile)
+        queue.push_back((view, bounds, 0u8, NO_TILE, NO_TILE));
+        let mut items: Vec<(u64, TileKind)> = Vec::new();
+        let mut cells: Vec<Rect> = Vec::new();
+        while let Some((node, rect, depth, parent, top)) = queue.pop_front() {
+            let g = opts.gutters[(depth as usize).min(3)];
+            let content = Rect::new(rect.x + g, rect.y + g, rect.w - g, rect.h - g);
+            if content.w < opts.min_tile || content.h < opts.min_tile {
+                continue;
+            }
+            collect_items(tree, node, content, opts, &mut items);
+            let weights: Vec<f64> = items.iter().map(|&(w, _)| w as f64).collect();
+            cells.clear();
+            squarify(&weights, content, &mut cells);
+            for (&(_, kind), cell) in items.iter().zip(&cells) {
+                let visible = Rect::new(cell.x, cell.y, cell.w - g, cell.h - g);
+                if visible.w <= 0 || visible.h <= 0 {
+                    continue;
+                }
+                let index = tiles.len() as u32;
+                let tile_top = if depth == 0 { index } else { top };
+                if parent != NO_TILE {
+                    tiles[parent as usize].has_children = true;
+                }
+                let mut tile = Tile {
+                    rect: visible,
+                    kind,
+                    depth: depth + 1,
+                    parent,
+                    top: tile_top,
+                    has_children: false,
+                    colour: palette::BG,
+                };
+                match kind {
+                    TileKind::Node(id) => {
+                        let n = tree.node(id);
+                        tile.colour = match n.kind {
+                            NodeKind::Unscanned => palette::UNSCANNED,
+                            _ => palette::index_for(n.class),
+                        };
+                        let opens = n.is_dir()
+                            && n.first_child != crate::tree::NO_NODE
+                            && depth + 1 < opts.max_depth
+                            && visible.w >= opts.frame_min
+                            && visible.h >= opts.frame_min;
+                        if opens {
+                            queue.push_back((id, visible, depth + 1, index, tile_top));
+                        }
+                    }
+                    TileKind::SmallFiles { parent, .. } => {
+                        tile.colour = palette::index_for(tree.node(parent).class);
+                    }
+                }
+                tiles.push(tile);
+            }
+        }
+        Layout { bounds, view, tiles }
+    }
+
+    /// The deepest tile under a pixel.
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.bounds.contains(x, y) {
+            return None;
+        }
+        self.tiles.iter().rposition(|t| t.rect.contains(x, y))
+    }
+
+    /// The selectable (depth-1) tile under a pixel.
+    pub fn selectable_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.hit_test(x, y).map(|i| self.tiles[i].top as usize)
+    }
+
+    /// The selectable tiles, largest first.
+    pub fn selectable(&self) -> impl Iterator<Item = usize> + '_ {
+        self.tiles.iter().enumerate().filter(|(_, t)| t.depth == 1).map(|(i, _)| i)
+    }
+
+    /// Draws the layout into a P8 buffer and a hit-test buffer of the same
+    /// size, both `stride` pixels wide. Pixels inside `bounds` that no tile
+    /// covers get the background and [`NO_TILE`].
+    pub fn rasterize(&self, pixels: &mut [u8], hit: &mut [u32], stride: usize) {
+        assert_eq!(pixels.len(), hit.len());
+        let rows = pixels.len() / stride;
+        let clip = |r: Rect| {
+            let x0 = r.x.clamp(0, stride as i32) as usize;
+            let x1 = r.right().clamp(0, stride as i32) as usize;
+            let y0 = r.y.clamp(0, rows as i32) as usize;
+            let y1 = r.bottom().clamp(0, rows as i32) as usize;
+            (x0, x1, y0, y1)
+        };
+        let fill = |pixels: &mut [u8], hit: &mut [u32], r: Rect, colour: u8, id: u32| {
+            let (x0, x1, y0, y1) = clip(r);
+            for y in y0..y1 {
+                let row = y * stride;
+                pixels[row + x0..row + x1].fill(colour);
+                hit[row + x0..row + x1].fill(id);
+            }
+        };
+        fill(pixels, hit, self.bounds, palette::BG, NO_TILE);
+        for (i, t) in self.tiles.iter().enumerate() {
+            let colour = if t.has_children { palette::BG } else { t.colour };
+            fill(pixels, hit, t.rect, colour, i as u32);
+        }
+    }
+
+    /// Moves the selection like GrandPerspective's virtual cursor: from
+    /// `cursor` inside tile `from`, step past the tile's edge in `dir`,
+    /// keep the other coordinate, skip gutters, and select whatever
+    /// depth-1 tile the hit-test buffer has there. Returns the new tile and
+    /// cursor, or `None` at the edge of the map.
+    pub fn step(&self, hit: &[u32], stride: usize, from: usize, cursor: (i32, i32), dir: Direction) -> Option<(usize, (i32, i32))> {
+        let r = self.tiles.get(from)?.rect;
+        let (cx, cy) = (cursor.0.clamp(r.x, r.right() - 1), cursor.1.clamp(r.y, r.bottom() - 1));
+        let (mut x, mut y, dx, dy) = match dir {
+            Direction::Left => (r.x - 1, cy, -1, 0),
+            Direction::Right => (r.right(), cy, 1, 0),
+            Direction::Up => (cx, r.y - 1, 0, -1),
+            Direction::Down => (cx, r.bottom(), 0, 1),
+        };
+        while self.bounds.contains(x, y) {
+            let t = hit[y as usize * stride + x as usize];
+            if t != NO_TILE {
+                let top = self.tiles[t as usize].top as usize;
+                if top != from {
+                    return Some((top, (x, y)));
+                }
+            }
+            x += dx;
+            y += dy;
+        }
+        None
+    }
+}
+
+/// The node's children by weight, largest first, with the ones that would
+/// come out under `min_tile`² merged into one small-files item at the end.
+fn collect_items(tree: &Tree, node: NodeId, content: Rect, opts: &Options, items: &mut Vec<(u64, TileKind)>) {
+    items.clear();
+    items.extend(
+        tree.children(node)
+            .map(|c| (tree.node(c).measure(opts.metric), TileKind::Node(c)))
+            .filter(|&(w, _)| w > 0),
+    );
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let total: u64 = items.iter().map(|i| i.0).sum();
+    if total == 0 {
+        return;
+    }
+    let px_per_byte = content.area() as f64 / total as f64;
+    let min_area = (opts.min_tile * opts.min_tile) as f64;
+    let Some(cut) = items.iter().position(|&(w, _)| w as f64 * px_per_byte < min_area) else {
+        return;
+    };
+    let (count, bytes) = items[cut..].iter().fold((0u32, 0u64), |(c, b), i| (c + 1, b + i.0));
+    items.truncate(cut);
+    // Squarify can turn a tiny last item into a strip under a pixel wide,
+    // which rounds away. One minimum tile's thickness along the longer side
+    // keeps the block visible, at the cost of overstating it slightly.
+    let floor = (opts.min_tile as f64 * content.w.max(content.h) as f64 / px_per_byte).ceil() as u64;
+    items.push((bytes.max(floor), TileKind::SmallFiles { parent: node, count, bytes }));
+}
+
+/// Squarifies `weights` (largest first) into `rect`, pushing one pixel
+/// rectangle per weight in order. Rectangles can come out empty when a
+/// weight rounds to nothing.
+pub fn squarify(weights: &[f64], rect: Rect, out: &mut Vec<Rect>) {
+    let total: f64 = weights.iter().sum();
+    if total <= 0.0 || rect.w <= 0 || rect.h <= 0 {
+        out.extend(weights.iter().map(|_| Rect::new(rect.x, rect.y, 0, 0)));
+        return;
+    }
+    let scale = rect.w as f64 * rect.h as f64 / total;
+    let areas: Vec<f64> = weights.iter().map(|w| w * scale).collect();
+    let (mut x, mut y) = (rect.x as f64, rect.y as f64);
+    let (x_end, y_end) = (rect.right() as f64, rect.bottom() as f64);
+    let mut i = 0;
+    while i < areas.len() {
+        let (w, h) = (x_end - x, y_end - y);
+        let side = w.min(h);
+        let mut j = i + 1;
+        let mut sum = areas[i];
+        let mut worst = worst_ratio(&areas[i..j], sum, side);
+        while j < areas.len() {
+            let next_sum = sum + areas[j];
+            let next = worst_ratio(&areas[i..=j], next_sum, side);
+            if next > worst {
+                break;
+            }
+            worst = next;
+            sum = next_sum;
+            j += 1;
+        }
+        let last_row = j == areas.len();
+        if w >= h {
+            // A column on the left; the last row takes all that's left.
+            let thick = if last_row { w } else { sum / h };
+            let mut pos = y;
+            for k in i..j {
+                let end = if k + 1 == j { y_end } else { pos + areas[k] / thick };
+                out.push(snap(x, pos, x + thick, end));
+                pos = end;
+            }
+            x += thick;
+        } else {
+            let thick = if last_row { h } else { sum / w };
+            let mut pos = x;
+            for k in i..j {
+                let end = if k + 1 == j { x_end } else { pos + areas[k] / thick };
+                out.push(snap(pos, y, end, y + thick));
+                pos = end;
+            }
+            y += thick;
+        }
+        i = j;
+    }
+}
+
+fn worst_ratio(row: &[f64], sum: f64, side: f64) -> f64 {
+    let (mut lo, mut hi) = (f64::MAX, 0.0f64);
+    for &a in row {
+        lo = lo.min(a);
+        hi = hi.max(a);
+    }
+    if lo <= 0.0 || sum <= 0.0 {
+        return f64::MAX;
+    }
+    let s2 = side * side;
+    let sum2 = sum * sum;
+    (s2 * hi / sum2).max(sum2 / (s2 * lo))
+}
+
+fn snap(x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
+    let (x0, y0, x1, y1) = (x0.round() as i32, y0.round() as i32, x1.round() as i32, y1.round() as i32);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::Tree;
+
+    const MAP: Rect = Rect::new(0, 52, 704, 440);
+
+    fn no_gutters() -> Options {
+        Options { gutters: [0; 4], metric: Metric::Logical, ..Options::default() }
+    }
+
+    fn flat_tree(sizes: &[u64]) -> Tree {
+        let mut t = Tree::new("ux0:", 0);
+        for (i, &s) in sizes.iter().enumerate() {
+            t.add_file(t.root(), &format!("f{i}"), s);
+        }
+        t
+    }
+
+    fn assert_no_overlaps(tiles: &[&Tile]) {
+        for (i, a) in tiles.iter().enumerate() {
+            for b in &tiles[i + 1..] {
+                assert!(!a.rect.intersects(&b.rect), "{:?} overlaps {:?}", a.rect, b.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn squarify_fills_the_rect_exactly() {
+        let weights = [6.0, 6.0, 4.0, 3.0, 2.0, 2.0, 1.0];
+        let mut out = Vec::new();
+        squarify(&weights, Rect::new(0, 0, 600, 400), &mut out);
+        assert_eq!(out.len(), weights.len());
+        let area: i64 = out.iter().map(Rect::area).sum();
+        assert_eq!(area, 600 * 400);
+        for (i, a) in out.iter().enumerate() {
+            assert!(Rect::new(0, 0, 600, 400).contains_rect(a));
+            for b in &out[i + 1..] {
+                assert!(!a.intersects(b));
+            }
+        }
+    }
+
+    #[test]
+    fn squarify_gives_squarish_tiles() {
+        let weights = vec![1.0; 16];
+        let mut out = Vec::new();
+        squarify(&weights, Rect::new(0, 0, 400, 400), &mut out);
+        for r in &out {
+            let ratio = r.w.max(r.h) as f64 / r.w.min(r.h) as f64;
+            assert!(ratio < 1.5, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn tiles_stay_inside_bounds_without_overlap() {
+        let t = flat_tree(&[500, 300, 200, 120, 80, 40, 30, 20, 10, 5, 2, 1]);
+        let l = Layout::new(&t, t.root(), MAP, &Options::default());
+        assert!(!l.tiles.is_empty());
+        for tile in &l.tiles {
+            assert!(MAP.contains_rect(&tile.rect), "{:?}", tile.rect);
+        }
+        let top: Vec<&Tile> = l.tiles.iter().filter(|t| t.depth == 1).collect();
+        assert_no_overlaps(&top);
+    }
+
+    #[test]
+    fn areas_are_proportional_within_rounding() {
+        let sizes = [5000u64, 3000, 2000, 1200, 800, 400, 300, 200];
+        let t = flat_tree(&sizes);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        let total: u64 = sizes.iter().sum();
+        assert_eq!(l.tiles.len(), sizes.len());
+        assert_eq!(l.tiles.iter().map(|t| t.rect.area()).sum::<i64>(), MAP.area());
+        for tile in &l.tiles {
+            let TileKind::Node(id) = tile.kind else { panic!() };
+            let want = t.node(id).size as f64 / total as f64 * MAP.area() as f64;
+            // Rounding moves each edge by at most half a pixel.
+            let slack = (tile.rect.w + tile.rect.h) as f64 + 1.0;
+            assert!((tile.rect.area() as f64 - want).abs() <= slack, "{tile:?} wants {want}");
+        }
+    }
+
+    #[test]
+    fn small_files_merge_into_one_tile() {
+        let mut sizes = vec![1_000_000u64];
+        sizes.extend(std::iter::repeat_n(1, 50));
+        let t = flat_tree(&sizes);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        assert_eq!(l.tiles.len(), 2);
+        assert_eq!(l.tiles[1].kind, TileKind::SmallFiles { parent: t.root(), count: 50, bytes: 50 });
+        for tile in &l.tiles {
+            assert!(tile.rect.w >= 1 && tile.rect.h >= 1);
+        }
+    }
+
+    #[test]
+    fn nested_folders_get_narrower_gutters_and_stay_inside_their_parent() {
+        let mut t = Tree::new("ux0:", 0);
+        let a = t.add_dir(t.root(), "a");
+        let b = t.add_dir(a, "b");
+        for i in 0..6 {
+            t.add_file(b, &format!("x{i}"), 1000 + i);
+            t.add_file(a, &format!("y{i}"), 500 + i);
+        }
+        t.add_file(t.root(), "z", 4000);
+        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let find = |id| l.tiles.iter().position(|t| t.kind == TileKind::Node(id)).unwrap();
+        let (ta, tb) = (&l.tiles[find(a)], &l.tiles[find(b)]);
+        assert!(ta.has_children && tb.has_children);
+        assert_eq!((ta.depth, tb.depth), (1, 2));
+        // Depth 2 sits 2 px inside its depth-1 parent.
+        assert!(tb.rect.x >= ta.rect.x + 2 && tb.rect.y >= ta.rect.y + 2);
+        for tile in &l.tiles {
+            assert!(MAP.contains_rect(&tile.rect));
+            assert_eq!(l.tiles[tile.top as usize].depth, 1);
+            assert!(l.tiles[tile.top as usize].rect.contains_rect(&tile.rect));
+        }
+        for depth in 1..=3 {
+            let level: Vec<&Tile> = l.tiles.iter().filter(|t| t.depth == depth).collect();
+            assert_no_overlaps(&level);
+        }
+    }
+
+    #[test]
+    fn huge_sizes_lay_out() {
+        let t = flat_tree(&[40 << 30, 3 << 30, (2 << 30) + 7, 1 << 20]);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        assert_eq!(l.tiles.iter().map(|t| t.rect.area()).sum::<i64>(), MAP.area());
+    }
+
+    #[test]
+    fn rasterize_and_hit_test_agree() {
+        let mut t = Tree::new("ux0:", 0);
+        let d = t.add_dir(t.root(), "d");
+        t.add_file(d, "a", 300);
+        t.add_file(d, "b", 100);
+        t.add_file(t.root(), "c", 200);
+        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let mut px = vec![0xaa; SCREEN_W * SCREEN_H];
+        let mut hit = vec![0; SCREEN_W * SCREEN_H];
+        l.rasterize(&mut px, &mut hit, SCREEN_W);
+        // Outside the map is untouched.
+        assert_eq!(px[0], 0xaa);
+        // The outer gutter is background with no tile.
+        let at = |x: i32, y: i32| (y as usize) * SCREEN_W + x as usize;
+        assert_eq!((px[at(1, 53)], hit[at(1, 53)]), (palette::BG, NO_TILE));
+        for y in (MAP.y..MAP.bottom()).step_by(7) {
+            for x in (MAP.x..MAP.right()).step_by(7) {
+                let from_buffer = hit[at(x, y)];
+                let from_tiles = l.hit_test(x, y).map_or(NO_TILE, |i| i as u32);
+                assert_eq!(from_buffer, from_tiles, "at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn dpad_steps_to_the_neighbour_skipping_gutters() {
+        let t = flat_tree(&[100, 100]);
+        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let mut px = vec![0; SCREEN_W * SCREEN_H];
+        let mut hit = vec![0; SCREEN_W * SCREEN_H];
+        l.rasterize(&mut px, &mut hit, SCREEN_W);
+        let left = l.selectable_at(MAP.x + 10, MAP.y + 200).unwrap();
+        let r = l.tiles[left].rect;
+        let (right, cursor) = l.step(&hit, SCREEN_W, left, (r.x + 5, r.y + 100), Direction::Right).unwrap();
+        assert_ne!(right, left);
+        assert_eq!(cursor.1, r.y + 100);
+        assert_eq!(l.step(&hit, SCREEN_W, right, cursor, Direction::Right), None);
+        let (back, _) = l.step(&hit, SCREEN_W, right, cursor, Direction::Left).unwrap();
+        assert_eq!(back, left);
+        assert_eq!(l.step(&hit, SCREEN_W, left, cursor, Direction::Up), None);
+    }
+
+    #[test]
+    fn unscanned_block_has_its_own_colour() {
+        let mut t = flat_tree(&[100]);
+        t.set_unscanned(300);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        assert_eq!(l.tiles[0].colour, palette::UNSCANNED);
+    }
+}

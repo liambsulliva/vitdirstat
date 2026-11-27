@@ -6,3 +6,7 @@ dist/
 *.self
 mockup/data/local/
 .DS_Store
+
+# Host runner output
+treemap.ppm
+vitdirstat.log

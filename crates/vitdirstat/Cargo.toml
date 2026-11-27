@@ -1,0 +1,36 @@
+[package]
+name = "vitdirstat"
+description = "A disk usage analyzer for the PS Vita that draws storage as a block treemap."
+version.workspace = true
+edition.workspace = true
+license-file = "../../LICENSE"
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+vitdirstat-core = { path = "../vitdirstat-core" }
+
+# VitaSDK's static SDL2 lists its Sce*_stub libraries only in its pkg-config
+# file, so linking needs `use-pkgconfig`. Kept to the Vita so the crate also
+# builds on the host.
+[target.'cfg(target_os = "vita")'.dependencies]
+sdl2 = { version = "0.38", default-features = false, features = ["use-pkgconfig"] }
+vitasdk-sys = { version = "0.3.3", features = [
+  "SceIofilemgr_stub",
+  "SceLibKernel_stub",
+  "SceCtrl_stub",
+  "SceTouch_stub",
+  "SceSysmodule_stub",
+  "SceSqlite_stub",
+  "ScePromoterUtil_stub",
+] }
+
+[package.metadata.vita]
+title_id = "VDST00001"
+title_name = "VitDirStat"
+assets = "static"
+# Not safe mode (cargo-vita's default `-s`): ur0, devctl and the promoter
+# are restricted APIs.
+vita_make_fself_flags = []
+# Raises the main memory budget to 365 MiB.
+vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12"]
