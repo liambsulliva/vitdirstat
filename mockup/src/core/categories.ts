@@ -17,7 +17,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'games',
 		name: 'Games',
-		dark: '#81d7a5',
+		dark: '#00d962',
 		light: '#007a37',
 		subtypes: [
 			{ id: 'vita', name: 'Vita retail' },
@@ -32,7 +32,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'apps',
 		name: 'Apps',
-		dark: '#7baeff',
+		dark: '#3a6bff',
 		light: '#1f4fff',
 		subtypes: [
 			{ id: 'hbapp', name: 'Homebrew app' },
@@ -46,7 +46,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'media',
 		name: 'Media',
-		dark: '#e99af7',
+		dark: '#df00fa',
 		light: '#c800e0',
 		subtypes: [
 			{ id: 'video', name: 'Video' },
@@ -57,7 +57,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'saves',
 		name: 'Saves',
-		dark: '#f5cf77',
+		dark: '#ebb000',
 		light: '#957000',
 		subtypes: [
 			{ id: 'vita', name: 'Vita save' },
@@ -68,7 +68,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'system',
 		name: 'System',
-		dark: '#cea580',
+		dark: '#b87442',
 		light: '#5c3a21',
 		subtypes: [
 			{ id: 'licence', name: 'Licence' },
@@ -80,7 +80,7 @@ export const CATEGORIES: Category[] = [
 	{
 		id: 'cruft',
 		name: 'Cruft',
-		dark: '#ffa581',
+		dark: '#ff3b0b',
 		light: '#e8360a',
 		subtypes: [
 			{ id: 'temp', name: 'Temp' },

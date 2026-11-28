@@ -31,7 +31,7 @@ pub fn category_of(index: u8) -> Option<Category> {
 }
 
 /// Category colours in dark mode (spec, "Categories and colours").
-pub const DARK_CATEGORY: [u32; 7] = [0x81d7a5, 0x7baeff, 0xe99af7, 0xf5cf77, 0xcea580, 0xffa581, 0x8a8a8a];
+pub const DARK_CATEGORY: [u32; 7] = [0x00d962, 0x3a6bff, 0xdf00fa, 0xebb000, 0xb87442, 0xff3b0b, 0x8a8a8a];
 
 /// The dark theme as 0xRRGGBB.
 pub fn dark() -> [u32; 256] {
@@ -41,7 +41,7 @@ pub fn dark() -> [u32; 256] {
     p[FG_MUTED as usize] = 0xb5b5b5;
     p[BORDER as usize] = 0x333333;
     p[CARD as usize] = 0x151515;
-    p[GREYED as usize] = 0x262626;
+    p[GREYED as usize] = 0x2b323d;
     p[UNSCANNED as usize] = 0x2a2a2a;
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
         for step in 0..16u32 {
@@ -102,8 +102,8 @@ mod tests {
     fn dark_palette_uses_the_spec_colours() {
         let p = dark();
         assert_eq!(p[BG as usize], 0x0f0f0f);
-        assert_eq!(p[16], 0x81d7a5);
-        assert_eq!(p[16 + 5 * 16], 0xffa581);
+        assert_eq!(p[16], 0x00d962);
+        assert_eq!(p[16 + 5 * 16], 0xff3b0b);
         assert_ne!(p[17], p[16]);
         assert_ne!(p[17], p[18]);
     }
@@ -112,8 +112,8 @@ mod tests {
     fn grey_out_keeps_one_category() {
         let mut p = dark();
         grey_out(&mut p, |c, _| c == Category::Games);
-        assert_eq!(p[16], 0x81d7a5);
-        assert_eq!(p[32], 0x262626);
+        assert_eq!(p[16], 0x00d962);
+        assert_eq!(p[32], 0x2b323d);
         assert_eq!(p[BG as usize], 0x0f0f0f);
     }
 }

@@ -119,7 +119,7 @@ The legend highlight greys out non-matching rows in the lists the same way it gr
 Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bloom or glow.
 
 - Flat fills in the category colour, or a subtype step of it.
-- Dividers follow the [Ghost Trick progress map](https://liambsulliva.github.io/ghost-trick-vita/). Each top-level tile is a frame: a 1 px outline (#6e6e6e dark, #9a9a9a light) shared with its neighbours, a dark panel fill (#1a1a1a dark, #f0f0f0 light), a 22 px label band along the top with the name and size, and up to 4 px of padding around its children. Inside a frame, tiles at every depth sit 1 px apart, and the panel shows through the gaps. Frames too short for a label band use the padding on all four sides.
+- Dividers follow the [Ghost Trick progress map](https://liambsulliva.github.io/ghost-trick-vita/). Each top-level tile is a frame: a 1 px slate outline (#8993a1) shared with its neighbours, a slate panel fill (#202832 dark, #e4e8ee light), a 22 px label band along the top with the name and size, and up to 4 px of padding around its children. Inside a frame, tiles at every depth sit 1 px apart, and the panel shows through the gaps. Frames too short for a label band use the padding on all four sides.
 - Square corners everywhere.
 - The selection is a 2 px outline in the foreground colour, inset by 2 px.
 - Labels sit directly on the tile with no background, flush top-left with a 6 px inset, name over size, on top-level tiles and the tiles one level inside a frame. They truncate with an ellipsis at the tile's edge and are hidden only when the tile is too small to show any text.
@@ -129,22 +129,22 @@ Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bl
 ### Legend
 
 - Seven categories, each with a total size. Each row expands to its subtypes.
-- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#262626 in dark mode), and the frames and gaps stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
+- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#2b323d in dark mode), and the frames and gaps stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
 - Soloing a subtype greys out the rest of its category too.
 - "Show only" (in the Start menu) lays the map out again with only the soloed type's files. The grey-out keeps the layout; "Show only" changes it.
 
 ## Categories and colours
 
-The categories use liambsullivan.com's section colours at full strength. Subtypes are lighter and darker steps of their category's colour.
+The categories use liambsullivan.com's section colours. Light mode uses them as the site does. Dark mode raises their brightness and keeps their saturation, so the types stay apart on the Vita's small screen. Subtypes are lighter and darker steps of their category's colour, 12% per step.
 
 | Category | Site token | Dark | Light | Subtypes |
 |---|---|---|---|---|
-| Games | engineering | #81d7a5 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
-| Apps | career | #7baeff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
-| Media | design | #e99af7 | #c800e0 | video, music, pictures |
-| Saves | photography | #f5cf77 | #957000 | Vita save, PSP save, savestate |
-| System | walnut | #cea580 | #5c3a21 | licence, plugins, database, system files |
-| Cruft | writing | #ffa581 | #e8360a | temp, crash dump, partial download, installer, orphan |
+| Games | engineering | #00d962 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
+| Apps | career | #3a6bff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
+| Media | design | #df00fa | #c800e0 | video, music, pictures |
+| Saves | photography | #ebb000 | #957000 | Vita save, PSP save, savestate |
+| System | walnut | #b87442 | #5c3a21 | licence, plugins, database, system files |
+| Cruft | writing | #ff3b0b | #e8360a | temp, crash dump, partial download, installer, orphan |
 | Other | rail grey | #8a8a8a | #5a5a5a | |
 
 PNC orange from the site is unused, because it sits too close to the writing red-orange. The site's #ff8400 brand orange belongs to liambsullivan.com and doesn't appear in the app.
@@ -292,7 +292,7 @@ Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded car
 | border | #333333 | #cccccc |
 | card | #151515 | #f0f0f0 |
 | control-hover | #2a2a2a | #d0d0d0 |
-| greyed tile | #262626 | #cccccc |
+| greyed tile | #2b323d | #cccccc |
 
 - Hierarchy comes from size and weight, not caps or tracking. Text is flush left and ragged right; sizes and dates hang at the right edge.
 - 1px hairlines in the border colour. Square corners on tiles and panels.

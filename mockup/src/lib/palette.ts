@@ -24,11 +24,11 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		fgMuted: '#b5b5b5',
 		border: '#333333',
 		card: '#151515',
-		greyed: '#262626',
+		greyed: '#2b323d',
 		unscanned: '#333333',
 		tileText: '#0f0f0f',
-		panel: '#1a1a1a',
-		frame: '#6e6e6e'
+		panel: '#202832',
+		frame: '#8993a1'
 	},
 	light: {
 		bg: '#ffffff',
@@ -39,8 +39,8 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		greyed: '#cccccc',
 		unscanned: '#dddddd',
 		tileText: '#ffffff',
-		panel: '#f0f0f0',
-		frame: '#9a9a9a'
+		panel: '#e4e8ee',
+		frame: '#8993a1'
 	}
 };
 
@@ -62,7 +62,7 @@ function mix(hex: string, target: number, amount: number): string {
 
 export function step(hex: string, n: number): string {
 	if (n === 0) return hex;
-	return n > 0 ? mix(hex, 255, 0.2 * n) : mix(hex, 0, 0.18 * -n);
+	return n > 0 ? mix(hex, 255, 0.12 * n) : mix(hex, 0, 0.12 * -n);
 }
 
 export function luminance(hex: string): number {
