@@ -323,7 +323,12 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - The dictionary is allocated fallibly (`try_reserve`), so a miss is an error message ("Ran out of memory while unpacking."), never an abort.
   - For a big extract, the app drops the in-memory scan tree first and reloads it from the cache afterwards, which frees what the tree holds.
   - The newlib heap is 288 MiB. With 192 MiB, 152 MiB of the 365 MiB budget (`ATTRIBUTE2=12`) was still free once SDL was up; with 288 MiB, 56 MiB is. Measured on hardware, the largest LZMA window that unpacks is 144 MiB (112 MiB with the old heap), and 160 MiB is refused with an error. Windows grow by doubling, so the old and new buffers overlap for a moment.
-- Installs check `param.sfo`, build `head.bin` when it's missing and promote with `scePromoterUtilityPromotePkgWithRif`. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
+- The Start menu offers "Extract here…" and "Extract to…" on an archive, and "Install" on a VPK or on an app folder outside the system's app folders. Each row is greyed with the reason while USB mode has the device, and Extract here also on ur0.
+  - Extract here opens a confirm (the mockup's `ExtractHere.svelte`): into `<folder>/<archive name>/`, the unpacked size read from the archive's index, and the device's free space. × appears only once the size is known and fits. A folder by that name already there goes to the file operations' conflict prompt before anything is written.
+  - Extract to… opens the file operations' destination picker, and unpacks into a folder named after the archive in the chosen folder.
+  - Install opens a confirm (`InstallConfirm.svelte`) with title, title ID, version, package and installed sizes, free space on ux0 and `ux0:app/<title ID>`, plus the version it replaces when the title is installed.
+  - Both run as jobs on the file operation worker. The archive unpacks, or the package is staged, in `ux0:data/VitDirStat/staging/<job>`, then renamed into place, or handed to the promoter, which moves it to ux0:app. The journal covers a crash at any point.
+- Installs check `param.sfo` and promote with `scePromoterUtilityPromotePkgWithRif`, loading PAF and the promoter module first, as pkgj does. A package without `sce_sys/package/head.bin` is refused for now: the only proven head.bin is VitaShell's GPL template, and building one from the public PKG format waits on a hardware test. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
 
 ### Viewers
 
