@@ -3,6 +3,7 @@
 
 mod font;
 mod io;
+mod memory;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -101,6 +102,9 @@ pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
     log_firmware();
+    memory::log_state("at start");
+    #[cfg(feature = "memprobe")]
+    memory::probe_dictionaries();
     let _ = std::fs::remove_file(OLD_CACHE);
     recover_reports();
 
@@ -124,6 +128,7 @@ pub fn run() {
         log!("no storage device answered; nothing to show");
         return;
     }
+    memory::log_state("with caches");
     start_scan(queue);
     if let Err(e) = frontend(&devices) {
         log!("frontend stopped: {e}");
@@ -383,6 +388,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut screen = textures
         .create_texture_streaming(PixelFormatEnum::ARGB8888, SCREEN_W as u32, SCREEN_H as u32)
         .map_err(|e| e.to_string())?;
+    memory::log_state("after SDL");
     // SAFETY: plain query; device 0 is the front panel, 1 the rear.
     let front = unsafe { sdl2::sys::SDL_GetTouchDevice(0) };
     let mut events = sdl.event_pump()?;
