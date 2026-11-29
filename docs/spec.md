@@ -326,29 +326,32 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ### USB
 
-- USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence.
-- USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item.
-- "Start USB mode" opens a small popup with no explanation. Its heading reads "USB connecting…" while the mode starts. One muted line under it shows the step in progress, and each step's text replaces the last. When the last step finishes, the heading changes to "USB connected!" and the line goes away. There are no checkmarks and no list of past steps. The steps, in order, with the first two only when they apply:
+- USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence: `vdsusb` in `kmod/`. It clears the path prefix table in `SceUsbstorVStorDriver` (segment 0, offset 0x1738, 0x6E bytes), so the driver accepts an `sdstor0:` block device as its image. It patches nothing unless those bytes still look like a prefix table, and stopping the module restores them. The app's `build.rs` builds it with VitaSDK's CMake and the VPK carries it as `module/vdsusb.skprx`.
+- USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item. Until the Settings screen exists, it is ux0. The choices are ux0 (the memory card's `sdstor0:xmc-lp-ign-userext`), uma0 (`gcd-lp-ign-entire`), imc0 (`int-lp-ign-userext`) and grw0 (`gcd-lp-ign-gamerw`).
+- "Start USB mode" sits in the Start menu's Connect group. It opens a small popup with no explanation. Its heading reads "USB connecting…" while the mode starts. One muted line under it shows the step in progress, and each step's text replaces the last. When the last step finishes, the heading changes to "USB connected!" and the line goes away. There are no checkmarks and no list of past steps. The steps, in order, with the first two only when they apply:
   - Stopping scan…
   - Closing Tailnet… (this also stops FTP over Tailnet, if it ran)
   - Loading kernel module…
   - Stopping MTP driver…
   - Unmounting ux0… (after the app closes every file it holds on it)
-  - Waiting for the computer…
+  - Waiting for the computer… (up to 30 seconds)
 
   Other apps are still closed before the module loads, without a line of their own.
-- If a step fails, the heading changes to "USB mode didn't start" and the line shows a reason of a few words, such as "Another app has a file open." The steps already done are undone, the device is mounted again and USB mode doesn't start.
-- × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation ("Eject ux0 on the computer first."), then hands the device back and remounts it. A pulled cable does the same without asking.
-- While the computer has a device, the app doesn't touch it at all. Each of these is blocked with a one-line reason such as "ux0 is connected over USB.":
-  - scans and rescans;
-  - cache saves;
+- If a step fails, the heading changes to "USB mode didn't start" and the line shows a reason of a few words: "The scan didn't stop.", "Tailnet didn't close.", "USB storage driver not found.", "Module missing. Reinstall VitDirStat.", "This USB driver isn't supported.", "A file is still open.", "Another app has a file open.", "The USB driver didn't start." or "No computer found. Check the cable." The steps already done are undone in reverse, the device is mounted again and USB mode doesn't start. The Tailnet Daemon and other apps stay closed.
+- × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation ("Eject ux0 on the computer first."), then hands the device back and remounts it. A pulled cable does the same without asking. Either way a toast says the device is mounted again and a rescan shows what the computer changed.
+- While USB mode runs or starts, the footer shows "USB ux0" ("USB starting" until the computer answers). Tapping it reopens the popup.
+- While the computer has a device, the app doesn't touch it at all. `usb::lock` in the app crate is the one check every feature uses: `check(path)` fails with "ux0 is connected over USB." from the first step until the device is mounted again, and `hold(path)` keeps USB mode from taking a device while a file there is open. Blocked with that line:
+  - scans and rescans (a running scan stops at its next folder and keeps what it read);
+  - cache saves (skipped, with a log line);
   - exports (they write to ux0);
-  - file operations, as source or destination;
+  - file operations, as source or destination, and the destination picker;
+  - param.sfo reads, including the owner pass;
   - FTP access to it.
 - The map and lists from memory stay browsable.
-- If the app's own log or settings file is on the exposed device, the app holds log lines and setting changes in memory and writes them once USB mode stops.
+- If the app's own log or settings file is on the exposed device, the app holds log lines and setting changes in memory (`usb::spool`) and writes them once USB mode stops.
 - Every box in the FTP and USB dialogs and their stop confirms has a 1 px border in the divider colour. None has a thick or white outline; the map's selection outline is the only one.
 - Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV. The check reads the real version (`_vshSblGetSystemSwVersion`): HENkaku setups often report a spoofed, newer one through `sceKernelGetSystemSwVersion`. The app logs both at startup.
+- Builds with the `usb-stub` feature swap in a stub backend for the device tests (`python3 test/e2e.py --usb`). It loads no module, leaves Sony's USB driver alone and unmounts nothing, but shows the same steps, timings and failures. Its starts cycle from each launch: connects, module fails, unmount fails, no computer.
 - USB ships only after a hardware test that pulls the cable mid-copy and finds the card still mounts and reads cleanly, run with the owner's OK. If it can't be made safe, USB moves to the backlog rather than shipping read-only.
 
 ## Export
