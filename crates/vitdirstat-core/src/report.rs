@@ -48,7 +48,7 @@ pub fn markdown(devices: &[DeviceScan], date: &str, metric: Metric) -> String {
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
-                tree.path(id).replace('|', "\\|"),
+                cell(&tree.path(id)),
                 format::size(tree.node(id).measure(metric)),
                 label(tree.node(id).class)
             );
@@ -84,6 +84,12 @@ fn label(class: u8) -> String {
     }
 }
 
+/// A Markdown table cell: pipes escaped and line breaks turned into
+/// spaces, so an odd file name can't break the table.
+fn cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\n', '\r'], " ").replace('`', "'")
+}
+
 /// A CSV field, quoted when it holds a comma, a quote or a line break.
 fn field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
@@ -94,7 +100,8 @@ fn category_totals(tree: &Tree, metric: Metric) -> [u64; 7] {
     for id in 0..tree.len() as NodeId {
         let n = tree.node(id);
         if n.kind == NodeKind::File {
-            totals[Classification::unpack(n.class).0 as usize] += n.measure(metric);
+            let t = &mut totals[Classification::unpack(n.class).0 as usize];
+            *t = t.saturating_add(n.measure(metric));
         }
     }
     totals

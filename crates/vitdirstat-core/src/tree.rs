@@ -118,7 +118,7 @@ impl Tree {
         if self.cluster == 0 || size == 0 {
             return size;
         }
-        size.div_ceil(self.cluster) * self.cluster
+        size.div_ceil(self.cluster).saturating_mul(self.cluster)
     }
 
     pub fn add_dir(&mut self, parent: NodeId, name: &str) -> NodeId {
@@ -147,8 +147,8 @@ impl Tree {
         let id = self.unscanned;
         let old = self.nodes[id as usize].size;
         let root = &mut self.nodes[0];
-        root.size = root.size - old + bytes;
-        root.allocated = root.allocated - old + bytes;
+        root.size = root.size.saturating_sub(old).saturating_add(bytes);
+        root.allocated = root.allocated.saturating_sub(old).saturating_add(bytes);
         let n = &mut self.nodes[id as usize];
         n.size = bytes;
         n.allocated = bytes;
@@ -159,7 +159,7 @@ impl Tree {
         let total = self.nodes[0].measure(metric);
         match self.unscanned {
             NO_NODE => total,
-            id => total - self.nodes[id as usize].size,
+            id => total.saturating_sub(self.nodes[id as usize].size),
         }
     }
 
@@ -282,10 +282,12 @@ impl Tree {
     fn add_to_ancestors(&mut self, id: NodeId, size: u64, allocated: u64, files: u32) {
         let mut at = id;
         while at != NO_NODE {
+            // A damaged sector can report any size; saturate rather than
+            // wrap or panic.
             let n = &mut self.nodes[at as usize];
-            n.size += size;
-            n.allocated += allocated;
-            n.files += files;
+            n.size = n.size.saturating_add(size);
+            n.allocated = n.allocated.saturating_add(allocated);
+            n.files = n.files.saturating_add(files);
             at = n.parent;
         }
     }

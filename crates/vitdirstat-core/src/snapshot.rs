@@ -5,14 +5,18 @@
 //!
 //! Layout, little-endian: the magic `VDSC`, a u16 version, the header
 //! fields of [`Meta`], the tree's cluster size, its unscanned node, the
-//! node count and the name buffer, then one fixed-size record per node.
+//! node count and the name buffer, then one fixed-size record per node,
+//! then a 64-bit FNV-1a checksum of everything before it except the free
+//! space field. That field is patched in place after the write, so it
+//! stays out of the checksum; a torn patch can only make free space look
+//! changed.
 
 use crate::tree::{NO_NODE, Node, NodeId, NodeKind, Tree};
 
 const MAGIC: &[u8; 4] = b"VDSC";
 /// Bump when the layout or the meaning of a field changes; an older cache
 /// is then dropped and the card scanned again.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const NODE_BYTES: usize = 8 + 8 + 4 * 5 + 2 + 3;
 /// Where [`Meta::free`] sits in the file. Writing the cache itself takes
 /// free space, so the frontend reads the free space again after the write
@@ -21,6 +25,19 @@ pub const FREE_OFFSET: u64 = 4 + 2 + 8;
 /// Free space may drift by this much with no change worth a rescan: the
 /// app's own log grows by up to 512 KiB.
 const FREE_SLACK: u64 = 1 << 20;
+const CHECKSUM_BYTES: usize = 8;
+
+/// FNV-1a over `bytes`, skipping the free space field.
+fn checksum(bytes: &[u8]) -> u64 {
+    let free = FREE_OFFSET as usize..FREE_OFFSET as usize + 8;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, &b) in bytes.iter().enumerate() {
+        if !free.contains(&i) {
+            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
 
 /// The device state a scan was taken against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +86,8 @@ pub fn encode(tree: &Tree, meta: &Meta) -> Vec<u8> {
         out.extend_from_slice(&n.name_len.to_le_bytes());
         out.extend_from_slice(&[n.kind as u8, n.flags, n.class]);
     }
+    let sum = checksum(&out);
+    out.extend_from_slice(&sum.to_le_bytes());
     out
 }
 
@@ -79,6 +98,14 @@ pub fn decode(bytes: &[u8]) -> Result<(Tree, Meta), Error> {
     if r.take(4).ok_or(Error::Format)? != MAGIC || r.u16().ok_or(Error::Format)? != VERSION {
         return Err(Error::Format);
     }
+    // Check the whole file before trusting any of it, so a flipped bit
+    // anywhere fails here rather than decoding into a wrong tree.
+    let Some(body_len) = bytes.len().checked_sub(CHECKSUM_BYTES) else { return Err(Error::Corrupt) };
+    let (body, stored) = bytes.split_at(body_len);
+    if body_len < 6 || checksum(body) != u64::from_le_bytes(stored.try_into().map_err(|_| Error::Corrupt)?) {
+        return Err(Error::Corrupt);
+    }
+    let mut r = Reader { bytes: body, at: r.at };
     let header = (|| Some((r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u32()?, r.u32()?, r.u32()?)))();
     let (total, free, scanned_at, cluster, unscanned, count, names_len) = header.ok_or(Error::Corrupt)?;
     let names = r.take(names_len as usize).ok_or(Error::Corrupt)?;
@@ -222,21 +249,35 @@ mod tests {
     fn rejects_damaged_links_without_panicking() {
         let tree = sample();
         let bytes = encode(&tree, &Meta::default());
-        let records = bytes.len() - tree.len() * NODE_BYTES;
+        let records = bytes.len() - CHECKSUM_BYTES - tree.len() * NODE_BYTES;
         // Point the last node's next sibling (offset 24 in its record) out
-        // of range, then at itself.
+        // of range, then at itself, and recompute the checksum each time,
+        // so the link checks behind it are what catch it.
         let at = records + (tree.len() - 1) * NODE_BYTES + 24;
+        let reseal = |b: &mut Vec<u8>| {
+            let body = b.len() - CHECKSUM_BYTES;
+            let sum = checksum(&b[..body]);
+            b[body..].copy_from_slice(&sum.to_le_bytes());
+        };
         let mut bad = bytes.clone();
         bad[at..at + 4].copy_from_slice(&(tree.len() as u32 + 5).to_le_bytes());
+        reseal(&mut bad);
         assert_eq!(decode(&bad).err(), Some(Error::Corrupt));
         bad[at..at + 4].copy_from_slice(&(tree.len() as u32 - 1).to_le_bytes());
+        reseal(&mut bad);
         assert_eq!(decode(&bad).err(), Some(Error::Corrupt));
-        // Flip every byte in turn: decode may accept odd values, but must
-        // never panic.
+        // Flip each byte in turn: every flip outside the free space field
+        // must be caught, and none may panic.
+        let free = FREE_OFFSET as usize..FREE_OFFSET as usize + 8;
         for i in 0..bytes.len() {
-            let mut b = bytes.clone();
-            b[i] ^= 0xff;
-            let _ = decode(&b);
+            for bit in [0x01, 0x80, 0xff] {
+                let mut b = bytes.clone();
+                b[i] ^= bit;
+                let result = decode(&b);
+                if !free.contains(&i) {
+                    assert!(result.is_err(), "flipping {bit:#x} at byte {i} went unnoticed");
+                }
+            }
         }
     }
 

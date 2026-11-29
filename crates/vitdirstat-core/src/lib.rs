@@ -5,6 +5,7 @@
 //! and in WebAssembly.
 
 pub mod format;
+pub mod journal;
 pub mod layout;
 pub mod owner;
 pub mod palette;
@@ -16,6 +17,9 @@ pub mod snapshot;
 pub mod source;
 pub mod text;
 pub mod tree;
+
+#[cfg(test)]
+mod edge_tests;
 
 pub use layout::{Layout, Rect, Tile};
 pub use rules::{Category, Classification, Protection, Rules};
