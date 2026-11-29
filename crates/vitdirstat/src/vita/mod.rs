@@ -62,6 +62,8 @@ const TOAST_FOR: Duration = Duration::from_secs(4);
 /// The spec asks for two to four treemap updates a second during a scan.
 const LIVE_EVERY: Duration = Duration::from_millis(300);
 const SCAN_STACK: usize = 256 * 1024;
+/// How long the input rests before the All tab's tree is built ahead.
+const ALL_TREE_AFTER: Duration = Duration::from_secs(2);
 /// Used when devctl fails; the usual exFAT cluster on Sony cards.
 const FALLBACK_CLUSTER: u64 = 32 * 1024;
 
@@ -135,7 +137,7 @@ pub fn run() {
         return;
     }
     memory::log_state("with caches");
-    start_scan(queue);
+    start_scan(queue, false);
     if let Err(e) = frontend(&devices) {
         log!("frontend stopped: {e}");
     }
@@ -205,13 +207,19 @@ fn fresh_scan(name: &str, usage: Usage, cluster: u64) -> Scan {
 }
 
 /// Scans `queue` one device after another on one thread, so two devices
-/// on the same card don't compete for it.
-fn start_scan(queue: Vec<Arc<Device>>) {
+/// on the same card don't compete for it. With `refresh`, each device's
+/// space is read again first, off the frame that asked for the scan.
+fn start_scan(queue: Vec<Arc<Device>>, refresh: bool) {
     if queue.is_empty() {
         return;
     }
     let spawned = thread::Builder::new().name("scan".into()).stack_size(SCAN_STACK).spawn(move || {
         for device in &queue {
+            if refresh {
+                if let Some((usage, _)) = device_state(device.name) {
+                    lock(&device.scan).usage = usage;
+                }
+            }
             scan(device);
         }
     });
@@ -432,6 +440,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut open = 0;
     let mut combined: Option<Combined> = None;
     let all_tree = all_tree::AllTree::default();
+    let mut last_input = Instant::now();
     let mut needs_layout = true;
     let mut needs_reset = false;
     let mut last_layout = Instant::now();
@@ -707,7 +716,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             last_layout = Instant::now();
         }
         drop(scans);
-        if open < devices.len() {
+        if had_input {
+            last_input = Instant::now();
+        }
+        // Copying the trees holds each device's lock for a moment, so the
+        // build waits for a pause in the input.
+        if open < devices.len() && last_input.elapsed() >= ALL_TREE_AFTER && !app.has_panel() {
             all_tree.poke(devices);
         }
         was_done = done;
@@ -909,11 +923,24 @@ fn rescan(devices: &[Arc<Device>], open: usize) -> bool {
     }
     for d in &chosen {
         log!("rescan {}", d.name);
-        let (usage, cluster) = device_state(d.name).unwrap_or((Usage::default(), FALLBACK_CLUSTER));
-        *lock(&d.scan) = fresh_scan(d.name, usage, cluster);
     }
-    start_scan(chosen);
+    restart_scans(chosen);
     true
+}
+
+/// Starts `chosen` from an empty tree. The frame only swaps the trees,
+/// with the space last read; asking the card for its space on the frame
+/// made Rescan take over 300 ms, so the scan thread does that first.
+fn restart_scans(chosen: Vec<Arc<Device>>) {
+    for d in &chosen {
+        let old = {
+            let mut s = lock(&d.scan);
+            let (usage, cluster) = (s.usage, s.tree.cluster());
+            std::mem::replace(&mut *s, fresh_scan(d.name, usage, cluster))
+        };
+        drop(old);
+    }
+    start_scan(chosen, true);
 }
 
 /// Reads a file for the owner pass, unless USB mode has its device.
