@@ -179,6 +179,20 @@ class Suite:
         vita("screenshot", "--system", path, check=False)
 
 
+def press_to_row(h, log, item, limit=20):
+    """START, then ↓ until the menu is on `item` (such as "Export"), read
+    from the app's state line rather than counted, since the Start menu's
+    rows change with what's installed and running. True when it got there."""
+    h.press("start")
+    for _ in range(limit):
+        state = log.next_state(1)
+        if state.get("menu", "").startswith(f"{item}:"):
+            return True
+        h.press("down")
+    log.next_state(1)
+    return False
+
+
 def relaunch(h, log):
     """Quits and starts the app again; inputs count from zero after."""
     vita("cmd", f"quit {TITLE}", check=False)
@@ -272,9 +286,10 @@ def crash_section(s, h, log, seed):
     print("crash during export")
     rng = random.Random(seed ^ 0xC4A5)
     for round_ in range(4):
-        # START, → to Device in the right column, ↓↓ to Export report, ×.
-        for b in ("start", "right", "down", "down", "cross"):
-            h.press(b)
+        if not press_to_row(h, log, "Export"):
+            s.fail(f"round {round_ + 1}: the menu has Export report", "not found")
+            return
+        h.press("cross")
         time.sleep(rng.uniform(0.2, 6.0))
         vita("cmd", f"quit {TITLE}", check=False)
         vita("launch", TITLE)
@@ -491,8 +506,12 @@ def main():
     s.step("START, →, → points the Device row at the next device",
            lambda: [h.press("start"), h.press("right"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
     s.step("× switches to it", lambda: h.press("cross"), menu="closed", tab=lambda v: v != "ux0")
-    export = lambda: [h.press("start"), h.press("right"), h.press("down"), h.press("down"), h.press("cross")]
-    s.step("START, →↓↓, × starts an export", export, menu="closed")
+    s.step("START opens the menu", lambda: h.press("start"), menu=lambda v: v != "closed")
+    for _ in range(20):
+        if s.state.get("menu", "").startswith("Export:"):
+            break
+        s.step("↓ toward Export report", lambda: h.press("down"), menu=lambda v: v != "closed")
+    s.step("× on Export report starts an export", lambda: h.press("cross"), menu="closed")
     # The export runs on its own thread, so its toast comes frames later.
     s.check("the export finishes", log.wait_for(r"exported .*\.md and \.csv", 60), "no 'exported' line in the log")
     s.shot("export-toast")
