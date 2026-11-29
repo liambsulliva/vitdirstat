@@ -322,6 +322,13 @@ impl App {
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Colour classes worked out off the frame for `tree`, such as the
+    /// All tab's, so laying it out doesn't work them out again.
+    pub fn prime_classes(&mut self, tree: &Tree, classes: Classes) {
+        remember(&mut self.class_cache, tree_key(tree), classes);
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// The device tabs, such as `ux0`, `uma0` and `All`, and the open one.
     pub fn set_tabs(&mut self, labels: Vec<String>, open: usize) {
         self.tabs = labels;

@@ -1,6 +1,7 @@
 //! The Vita frontend: a scanner thread feeding one tree per device, and an
 //! SDL2 loop that draws the treemap and handles buttons and touch.
 
+mod all_tree;
 mod card;
 mod fileops;
 mod connect;
@@ -432,6 +433,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
     let mut combined: Option<Combined> = None;
+    let all_tree = all_tree::AllTree::default();
     let mut needs_layout = true;
     let mut needs_reset = false;
     let mut last_layout = Instant::now();
@@ -646,6 +648,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let mut scans: Vec<MutexGuard<Scan>> = shown.iter().map(|d| lock(&d.scan)).collect();
         if scans.iter_mut().any(|s| std::mem::take(&mut s.reclassified)) {
             app.forget_classes();
+            all_tree.forget();
             combined = None;
             needs_layout = true;
         }
@@ -679,8 +682,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             } else {
                 // Rebuild the combined tree while scans run, carrying the
                 // view and selection over to the new ids.
-                if combined.is_none() || !done {
-                    let trees: Vec<&Tree> = scans.iter().map(|s| &s.tree).collect();
+                let trees: Vec<&Tree> = scans.iter().map(|s| &s.tree).collect();
+                let prebuilt = if combined.is_none() && done { all_tree.take(&trees) } else { None };
+                if let Some(ready) = prebuilt {
+                    app.prime_classes(&ready.combined.tree, ready.classes);
+                    combined = Some(ready.combined);
+                } else if combined.is_none() || !done {
                     let (tree, offsets) = Tree::combine(&trees);
                     let next = Combined { tree, offsets };
                     if let Some(old) = &combined {
@@ -703,6 +710,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             last_layout = Instant::now();
         }
         drop(scans);
+        if open < devices.len() {
+            all_tree.poke(devices);
+        }
         was_done = done;
         let laid_out = frame_start.elapsed();
 
@@ -812,19 +822,22 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
         Ok(h) => h,
         Err(blocked) => return jobs.say(blocked.to_string()),
     };
-    let copies = {
-        let scans: Vec<MutexGuard<Scan>> = devices.iter().map(|d| lock(&d.scan)).collect();
-        if scans.iter().any(|s| !s.done) {
-            jobs.say("Wait for the scan to finish, then export.".into());
-            return;
-        }
-        scans.iter().map(|s| (s.tree.clone(), s.usage)).collect::<Vec<_>>()
-    };
+    if devices.iter().any(|d| !lock(&d.scan).done) {
+        jobs.say("Wait for the scan to finish, then export.".into());
+        return;
+    }
     if jobs.exporting.swap(true, Ordering::AcqRel) {
         return;
     }
     let jobs = Arc::clone(jobs);
+    let devices: Vec<Arc<Device>> = devices.to_vec();
+    // The trees are copied on the export's thread, one device at a time:
+    // copying them all on the frame that pressed × took over 300 ms.
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
+        let copies: Vec<(Tree, Usage)> = devices.iter().map(|d| {
+            let s = lock(&d.scan);
+            (s.tree.clone(), s.usage)
+        }).collect();
         let message = write_report(&copies, utc_offset);
         drop(held);
         jobs.exporting.store(false, Ordering::Release);
