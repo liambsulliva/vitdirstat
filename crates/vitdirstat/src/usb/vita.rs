@@ -20,6 +20,8 @@ use super::devices;
 #[cfg(not(feature = "usb-stub"))]
 use super::devices::Exposable;
 #[cfg(not(feature = "usb-stub"))]
+use super::backing::{self, Mount, Refusal};
+#[cfg(not(feature = "usb-stub"))]
 use super::session::{Backend, Failure};
 use super::session::{self, Ending, Shared, View};
 use super::firmware;
@@ -69,7 +71,42 @@ mod real {
         }
     }
 
+    /// One mount as `vdsusbListMounts` copies it out (kmod/src/main.c).
+    #[repr(C)]
+    struct VdsMount {
+        mount_id: i32,
+        name: [u8; 0x20],
+        primary: [u8; 0x40],
+        secondary: [u8; 0x40],
+    }
+    const _: () = assert!(std::mem::size_of::<VdsMount>() == 0xA4);
+    const MAX_MOUNTS: usize = 64;
+
+    fn text(bytes: &[u8]) -> String {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    }
+
+    /// The kernel's mount table, through the loaded module, or its error.
+    fn mounts() -> Result<Vec<Mount>, c_int> {
+        let mut out: Vec<VdsMount> = Vec::with_capacity(MAX_MOUNTS);
+        // SAFETY: the module writes at most `MAX_MOUNTS` entries and returns
+        // how many; only those are read.
+        let n = unsafe { vdsusbListMounts(out.as_mut_ptr(), MAX_MOUNTS as c_int) };
+        if n < 0 {
+            return Err(n);
+        }
+        unsafe { out.set_len((n as usize).min(MAX_MOUNTS)) };
+        Ok(out
+            .iter()
+            .map(|m| Mount { id: m.mount_id, name: text(&m.name), primary: text(&m.primary), secondary: text(&m.secondary) })
+            .collect())
+    }
+
     unsafe extern "C" {
+        /// From `vdsusb`, through its weak import stub: resolved once the
+        /// module is loaded.
+        fn vdsusbListMounts(out: *mut VdsMount, capacity: c_int) -> c_int;
         fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
         fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
     }
@@ -78,6 +115,9 @@ mod real {
         pub scan_running: Box<dyn FnMut(&str) -> bool + Send>,
         pub device: Exposable,
         pub module: Option<sce::SceUID>,
+        /// The block device behind the mount, once [`Backend::find_card`] has
+        /// settled it. Nothing is exposed without it.
+        pub block: Option<String>,
     }
 
     impl Real {
@@ -152,6 +192,42 @@ mod real {
             log!("usb: unload module: {r:#010x} ({res:#x})");
         }
 
+        fn find_card(&mut self, device: &str) -> Result<(), Failure> {
+            let table = mounts().map_err(|e| {
+                log!("usb: can't read the mount table: {e}");
+                Failure::UnknownCard
+            })?;
+            for m in &table {
+                log!("usb: mount {:#x} {} on {:?} / {:?}", m.id, m.name, m.primary, m.secondary);
+            }
+            match backing::backing(&table, self.device.mount_id) {
+                Ok(block) => {
+                    log!("usb: {device} is on {block}");
+                    self.block = Some(block);
+                    Ok(())
+                }
+                Err(why) => {
+                    log!("usb: won't expose {device}: {why}");
+                    Err(if matches!(why, Refusal::Shared { .. }) { Failure::CardShared } else { Failure::UnknownCard })
+                }
+            }
+        }
+
+        fn card_free(&mut self) -> Result<(), Failure> {
+            let Some(block) = self.block.as_deref() else { return Err(Failure::UnknownCard) };
+            let table = mounts().map_err(|e| {
+                log!("usb: can't read the mount table after the unmount: {e}");
+                Failure::UnknownCard
+            })?;
+            match backing::in_use(&table, block) {
+                None => Ok(()),
+                Some(with) => {
+                    log!("usb: {block} is still used by {with} after the unmount");
+                    Err(Failure::CardShared)
+                }
+            }
+        }
+
         fn stop_mtp(&mut self) -> Result<(), Failure> {
             // SAFETY: plain call. An error here usually means MTP wasn't running.
             let r = unsafe { sce::sceMtpIfStopDriver(1) };
@@ -166,8 +242,11 @@ mod real {
         }
 
         fn unmount(&mut self, device: &str) -> Result<(), Failure> {
+            // Forced: the system keeps this app's own folder mounted as app0:,
+            // so ux0 always reads as busy. Other apps are closed and this
+            // app's files drained by now; app0: isn't used after start-up.
             // SAFETY: plain call with a mount ID from the table.
-            let r = unsafe { sce::vshIoUmount(self.device.mount_id, 0, 0, 0) };
+            let r = unsafe { sce::vshIoUmount(self.device.mount_id, 1, 0, 0) };
             log!("usb: unmount {device}: {r:#010x}");
             if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
         }
@@ -180,7 +259,8 @@ mod real {
         }
 
         fn expose(&mut self, device: &str) -> Result<(), Failure> {
-            let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(self.device.block));
+            let Some(card) = self.block.clone() else { return Err(Failure::UnknownCard) };
+            let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(&card));
             // SAFETY: NUL-terminated strings that outlive the calls.
             let (a, b, s) = unsafe {
                 (
@@ -189,7 +269,7 @@ mod real {
                     sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT),
                 )
             };
-            log!("usb: expose {device} as {}: info {a:#010x}, path {b:#010x}, start {s:#010x}", self.device.block);
+            log!("usb: expose {device} as {card}: info {a:#010x}, path {b:#010x}, start {s:#010x}");
             if a < 0 || b < 0 || s < 0 {
                 if s >= 0 {
                     self.unexpose();
@@ -271,7 +351,7 @@ impl Control {
             #[cfg(feature = "usb-stub")]
             let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
             #[cfg(not(feature = "usb-stub"))]
-            let mut b = real::Real { scan_running: Box::new(scan_running), device: exposable, module: None };
+            let mut b = real::Real { scan_running: Box::new(scan_running), device: exposable, module: None, block: None };
             session::run(device, &mut b, &shared);
             log!("usb: session over: {:?}", shared.view());
         });

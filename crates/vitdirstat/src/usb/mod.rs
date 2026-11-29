@@ -1,6 +1,7 @@
 //! USB mass storage mode: the device lock other features check, the start
 //! and stop steps, and the backends that carry them out.
 
+pub mod backing;
 pub mod devices;
 pub mod firmware;
 pub mod lock;

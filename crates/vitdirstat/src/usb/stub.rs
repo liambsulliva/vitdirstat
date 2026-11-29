@@ -88,6 +88,14 @@ impl Backend for Stub {
 
     fn unload_module(&mut self) {}
 
+    fn find_card(&mut self, _device: &str) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn card_free(&mut self) -> Result<(), Failure> {
+        Ok(())
+    }
+
     fn stop_mtp(&mut self) -> Result<(), Failure> {
         self.take(300);
         Ok(())

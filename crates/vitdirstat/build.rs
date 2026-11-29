@@ -32,4 +32,10 @@ fn build_kernel_module() {
     };
     run(Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).arg("-DCMAKE_BUILD_TYPE=Release"));
     run(Command::new("cmake").arg("--build").arg(&build));
+    // The weak stub for the module's syscall: the app starts without the
+    // module, and the import resolves once USB mode loads it.
+    if std::env::var("CARGO_FEATURE_USB_STUB").is_err() {
+        println!("cargo::rustc-link-search=native={}", build.display());
+        println!("cargo::rustc-link-lib=static=vdsusb_stub_weak");
+    }
 }

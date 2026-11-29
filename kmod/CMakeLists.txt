@@ -18,7 +18,12 @@ target_link_libraries(vdsusb
   taihenForKernel_stub
   taihenModuleUtils_stub
   SceSysclibForDriver_stub
+  SceIofilemgrForDriver_stub
+  SceSysmemForDriver_stub
+  SceThreadmgrForDriver_stub
 )
 set_target_properties(vdsusb PROPERTIES LINK_FLAGS "-nostdlib")
 
 vita_create_self(vdsusb.skprx vdsusb CONFIG exports.yml UNSAFE)
+# The app's import stub for vdsusbListMounts (libvdsusb_stub_weak.a).
+vita_create_stubs(stubs vdsusb ${CMAKE_CURRENT_SOURCE_DIR}/exports.yml KERNEL)

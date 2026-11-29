@@ -6,3 +6,8 @@ vdsusb:
   main:
     start: module_start
     stop: module_stop
+  libraries:
+    vdsusb_user:
+      syscall: true
+      functions:
+        - vdsusbListMounts

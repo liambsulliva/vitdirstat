@@ -63,6 +63,10 @@ pub enum Failure {
     FileOpen,
     Driver,
     NoComputer,
+    /// The mount table didn't settle which card backs the device.
+    UnknownCard,
+    /// Another mount uses the card, before or after the unmount.
+    CardShared,
 }
 
 impl Failure {
@@ -79,6 +83,8 @@ impl Failure {
             Failure::FileOpen => "Another app has a file open.",
             Failure::Driver => "The USB driver didn't start.",
             Failure::NoComputer => "No computer found. Check the cable.",
+            Failure::UnknownCard => "Can't tell which card to hand over.",
+            Failure::CardShared => "Another device is mounted from the same card.",
         }
     }
 }
@@ -92,6 +98,11 @@ pub trait Backend {
     fn close_apps(&mut self);
     fn load_module(&mut self) -> Result<(), Failure>;
     fn unload_module(&mut self);
+    /// Finds the card behind `device`'s mount, while it's still mounted, and
+    /// refuses if it can't tell or another mount uses that card.
+    fn find_card(&mut self, device: &str) -> Result<(), Failure>;
+    /// After the unmount: refuses if any mount still uses the card.
+    fn card_free(&mut self) -> Result<(), Failure>;
     fn stop_mtp(&mut self) -> Result<(), Failure>;
     fn start_mtp(&mut self);
     fn unmount(&mut self, device: &str) -> Result<(), Failure>;
@@ -321,6 +332,7 @@ fn start(
     shared.set(Some(starting(Step::LoadModule)));
     backend.load_module().map_err(Stop::Failed)?;
     done.push(Done::Module);
+    backend.find_card(device).map_err(Stop::Failed)?;
     check(shared)?;
     shared.set(Some(starting(Step::StopMtp)));
     backend.stop_mtp().map_err(Stop::Failed)?;
@@ -336,6 +348,7 @@ fn start(
     }
     backend.unmount(device).map_err(Stop::Failed)?;
     done.push(Done::Unmounted);
+    backend.card_free().map_err(Stop::Failed)?;
     check(shared)?;
     shared.set(Some(starting(Step::Connect)));
     backend.expose(device).map_err(Stop::Failed)?;
@@ -432,6 +445,12 @@ pub(crate) mod tests {
         fn unload_module(&mut self) {
             let _ = self.call("unload_module");
         }
+        fn find_card(&mut self, _: &str) -> Result<(), Failure> {
+            self.call("find_card")
+        }
+        fn card_free(&mut self) -> Result<(), Failure> {
+            self.call("card_free")
+        }
         fn stop_mtp(&mut self) -> Result<(), Failure> {
             self.note_line();
             self.call("stop_mtp")
@@ -490,7 +509,19 @@ pub(crate) mod tests {
         let (fake, shared) = session(fake);
         assert_eq!(
             fake.calls,
-            ["close_apps", "load_module", "stop_mtp", "unmount", "expose", "unexpose", "mount", "start_mtp", "unload_module"]
+            [
+                "close_apps",
+                "load_module",
+                "find_card",
+                "stop_mtp",
+                "unmount",
+                "card_free",
+                "expose",
+                "unexpose",
+                "mount",
+                "start_mtp",
+                "unload_module"
+            ]
         );
         assert_eq!(
             fake.lines,
@@ -530,6 +561,8 @@ pub(crate) mod tests {
             fn close_apps(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.close_apps() }
             fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
             fn unload_module(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.unload_module() }
+            fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.0.find_card(d) }
+            fn card_free(&mut self) -> Result<(), Failure> { self.0.card_free() }
             fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
             fn start_mtp(&mut self) { self.0.start_mtp() }
             fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.0.unmount(d) }
@@ -549,14 +582,38 @@ pub(crate) mod tests {
     #[test]
     fn each_failure_shows_its_reason_and_undoes_only_what_was_done() {
         let _s = serial();
-        let cases: [(&str, Failure, &[&str]); 4] = [
+        let cases: [(&str, Failure, &[&str]); 7] = [
             ("load_module", Failure::ModuleMissing, &["close_apps", "load_module"]),
-            ("stop_mtp", Failure::Mtp, &["close_apps", "load_module", "stop_mtp", "unload_module"]),
-            ("unmount", Failure::FileOpen, &["close_apps", "load_module", "stop_mtp", "unmount", "start_mtp", "unload_module"]),
+            // A card it can't place stops everything before the unmount.
+            ("find_card", Failure::UnknownCard, &["close_apps", "load_module", "find_card", "unload_module"]),
+            ("find_card", Failure::CardShared, &["close_apps", "load_module", "find_card", "unload_module"]),
+            ("stop_mtp", Failure::Mtp, &["close_apps", "load_module", "find_card", "stop_mtp", "unload_module"]),
+            (
+                "unmount",
+                Failure::FileOpen,
+                &["close_apps", "load_module", "find_card", "stop_mtp", "unmount", "start_mtp", "unload_module"],
+            ),
+            // Still in use after the unmount: mounted again, never exposed.
+            (
+                "card_free",
+                Failure::CardShared,
+                &["close_apps", "load_module", "find_card", "stop_mtp", "unmount", "card_free", "mount", "start_mtp", "unload_module"],
+            ),
             (
                 "expose",
                 Failure::Driver,
-                &["close_apps", "load_module", "stop_mtp", "unmount", "expose", "mount", "start_mtp", "unload_module"],
+                &[
+                    "close_apps",
+                    "load_module",
+                    "find_card",
+                    "stop_mtp",
+                    "unmount",
+                    "card_free",
+                    "expose",
+                    "mount",
+                    "start_mtp",
+                    "unload_module",
+                ],
             ),
         ];
         for (call, failure, calls) in cases {
@@ -658,6 +715,8 @@ pub(crate) mod tests {
             fn close_apps(&mut self) { self.0.close_apps() }
             fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
             fn unload_module(&mut self) { self.0.unload_module() }
+            fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.0.find_card(d) }
+            fn card_free(&mut self) -> Result<(), Failure> { self.0.card_free() }
             fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
             fn start_mtp(&mut self) { self.0.start_mtp() }
             fn unmount(&mut self, d: &str) -> Result<(), Failure> {
@@ -679,5 +738,88 @@ pub(crate) mod tests {
         let mut k = Keeps(Fake { connect_after: Some(1), stop_after: Some(2), shared: Some(Arc::clone(&shared)), ..Default::default() });
         run("ux0", &mut k, &shared);
         assert!(k.0.calls.contains(&"unmount".to_string()));
+    }
+
+    /// A [`Fake`] whose scan is a real thread reading folders under the
+    /// device lock, as the app's scanner does, and whose waits really wait.
+    struct Live {
+        fake: Fake,
+        scanning: Arc<AtomicBool>,
+    }
+
+    impl Backend for Live {
+        fn scan_running(&mut self, _: &str) -> bool { self.scanning.load(Ordering::Acquire) }
+        fn tailnet_running(&mut self) -> bool { self.fake.tailnet_running() }
+        fn close_tailnet(&mut self) -> Result<(), Failure> { self.fake.close_tailnet() }
+        fn close_apps(&mut self) { self.fake.close_apps() }
+        fn load_module(&mut self) -> Result<(), Failure> { self.fake.load_module() }
+        fn unload_module(&mut self) { self.fake.unload_module() }
+        fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.fake.find_card(d) }
+        fn card_free(&mut self) -> Result<(), Failure> { self.fake.card_free() }
+        fn stop_mtp(&mut self) -> Result<(), Failure> { self.fake.stop_mtp() }
+        fn start_mtp(&mut self) { self.fake.start_mtp() }
+        fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.fake.unmount(d) }
+        fn mount(&mut self, d: &str) { self.fake.mount(d) }
+        fn expose(&mut self, d: &str) -> Result<(), Failure> { self.fake.expose(d) }
+        fn unexpose(&mut self) { self.fake.unexpose() }
+        fn computer_connected(&mut self) -> bool { self.fake.computer_connected() }
+        fn cable_connected(&mut self) -> bool { self.fake.cable_connected() }
+        fn sleep(&mut self, d: Duration) {
+            std::thread::sleep(Duration::from_millis(5));
+            self.fake.sleep(d)
+        }
+    }
+
+    /// Reads "folders" of ux0 one at a time, each under `lock::hold`, until
+    /// USB mode takes the device; returns how many it read.
+    fn scanner(scanning: Arc<AtomicBool>) -> std::thread::JoinHandle<u32> {
+        scanning.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            let mut folders = 0;
+            while let Ok(held) = lock::hold(&format!("ux0:app/folder{folders}")) {
+                std::thread::sleep(Duration::from_millis(1));
+                drop(held);
+                folders += 1;
+            }
+            scanning.store(false, Ordering::Release);
+            folders
+        })
+    }
+
+    #[test]
+    fn a_scan_running_at_start_is_stopped_first_then_the_mode_connects() {
+        let _s = serial();
+        let scanning = Arc::new(AtomicBool::new(false));
+        let scan = scanner(Arc::clone(&scanning));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!scan.is_finished(), "the scan still runs when USB mode starts");
+        let shared = Arc::new(Shared::default());
+        let fake = Fake { connect_after: Some(1), stop_after: Some(3), shared: Some(Arc::clone(&shared)), ..Default::default() };
+        let mut live = Live { fake, scanning: Arc::clone(&scanning) };
+        run("ux0", &mut live, &shared);
+        let folders = scan.join().unwrap();
+        assert!(folders > 0, "the scan read folders before USB mode began");
+        assert_eq!(live.fake.lines[0], "USB connecting…|Stopping scan…");
+        assert!(live.fake.lines.contains(&"USB connected!|".to_string()), "{:?}", live.fake.lines);
+        assert!(live.fake.calls.contains(&"expose".to_string()));
+        assert_eq!(shared.take_ending(), Some(Ending::Stopped { device: "ux0".into() }));
+        assert!(lock::hold("ux0:app/after").is_ok(), "the device is free again");
+    }
+
+    #[test]
+    fn a_file_held_past_the_drain_wait_stops_the_start_before_the_unmount() {
+        let _s = serial();
+        // An export writing its report keeps its hold for seconds.
+        let held = lock::hold("ux0:data/VitDirStat/reports").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(DRAIN_WAIT + Duration::from_millis(500));
+            drop(held);
+        });
+        let (fake, shared) = session(Fake { connect_after: Some(0), ..Default::default() });
+        release.join().unwrap();
+        assert_eq!(shared.view().unwrap().line(), Failure::AppFileOpen.reason());
+        assert!(!fake.calls.contains(&"unmount".to_string()), "{:?}", fake.calls);
+        assert_eq!(fake.calls.last().map(String::as_str), Some("unload_module"));
+        assert!(lock::check("ux0:x").is_ok());
     }
 }
