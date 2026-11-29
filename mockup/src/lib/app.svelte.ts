@@ -1743,10 +1743,10 @@ class App {
 		const device = this.usbDevice;
 		const failure = this.sim.usbFailure;
 		const plan: { text: string; ms: number; act?: () => void; fail?: string }[] = [];
-		if (this.scanState) plan.push({ text: 'Scan stopped', ms: 300, act: () => this.stopScan() });
+		if (this.scanState) plan.push({ text: 'Stopping scan…', ms: 300, act: () => this.stopScan() });
 		if (this.sim.tailnet === 'running')
 			plan.push({
-				text: 'Tailnet closed',
+				text: 'Closing Tailnet…',
 				ms: 500,
 				act: () => {
 					this.sim.tailnet = 'stopped';
@@ -1758,18 +1758,18 @@ class App {
 				}
 			});
 		plan.push({
-			text: 'Kernel module loaded',
+			text: 'Loading kernel module…',
 			ms: 400,
 			fail: failure === 'module' ? 'Module missing. Reinstall VitDirStat.' : undefined
 		});
-		plan.push({ text: 'MTP driver stopped', ms: 300 });
+		plan.push({ text: 'Stopping MTP driver…', ms: 300 });
 		plan.push({
-			text: `${device} unmounted`,
+			text: `Unmounting ${device}…`,
 			ms: 500,
 			fail: failure === 'unmount' ? 'Another app has a file open.' : undefined
 		});
 		plan.push({
-			text: 'Handshake done',
+			text: 'Waiting for the computer…',
 			ms: 1200,
 			fail: failure === 'handshake' ? 'No computer found. Check the cable.' : undefined
 		});

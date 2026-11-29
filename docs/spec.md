@@ -328,16 +328,16 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 - USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence.
 - USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item.
-- "Start USB mode" opens a small popup with one line of text and no explanation. The line reads "USB mode started", then each step's text replaces it as the step finishes, and it ends on "USB connected!". There are no checkmarks and no list of past steps. The steps, in order, with the first two only when they apply:
-  - Scan stopped
-  - Tailnet closed (this also stops FTP over Tailnet, if it ran)
-  - Kernel module loaded
-  - MTP driver stopped
-  - ux0 unmounted (after the app closes every file it holds on it)
-  - Handshake done
+- "Start USB mode" opens a small popup with no explanation. Its heading reads "USB connecting…" while the mode starts. One muted line under it shows the step in progress, and each step's text replaces the last. When the last step finishes, the heading changes to "USB connected!" and the line goes away. There are no checkmarks and no list of past steps. The steps, in order, with the first two only when they apply:
+  - Stopping scan…
+  - Closing Tailnet… (this also stops FTP over Tailnet, if it ran)
+  - Loading kernel module…
+  - Stopping MTP driver…
+  - Unmounting ux0… (after the app closes every file it holds on it)
+  - Waiting for the computer…
 
   Other apps are still closed before the module loads, without a line of their own.
-- If a step fails, the line reads "<step> failed" with a reason of a few words under it, such as "Another app has a file open.", the steps already done are undone, the device is mounted again and USB mode doesn't start.
+- If a step fails, the heading changes to "USB mode didn't start" and the line shows a reason of a few words, such as "Another app has a file open." The steps already done are undone, the device is mounted again and USB mode doesn't start.
 - × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation ("Eject ux0 on the computer first."), then hands the device back and remounts it. A pulled cable does the same without asking.
 - While the computer has a device, the app doesn't touch it at all. Each of these is blocked with a one-line reason such as "ux0 is connected over USB.":
   - scans and rescans;
