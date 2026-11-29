@@ -64,7 +64,7 @@
 </script>
 
 <aside class="flex min-h-0 flex-col border-l border-line" aria-label="Details and legend">
-	<div class="flex h-[164px] shrink-0 flex-col gap-1 border-b border-line px-4 pt-3 pb-3">
+	<div class="flex h-[192px] shrink-0 flex-col gap-1 border-b border-line px-4 pt-3 pb-3">
 		{#if details}
 			<h2 class="truncate text-heading leading-tight font-bold tracking-[-0.02em]">
 				{details.name}
@@ -75,7 +75,7 @@
 				<p class="truncate text-meta text-muted">{details.owner}</p>
 			{/if}
 			{#if details.note && details.note.lead}
-				<p class="line-clamp-2 text-small leading-snug text-muted">
+				<p class="text-small leading-snug text-muted">
 					<span class="font-bold text-fg">{details.note.lead}</span>
 					{noteSentence(details.note).slice(details.note.lead.length + 1)}
 				</p>

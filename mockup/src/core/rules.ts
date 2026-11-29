@@ -192,8 +192,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'plugins',
 		protection: 'never',
-		explain:
-			'HENkaku loads your plugins from ux0:tai. Deleting it makes HENkaku fall back to ur0:tai, so your plugins stop loading and your setup changes.'
+		explain: 'HENkaku loads your plugins from here. Deleting it stops them loading at boot.'
 	},
 	{
 		id: 'ur0-tai',
@@ -203,7 +202,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'plugins',
 		protection: 'never',
 		explain:
-			'HENkaku and StorageMgr load from ur0:tai at boot. Deleting it stops your plugins and storage mounts from loading.'
+			'HENkaku and StorageMgr load from here at boot. Deleting it stops your plugins and storage mounts.'
 	},
 	{
 		id: 'license',
@@ -241,7 +240,7 @@ export const DEFAULT_RULES: Rule[] = [
 		glob: ['{dev}:app/PCSG90096/**', '**/bootstrap.self'],
 		protection: 'never',
 		explain:
-			'h-encore starts HENkaku after a reboot. Deleting it leaves you with no way to run homebrew until you set it up again.'
+			"h-encore starts HENkaku after a reboot. Without it you can't run homebrew until you set it up again."
 	},
 	{
 		id: 'ur0',
@@ -249,7 +248,7 @@ export const DEFAULT_RULES: Rule[] = [
 		glob: ['ur0:**'],
 		protection: 'never',
 		explain:
-			'ur0 is the internal system partition. VitDirStat shows it but never deletes from it, because a mistake there can stop the Vita from booting.'
+			'The internal system partition. VitDirStat never deletes here, since one mistake can stop the Vita booting.'
 	},
 	{
 		id: 'vpk',
