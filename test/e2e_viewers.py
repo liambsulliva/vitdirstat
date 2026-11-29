@@ -64,17 +64,43 @@ def to_root(s, h, log):
     return False
 
 
-def select_in_largest(s, h, log, target):
-    """△ into Largest if needed, then ↓ until `target` is the selected row."""
+def ui_lines(log):
+    return [l for l in log.lines() if "] ui: " in l]
+
+
+def fields(line):
+    raw = dict(e2e.FIELD.findall(line.split("] ui: ", 1)[1]))
+    return {k: v[1:-1].replace('\\"', '"') if v.startswith('"') else v for k, v in raw.items()}
+
+
+def select_in_largest(s, h, log, target, run=8):
+    """△ into Largest if needed, then ↓ in runs of `run` presses, reading
+    every state line of a run with one log pull. If the target went by,
+    ↑ steps back to it."""
     if s.state.get("mode") != "Largest":
         h.press("triangle")
         state(s, h, log)
-    for _ in range(MAX_ROWS):
-        if s.state.get("selected") == target:
-            return True
-        h.press("down")
-        before = s.state.get("selected")
-        if state(s, h, log).get("selected") == before:
+    if s.state.get("selected") == target:
+        return True
+    for _ in range(MAX_ROWS // run):
+        for _ in range(run):
+            h.press("down")
+        lines = []
+        for _ in range(20):
+            lines = ui_lines(log)
+            if len(lines) >= log.seen + run:
+                break
+        new = [fields(l) for l in lines[log.seen:log.seen + run]]
+        log.seen += len(new)
+        if new:
+            s.state = new[-1]
+        seen = [f.get("selected") for f in new]
+        if target in seen:
+            for _ in range(len(seen) - 1 - seen.index(target)):
+                h.press("up")
+                state(s, h, log)
+            return s.state.get("selected") == target
+        if len(set(seen)) == 1:
             return False
     return False
 

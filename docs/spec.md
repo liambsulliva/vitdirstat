@@ -322,7 +322,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - Before unpacking, the app reads each dictionary size from the archive's headers, capped at the data it decodes, since the decoders grow their window with the output. It adds the working buffers and an 8 MiB reserve, measures the free heap, and refuses only when that won't fit: "Needs 412 MB of memory, 180 MB free."
   - The dictionary is allocated fallibly (`try_reserve`), so a miss is an error message ("Ran out of memory while unpacking."), never an abort.
   - For a big extract, the app drops the in-memory scan tree first and reloads it from the cache afterwards, which frees what the tree holds.
-  - The newlib heap is 288 MiB. With 192 MiB, 152 MiB of the 365 MiB budget (`ATTRIBUTE2=12`) was still free once SDL was up. The largest LZMA window measured on hardware is 112 MiB with the 192 MiB heap; windows grow by doubling, so the old and new buffers overlap for a moment.
+  - The newlib heap is 288 MiB. With 192 MiB, 152 MiB of the 365 MiB budget (`ATTRIBUTE2=12`) was still free once SDL was up; with 288 MiB, 56 MiB is. Measured on hardware, the largest LZMA window that unpacks is 144 MiB (112 MiB with the old heap), and 160 MiB is refused with an error. Windows grow by doubling, so the old and new buffers overlap for a moment.
 - Installs check `param.sfo`, build `head.bin` when it's missing and promote with `scePromoterUtilityPromotePkgWithRif`. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
 
 ### Viewers
