@@ -7,6 +7,7 @@ mod connect;
 mod font;
 mod ime;
 mod io;
+mod pad;
 mod memory;
 mod install;
 mod produce;
@@ -55,10 +56,6 @@ const TOUCH_BOUNCE: Duration = Duration::from_millis(80);
 /// missed between two looks at the buttons.
 const IDLE_POLL: Duration = Duration::from_millis(16);
 const POWER_SAMPLE_EVERY: Duration = Duration::from_secs(30);
-/// SDL's joystick indices for the handheld's L and R triggers
-/// (SCE_CTRL_LTRIGGER and SCE_CTRL_RTRIGGER).
-const VITA_L: u8 = 12;
-const VITA_R: u8 = 13;
 /// How long a toast stays up.
 const TOAST_FOR: Duration = Duration::from_secs(4);
 /// The spec asks for two to four treemap updates a second during a scan.
@@ -413,6 +410,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     // SAFETY: plain query; device 0 is the front panel, 1 the rear.
     let front = unsafe { sdl2::sys::SDL_GetTouchDevice(0) };
     let mut events = sdl.event_pump()?;
+    let pad = pad::PadReader::start();
 
     let font: Box<dyn crate::font::Font> = match font::Pvf::open() {
         Ok(f) => Box::new(f),
@@ -463,8 +461,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let frame_start = Instant::now();
         let mut had_input = false;
         let mut tab_changed = false;
-        for event in events.poll_iter() {
-            let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::JoyButtonDown { .. } | Event::FingerDown { .. });
+        // Buttons come from the pad thread's samples, which keep presses
+        // shorter than a frame; SDL's own button events would miss them.
+        let presses = pad.take();
+        for event in presses.into_iter().chain(events.poll_iter().filter(|e| !pad::is_sdl_button(e))) {
+            let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::FingerDown { .. });
             if is_input {
                 // An input that sat in SDL's queue through a stall would act
                 // late, after the person has probably pressed again; drop it.
@@ -532,10 +533,6 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     }
                     None
                 }
-                // The handheld's L and R come through only as raw joystick
-                // buttons; SDL's controller mapping has the PS TV's L1 and R1.
-                Event::JoyButtonDown { button_idx: VITA_L, .. } => Some((open + devices.len()) % (devices.len() + 1)),
-                Event::JoyButtonDown { button_idx: VITA_R, .. } => Some((open + 1) % (devices.len() + 1)),
                 Event::TextInput { text, .. } => {
                     viewers.text(&text, &mut app, &video);
                     None
@@ -949,7 +946,6 @@ fn is_acted_on(event: &Event, front: i64) -> bool {
         Event::ControllerButtonDown { button, .. } => {
             map_button(*button).is_some() || matches!(button, Pad::LeftShoulder | Pad::RightShoulder)
         }
-        Event::JoyButtonDown { button_idx, .. } => matches!(*button_idx, VITA_L | VITA_R),
         Event::FingerDown { touch_id, .. } => *touch_id == front,
         _ => false,
     }
