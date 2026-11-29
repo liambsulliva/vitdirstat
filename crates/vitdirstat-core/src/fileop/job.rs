@@ -467,7 +467,7 @@ impl Job {
     /// Works through the items until they all end, a conflict needs an
     /// answer, the person stops it or the job halts. Run it again after
     /// [`Job::resolve`]. `producer` fills staging for extract and install.
-    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut dyn Producer>) -> Run {
+    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut (dyn Producer + '_)>) -> Run {
         self.prepare(fs, access, hooks);
         if self.halted.is_some() {
             return Run::Halted;
