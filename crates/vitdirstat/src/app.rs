@@ -2,10 +2,13 @@
 //! current view, the layout, the P8 screen buffer, the hit-test buffer and
 //! the selection.
 
-use vitdirstat_core::layout::{self, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
-use vitdirstat_core::rules::{Category, Classification};
+use vitdirstat_core::layout::{Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
+use vitdirstat_core::rules::{Category, Classification, Protection, Subject};
+use vitdirstat_core::text::{self, BODY, HEADING, META, SMALL, Span, Style};
 use vitdirstat_core::tree::NodeKind;
-use vitdirstat_core::{Layout, NodeId, Rect, Tree, palette};
+use vitdirstat_core::{Layout, NodeId, Rect, Rules, Tree, format, palette};
+
+use crate::font::{self, Font};
 
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
@@ -19,6 +22,23 @@ pub const MAIN: Rect = Rect::new(0, HEADER_H, SCREEN_W as i32 - SIDEBAR_W, SCREE
 /// The map, inside its margins.
 pub const MAP: Rect = Rect::new(MARGIN, MAIN.y + MAP_TOP, MAIN.w - 2 * MARGIN, MAIN.h - MAP_TOP - MARGIN);
 pub const SIDEBAR: Rect = Rect::new(MAIN.w, HEADER_H, SIDEBAR_W, MAIN.h);
+/// The sidebar's details panel, with its bottom border; the legend sits
+/// below it.
+const DETAILS: Rect = Rect::new(SIDEBAR.x + 1, SIDEBAR.y, SIDEBAR_W - 1, 192);
+
+struct Details {
+    name: String,
+    size: String,
+    category: String,
+    note: Option<(&'static str, String)>,
+}
+
+/// A node's name as the header and title show it: the device without its
+/// colon, so `ux0:` reads `ux0`.
+fn display_name(tree: &Tree, id: NodeId) -> String {
+    let name = tree.name(id);
+    if tree.parent(id).is_none() { name.trim_end_matches(':').to_string() } else { name.to_string() }
+}
 
 // The host runner draws one frame and takes no input.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -35,16 +55,28 @@ pub enum Button {
 }
 
 /// Free and total space of the device on screen.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Usage {
     pub total: u64,
     pub free: u64,
 }
 
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 impl Usage {
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.free)
     }
+}
+
+/// What the footer reports besides free space.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Status {
+    pub usage: Usage,
+    /// Share of the used space scanned so far, while a scan runs.
+    pub progress: Option<f64>,
+    /// When the scan on screen finished, in seconds since the Unix epoch.
+    pub scanned_at: u64,
 }
 
 pub struct App {
@@ -62,10 +94,12 @@ pub struct App {
     pub dirty: bool,
     totals: [u64; 7],
     options: Options,
+    font: Box<dyn Font>,
+    rules: Rules,
 }
 
 impl App {
-    pub fn new(tree: &Tree) -> App {
+    pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
         App {
             layout: Layout::default(),
             pixels: vec![palette::BG; SCREEN_W * SCREEN_H],
@@ -78,12 +112,23 @@ impl App {
             dirty: true,
             totals: [0; 7],
             options: Options::default(),
+            font,
+            rules: Rules::builtin(),
         }
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Back to the device root with nothing selected, for a new scan.
+    pub fn reset(&mut self, tree: &Tree) {
+        self.view = tree.root();
+        self.selected = None;
+        self.selected_node = None;
+        self.layout = Layout::default();
     }
 
     /// Lays out the current view again and redraws the screen buffer. The
     /// scanner calls for this a few times a second while it runs.
-    pub fn relayout(&mut self, tree: &Tree, usage: Usage) {
+    pub fn relayout(&mut self, tree: &Tree, status: Status) {
         self.layout = Layout::new(tree, self.view, MAP, &self.options);
         self.selected = self
             .selected_node
@@ -91,7 +136,7 @@ impl App {
             .or_else(|| self.layout.selectable().next());
         self.remember_selection();
         self.totals = category_totals(tree, self.options.metric);
-        self.compose(tree, usage);
+        self.compose(tree, status);
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -111,7 +156,7 @@ impl App {
             self.selected = Some(tile);
             self.cursor = cursor;
             self.remember_selection();
-            self.draw_swatch(tree);
+            self.draw_details(tree);
         }
         false
     }
@@ -126,7 +171,7 @@ impl App {
         self.selected = Some(tile);
         self.cursor = (x, y);
         self.remember_selection();
-        self.draw_swatch(tree);
+        self.draw_details(tree);
         false
     }
 
@@ -168,11 +213,9 @@ impl App {
         }
     }
 
-    /// Draws the frame, the map and the sidebar into the P8 buffer. Text
-    /// waits for the system font, so the sidebar shows bars for now, and
-    /// the header's wordmark and path and the map's title line are empty
-    /// space.
-    fn compose(&mut self, tree: &Tree, usage: Usage) {
+    /// Draws the frame, the map, the header, the sidebar and the footer
+    /// into the P8 buffer, laid out as the mockup's `Screen.svelte`.
+    fn compose(&mut self, tree: &Tree, status: Status) {
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
         self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
@@ -180,43 +223,225 @@ impl App {
         self.fill(Rect::new(0, HEADER_H - 1, SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(0, MAIN.bottom(), SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(SIDEBAR.x, SIDEBAR.y, 1, SIDEBAR.h), palette::BORDER);
+        self.fill(Rect::new(SIDEBAR.x + 1, DETAILS.bottom() - 1, SIDEBAR.w - 1, 1), palette::BORDER);
 
-        self.draw_swatch(tree);
-        let x = SIDEBAR.x + MARGIN;
-        let width = SIDEBAR.w - 2 * MARGIN;
-        let largest = self.totals.iter().copied().max().unwrap_or(0).max(1);
-        for (row, cat) in Category::ALL.into_iter().enumerate() {
-            let y = SIDEBAR.y + 96 + row as i32 * 36;
-            let colour = palette::index_for((cat as u8) << 4);
-            self.fill(Rect::new(x, y, 16, 16), colour);
-            let bar = ((self.totals[cat as usize] as f64 / largest as f64) * (width - 28) as f64).round() as i32;
-            self.fill(Rect::new(x + 28, y + 6, bar.max(1), 4), colour);
+        self.draw_header(tree);
+        self.draw_title(tree);
+        self.draw_details(tree);
+        self.draw_legend();
+        self.draw_footer(status);
+        self.dirty = true;
+    }
+
+    fn text(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
+        font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), x, y, s, style, colour)
+    }
+
+    fn width(&mut self, s: &str, style: Style) -> i32 {
+        text::width(self.font.as_mut(), s, style)
+    }
+
+    fn truncate(&mut self, s: &str, style: Style, max: i32) -> String {
+        text::truncate(self.font.as_mut(), s, style, max)
+    }
+
+    fn baseline(&mut self, top: i32, line_height: f32, style: Style) -> i32 {
+        text::baseline(self.font.as_mut(), top, line_height, style)
+    }
+
+    /// The wordmark, then the path from the device root to the open folder,
+    /// with the device tab over the sidebar.
+    fn draw_header(&mut self, tree: &Tree) {
+        let wordmark = HEADING.bold();
+        let y = self.baseline((HEADER_H - 22) / 2, 22.0, wordmark);
+        let mut x = self.text(MARGIN, y, "VitDirStat", wordmark, palette::FG) + 16;
+        let mut chain = vec![self.view];
+        while let Some(p) = tree.parent(*chain.last().unwrap()) {
+            chain.push(p);
+        }
+        chain.reverse();
+        let right = MAIN.w - MARGIN;
+        for (i, &id) in chain.iter().enumerate() {
+            let last = i + 1 == chain.len();
+            if i > 0 {
+                x = self.text(x + 6, y, "/", META, palette::FG_MUTED) + 6;
+            }
+            let name = self.truncate(&display_name(tree, id), META, right - x);
+            x = self.text(x, y, &name, META, if last { palette::FG } else { palette::FG_MUTED });
+            if x >= right {
+                break;
+            }
         }
 
-        if usage.total > 0 {
-            let bar = Rect::new(MARGIN, MAIN.bottom() + (FOOTER_H - 8) / 2, SCREEN_W as i32 - 2 * MARGIN, 8);
-            let used = (usage.used() as f64 / usage.total as f64 * bar.w as f64).round() as i32;
-            self.fill(bar, palette::BORDER);
-            self.fill(Rect::new(bar.x, bar.y, used, bar.h), palette::FG_MUTED);
+        let device = META.bold();
+        let label = display_name(tree, tree.root());
+        let w = (self.width(&label, device) + 16).max(44);
+        let tab = Rect::new(SIDEBAR.x + 1 + 8, 0, w, HEADER_H - 1);
+        let tx = tab.x + (w - self.width(&label, device)) / 2;
+        let ty = self.baseline((HEADER_H - 1 - 22) / 2, 22.5, device);
+        self.text(tx, ty, &label, device, palette::FG);
+        self.fill(Rect::new(tab.x, tab.bottom() - 2, w, 2), palette::FG);
+    }
+
+    /// Above the map: the device label or the open folder's name, then its
+    /// size in muted text.
+    fn draw_title(&mut self, tree: &Tree) {
+        let top = MAIN.y + 12;
+        let y = self.baseline(top, 22.5, META);
+        let size = format::size(tree.node(self.view).measure(self.options.metric));
+        let size_w = self.width(&size, META);
+        let name = display_name(tree, self.view);
+        let name = self.truncate(&name, META.bold(), MAP.w - size_w - 6);
+        let x = self.text(MARGIN, y, &name, META.bold(), palette::FG);
+        self.text(x + 6, y, &size, META, palette::FG_MUTED);
+    }
+
+    /// The selection's name, size and share of the view, category and
+    /// protection note, redrawn on its own when only the selection moves.
+    fn draw_details(&mut self, tree: &Tree) {
+        self.fill(Rect::new(DETAILS.x, DETAILS.y, DETAILS.w, DETAILS.h - 1), palette::BG);
+        let (x, w) = (DETAILS.x + 16, DETAILS.w - 32);
+        let mut top = DETAILS.y + 12;
+        let Some(d) = self.details(tree) else {
+            let y = self.baseline(top, 22.5, META);
+            self.text(x, y, "Nothing selected", META, palette::FG_MUTED);
+            self.dirty = true;
+            return;
+        };
+        let name = self.truncate(&d.name, HEADING.bold(), w);
+        let y = self.baseline(top, 27.5, HEADING.bold());
+        self.text(x, y, &name, HEADING.bold(), palette::FG);
+        top += 28 + 4;
+        let y = self.baseline(top, 24.75, BODY);
+        let size = self.truncate(&d.size, BODY, w);
+        self.text(x, y, &size, BODY, palette::FG);
+        top += 25 + 4;
+        let y = self.baseline(top, 22.5, META);
+        let category = self.truncate(&d.category, META, w);
+        self.text(x, y, &category, META, palette::FG_MUTED);
+        top += 23 + 4;
+        if let Some((lead, rest)) = d.note {
+            let spans = [Span { text: lead.to_string(), style: SMALL.bold() }, Span { text: rest, style: SMALL }];
+            let lines = text::wrap(self.font.as_mut(), &spans, w);
+            for (i, line) in lines.iter().enumerate() {
+                let y = self.baseline(top + (i as f32 * 17.875) as i32, 17.875, SMALL);
+                let coloured: Vec<(Span, u8)> = line
+                    .iter()
+                    .map(|s| (s.clone(), if s.style.bold { palette::FG } else { palette::FG_MUTED }))
+                    .collect();
+                font::draw_spans(&mut self.pixels, SCREEN_W, self.font.as_mut(), x, y, &coloured);
+            }
         }
         self.dirty = true;
     }
 
-    /// The selection's colour at the top of the sidebar, redrawn on its own
-    /// when only the selection moves.
-    fn draw_swatch(&mut self, tree: &Tree) {
-        let swatch = Rect::new(SIDEBAR.x + MARGIN, SIDEBAR.y + MARGIN, SIDEBAR.w - 2 * MARGIN, 32);
-        let colour = self.selected.map_or(palette::BG, |i| {
-            let t = self.layout.tiles[i];
-            match t.kind {
-                TileKind::Node(id) if t.has_children => {
-                    palette::index_for(layout::dominant_class(tree, id, self.options.metric))
-                }
-                _ => t.colour,
+    fn details(&self, tree: &Tree) -> Option<Details> {
+        let t = self.layout.tiles.get(self.selected?)?;
+        let whole = tree.node(self.view).measure(self.options.metric);
+        let share = |bytes: u64| format!("{} · {}", format::size(bytes), format::percent(bytes, whole));
+        Some(match t.kind {
+            TileKind::SmallFiles { count, bytes, .. } => Details {
+                name: format!("{count} small {}", if count == 1 { "file" } else { "files" }),
+                size: share(bytes),
+                category: "Too small to draw one by one".into(),
+                note: None,
+            },
+            TileKind::Node(id) if tree.node(id).kind == NodeKind::Unscanned => Details {
+                name: "Not scanned yet".into(),
+                size: share(tree.node(id).size),
+                category: "Shrinks as the scan reaches more files".into(),
+                note: None,
+            },
+            TileKind::Node(id) => {
+                let n = tree.node(id);
+                let path = tree.path(id);
+                let c = self.rules.classify(&Subject::new(&path, n.is_dir()));
+                let (cat, sub) = Classification::unpack(n.class);
+                let category = match sub {
+                    Some(s) => format!("{} › {}", cat.name(), cat.subtype_name(s)),
+                    None => cat.name().to_string(),
+                };
+                Details { name: tree.name(id).to_string(), size: share(n.measure(self.options.metric)), category, note: self.note(&c) }
             }
-        });
-        self.fill(swatch, colour);
-        self.dirty = true;
+        })
+    }
+
+    /// The protection note: a bold lead naming the level, then what goes
+    /// wrong, as the mockup's `protectionNote` writes it.
+    fn note(&self, c: &Classification) -> Option<(&'static str, String)> {
+        let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
+        match c.protection {
+            Protection::Safe => None,
+            Protection::Caution => Some(("Caution.", explain.unwrap_or_else(|| "Deleting it is permanent.".into()))),
+            Protection::Managed => {
+                Some(("Uninstall only.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
+            }
+            Protection::Never => Some(("Locked.", explain.unwrap_or_default())),
+        }
+    }
+
+    /// One 36 px row per category: swatch, name and size on the device.
+    fn draw_legend(&mut self) {
+        let mut top = DETAILS.bottom() + 4;
+        let size_right = SCREEN_W as i32 - 16;
+        for cat in Category::ALL {
+            let colour = palette::index_for((cat as u8) << 4);
+            self.fill(Rect::new(SIDEBAR.x + 1 + 32, top + 12, 12, 12), colour);
+            let y = self.baseline(top + 7, 22.5, META);
+            let size = format::size(self.totals[cat as usize]);
+            let size_w = self.width(&size, META);
+            self.text(size_right - size_w, y, &size, META, palette::FG_MUTED);
+            let name_x = SIDEBAR.x + 1 + 32 + 12 + 10;
+            let name = self.truncate(cat.name(), META, size_right - size_w - 8 - name_x);
+            self.text(name_x, y, &name, META, palette::FG);
+            top += 36;
+        }
+    }
+
+    /// Button hints on the left; the scan state and free space on the right.
+    fn draw_footer(&mut self, status: Status) {
+        let y = self.baseline(MAIN.bottom() + 1 + (FOOTER_H - 1 - 22) / 2, 22.5, META);
+        let mut x = MARGIN;
+        for (glyph, label) in [("×", "Open"), ("○", "Up"), ("START", "Rescan")] {
+            x = if glyph == "○" {
+                // The system's Latin face has no ring; draw one the size of a
+                // capital.
+                let r = 5;
+                self.ring(x + r, y - 6, r);
+                x + 2 * r + 1
+            } else {
+                self.text(x, y, glyph, META.bold(), palette::FG)
+            };
+            x = self.text(x + 6, y, label, META, palette::FG_MUTED) + 12 + 4;
+        }
+
+        let free = format!("{} free", format::size(status.usage.free));
+        let state = match status.progress {
+            Some(p) => format!("Scanning {}%", (p * 100.0).round() as u32),
+            None if status.scanned_at > 0 => format!("Scanned {}", format::date(status.scanned_at)),
+            None => String::new(),
+        };
+        let right = SCREEN_W as i32 - MARGIN;
+        let free_x = right - self.width(&free, META);
+        self.text(free_x, y, &free, META, palette::FG);
+        if !state.is_empty() {
+            let state_x = free_x - 16 - self.width(&state, META);
+            self.text(state_x, y, &state, META, palette::FG_MUTED);
+        }
+    }
+
+    /// A 1 px circle outline of radius `r` around (`cx`, `cy`).
+    fn ring(&mut self, cx: i32, cy: i32, r: i32) {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                let a = (1.0 - (d - r as f32 + 0.5).abs()).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    let (px, py) = ((cx + dx) as usize, (cy + dy) as usize);
+                    self.pixels[py * SCREEN_W + px] = palette::text(palette::FG, (a * 255.0) as u8);
+                }
+            }
+        }
     }
 
     fn fill(&mut self, r: Rect, colour: u8) {

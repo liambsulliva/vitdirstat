@@ -1,0 +1,90 @@
+//! Glyphs for the text layer, and the pass that draws them into the P8
+//! screen buffer through the palette's antialiasing ramps.
+
+use vitdirstat_core::palette;
+use vitdirstat_core::text::{Measure, Span, Style};
+
+/// One rendered character: coverage from 0 to 255, `w` × `h`, placed
+/// `left` px right of the pen and `top` px above the baseline.
+pub struct Glyph {
+    pub left: i32,
+    pub top: i32,
+    pub w: usize,
+    pub h: usize,
+    pub alpha: Vec<u8>,
+}
+
+pub trait Font: Measure {
+    /// `None` when the font has no picture for `c`, such as a space.
+    fn glyph(&mut self, c: char, style: Style) -> Option<&Glyph>;
+}
+
+/// The host runner's stand-in: Zen Kaku Gothic New's rough proportions,
+/// so layout and truncation behave, and no pictures, so the host image
+/// has no text.
+#[cfg_attr(target_os = "vita", allow(dead_code))]
+pub struct NoFont;
+
+impl Measure for NoFont {
+    fn advance(&mut self, c: char, style: Style) -> i32 {
+        let em = if c == ' ' { 0.28 } else { 0.55 } + if style.bold { 0.03 } else { 0.0 };
+        (style.size as f32 * em * 64.0) as i32
+    }
+    fn ascent(&mut self, style: Style) -> i32 {
+        (style.size as f32 * 0.86).round() as i32
+    }
+    fn descent(&mut self, style: Style) -> i32 {
+        (style.size as f32 * 0.24).round() as i32
+    }
+}
+
+impl Font for NoFont {
+    fn glyph(&mut self, _: char, _: Style) -> Option<&Glyph> {
+        None
+    }
+}
+
+/// Draws `s` with its baseline at `y`, starting at `x`, in palette colour
+/// `colour` over the background. Returns the pen's x after the last
+/// character.
+pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
+    let rows = (pixels.len() / stride) as i32;
+    let mut pen = x << 6;
+    for c in s.chars() {
+        let advance = font.advance(c, style);
+        if let Some(g) = font.glyph(c, style) {
+            let gx = (pen >> 6) + g.left;
+            let gy = y - g.top;
+            for row in 0..g.h as i32 {
+                let py = gy + row;
+                if py < 0 || py >= rows {
+                    continue;
+                }
+                for col in 0..g.w as i32 {
+                    let px = gx + col;
+                    let a = g.alpha[row as usize * g.w + col as usize];
+                    if a == 0 || px < 0 || px >= stride as i32 {
+                        continue;
+                    }
+                    let at = py as usize * stride + px as usize;
+                    let shade = palette::text(colour, a);
+                    // Overlapping glyph edges keep the stronger coverage.
+                    if shade != palette::BG && (pixels[at] == palette::BG || shade == colour) {
+                        pixels[at] = shade;
+                    }
+                }
+            }
+        }
+        pen += advance;
+    }
+    (pen + 63) >> 6
+}
+
+/// Draws a line of styled spans, each in its own colour.
+pub fn draw_spans(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i32, spans: &[(Span, u8)]) -> i32 {
+    let mut pen = x;
+    for (span, colour) in spans {
+        pen = draw(pixels, stride, font, pen, y, &span.text, span.style, *colour);
+    }
+    pen
+}

@@ -30,7 +30,7 @@ VitDirStat's advantages:
 | Build | cargo-vita 0.2.2, VitaSDK, `cargo vita build vpk --release` |
 | Graphics | SDL2 from vdpm (2.32.8) through rust-sdl2 0.38, drawing on the GPU |
 | Fallback graphics | software framebuffer through `sceDisplay` |
-| Text | the Vita's system font (PGF/PVF) for now; revisit custom fonts later |
+| Text | the Vita's system font through libpvf (Latin sans-serif, `ltn0.pvf` regular and `ltn4.pvf` bold) for now; revisit custom fonts later |
 | Scanner | raw `sceIoDopen` / `sceIoDread`, on worker threads |
 | App data | `ux0:data/VitDirStat/` (cache, `rules.toml`, `settings.toml`, `reports/`, `log.txt`) |
 | Permissions | unsafe homebrew (`vita_make_fself_flags = []`); needed for ur0, other devices, devctl and the promoter |
@@ -124,6 +124,7 @@ Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bl
 - Square corners everywhere.
 - The selection is a 2 px outline in the foreground colour, inset by 2 px.
 - The map has no labels on tiles. The sidebar names and sizes the selected folder or Library section.
+- Text draws into the same P8 buffer. Entries 226 to 239 hold seven partial shades each of the foreground and the muted text colour over the background, so glyph edges stay antialiased at eight levels. The Latin face has no ○, so the footer draws that button as a ring.
 - The CPU draws the map into a 960×544 paletted (P8) texture whenever the layout changes. The same pass fills a hit-test buffer that maps each pixel to its item. Each frame the GPU draws that texture plus the overlays: selection, labels, cursor. Greying out other types only rewrites the 256-entry palette, so it's instant and can fade over a few frames.
 - Freed space after a delete shows as hatched tiles until the next rescan.
 

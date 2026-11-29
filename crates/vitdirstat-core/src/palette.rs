@@ -5,7 +5,9 @@
 //! gets [`LEVELS`] consecutive shades of GrandPerspective's ramp, darkest
 //! first, with the step colour itself at [`MID_LEVEL`]. A category has one
 //! step for its plain colour and one per subtype, so Games takes 8 steps and
-//! Other 1: 35 steps and 210 entries in all.
+//! Other 1: 35 steps and 210 entries in all. From 226, [`TEXT_LEVELS`]
+//! - 1 partial shades each of the foreground and the muted text colour
+//! over the background, for antialiased text.
 
 use crate::rules::{Category, Classification};
 
@@ -99,6 +101,34 @@ pub fn level(j: f32, threshold: f32) -> u8 {
     if (j - a) / (b - a) > threshold { upper } else { upper - 1 }
 }
 
+/// Antialiasing levels for text, counting fully covered.
+pub const TEXT_LEVELS: u8 = 8;
+const TEXT_FIRST: u8 = END as u8;
+
+/// The palette index for text in `colour` ([`FG`] or [`FG_MUTED`]) at
+/// glyph coverage `alpha`, over the background. Other colours draw solid
+/// wherever coverage is over half.
+pub fn text(colour: u8, alpha: u8) -> u8 {
+    let level = ((alpha as u32 * TEXT_LEVELS as u32 + 127) / 255) as u8;
+    if level == 0 {
+        return BG;
+    }
+    let ramp = match colour {
+        FG => 0,
+        FG_MUTED => 1,
+        _ => return if alpha >= 128 { colour } else { BG },
+    };
+    if level >= TEXT_LEVELS { colour } else { TEXT_FIRST + ramp * (TEXT_LEVELS - 1) + level - 1 }
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |shift: u32| {
+        let (x, y) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
+        ((x + (y - x) * t).round() as u32) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
 /// Category colours in dark mode (spec, "Categories and colours").
 pub const DARK_CATEGORY: [u32; 7] = [0x81d7a5, 0x7baeff, 0xe99af7, 0xf5cf77, 0xcea580, 0xffa581, 0x8a8a8a];
 
@@ -112,6 +142,12 @@ pub fn dark() -> [u32; 256] {
     p[CARD as usize] = 0x151515;
     p[GREYED as usize] = 0x262626;
     p[UNSCANNED as usize] = 0x2a2a2a;
+    for (ramp, colour) in [FG, FG_MUTED].into_iter().enumerate() {
+        for level in 1..TEXT_LEVELS {
+            let t = level as f32 / TEXT_LEVELS as f32;
+            p[(TEXT_FIRST + ramp as u8 * (TEXT_LEVELS - 1) + level - 1) as usize] = mix(p[BG as usize], p[colour as usize], t);
+        }
+    }
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
         for step in 0..STEPS[c] {
             let colour = subtype_step(base, step as u32);
@@ -319,6 +355,29 @@ mod tests {
         let mid = index_for(class(Category::Media, Some(1)));
         assert_eq!(shaded(mid, MID_LEVEL), mid);
         assert_eq!(shaded(shaded(mid, 0), 4), mid + 1);
+    }
+
+    #[test]
+    fn text_ramps_blend_over_the_background() {
+        let p = dark();
+        assert_eq!(text(FG, 0), BG);
+        assert_eq!(text(FG, 255), FG);
+        assert_eq!(text(FG_MUTED, 255), FG_MUTED);
+        assert_eq!(text(BORDER, 200), BORDER);
+        assert_eq!(text(BORDER, 20), BG);
+        let half = text(FG, 128);
+        assert!(category_of(half).is_none() && half as usize >= END);
+        assert_eq!(p[half as usize], 0x878787);
+        let muted = text(FG_MUTED, 128);
+        assert_ne!(muted, half);
+        assert!((text(FG_MUTED, 250) as usize) < 256 && text(FG_MUTED, 254) == FG_MUTED);
+        let mut last = 0;
+        for a in 0..=255u8 {
+            let i = text(FG, a);
+            let luma = p[i as usize] & 0xff;
+            assert!(luma >= last);
+            last = luma;
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The platform-free half of VitDirStat: the tree arena, the squarified
 //! treemap layout, classification rules, `param.sfo` parsing, title
-//! ownership, size formatting and the scan cache format. It does no I/O
+//! ownership, size formatting, text layout and the scan cache format. It does no I/O
 //! and spawns no threads, so the same code runs in host tests, on the Vita
 //! and in WebAssembly.
 
@@ -13,6 +13,7 @@ pub mod rules;
 pub mod sfo;
 pub mod snapshot;
 pub mod source;
+pub mod text;
 pub mod tree;
 
 pub use layout::{Layout, Rect, Tile};

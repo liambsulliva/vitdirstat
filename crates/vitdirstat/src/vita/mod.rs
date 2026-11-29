@@ -1,6 +1,7 @@
 //! The Vita frontend: a scanner thread feeding the shared tree, and an
 //! SDL2 loop that draws the treemap and handles buttons and touch.
 
+mod font;
 mod io;
 
 use std::io::{Seek, SeekFrom, Write};
@@ -16,7 +17,7 @@ use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
 use vitdirstat_core::snapshot::{self, Meta};
 use vitdirstat_core::{DirSource, Metric, Rules, Tree, Walker};
 
-use crate::app::{App, Button, Usage};
+use crate::app::{App, Button, Status, Usage};
 use crate::log::log;
 use io::{SAFE_MODE_ERROR, VitaSource};
 
@@ -35,6 +36,8 @@ struct Scan {
     tree: Tree,
     walker: Walker,
     done: bool,
+    /// When the scan finished, in seconds since the Unix epoch.
+    scanned_at: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -47,7 +50,7 @@ pub fn run() {
 
     let (usage, cluster) = device_state();
     let shared = Arc::new(Mutex::new(match load_cache(usage, cluster) {
-        Some(tree) => Scan { walker: Walker::new(&tree), tree, done: true },
+        Some((tree, meta)) => Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at },
         None => fresh_scan(cluster),
     }));
     if !lock(&shared).done {
@@ -74,7 +77,7 @@ fn device_state() -> (Usage, u64) {
 
 fn fresh_scan(cluster: u64) -> Scan {
     let tree = Tree::new(DEVICE, cluster);
-    Scan { walker: Walker::new(&tree), tree, done: false }
+    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0 }
 }
 
 fn start_scan(shared: &Arc<Mutex<Scan>>, usage: Usage) {
@@ -88,7 +91,7 @@ fn start_scan(shared: &Arc<Mutex<Scan>>, usage: Usage) {
 /// another version or for another cluster size. A cache whose free space
 /// no longer matches still loads, because the spec leaves rescans to the
 /// user.
-fn load_cache(usage: Usage, cluster: u64) -> Option<Tree> {
+fn load_cache(usage: Usage, cluster: u64) -> Option<(Tree, Meta)> {
     let started = Instant::now();
     let bytes = std::fs::read(CACHE_PATH).ok()?;
     let (tree, meta) = match snapshot::decode(&bytes) {
@@ -106,7 +109,7 @@ fn load_cache(usage: Usage, cluster: u64) -> Option<Tree> {
     if meta.is_stale(usage.total, usage.free) {
         log!("card changed since the cached scan: free was {}, now {}", meta.free, usage.free);
     }
-    Some(tree)
+    Some((tree, meta))
 }
 
 /// Writes the cache to a temporary file and renames it over the old one,
@@ -167,6 +170,7 @@ fn scan(shared: &Mutex<Scan>, usage: Usage) {
             s.tree.scanned(Metric::Allocated)
         );
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        s.scanned_at = now;
         snapshot::encode(&s.tree, &Meta { total: usage.total, free: usage.free, scanned_at: now })
     };
     save_cache(&bytes);
@@ -188,7 +192,14 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
     let front = unsafe { sdl2::sys::SDL_GetTouchDevice(0) };
     let mut events = sdl.event_pump()?;
 
-    let mut app = App::new(&lock(shared).tree);
+    let font: Box<dyn crate::font::Font> = match font::Pvf::open() {
+        Ok(f) => Box::new(f),
+        Err(e) => {
+            log!("no system font, drawing without text: {e}");
+            Box::new(crate::font::NoFont)
+        }
+    };
+    let mut app = App::new(&lock(shared).tree, font);
     let mut needs_layout = true;
     let mut last_layout = Instant::now();
     let mut was_done = false;
@@ -199,7 +210,7 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
             if let Event::ControllerButtonDown { button: Pad::Start, .. } = event {
                 if let Some(u) = rescan(shared) {
                     usage = u;
-                    app = App::new(&lock(shared).tree);
+                    app.reset(&lock(shared).tree);
                     (needs_layout, was_done) = (true, false);
                 }
                 continue;
@@ -227,19 +238,20 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
                 needs_layout = true;
             }
             let scanned = s.tree.scanned(Metric::Allocated);
+            let progress = match (done, usage.used()) {
+                (true, _) => None,
+                (false, 0) => Some(0.0),
+                (false, used) => Some((scanned as f64 / used as f64).min(1.0)),
+            };
             if needs_layout {
                 let left = if done { 0 } else { usage.used().saturating_sub(scanned) };
                 s.tree.set_unscanned(left);
-                app.relayout(&s.tree, usage);
+                app.relayout(&s.tree, Status { usage, progress, scanned_at: s.scanned_at });
                 needs_layout = false;
                 last_layout = Instant::now();
             }
             was_done = done;
-            match (done, usage.used()) {
-                (true, _) => None,
-                (false, 0) => Some(0.0),
-                (false, used) => Some((scanned as f64 / used as f64).min(1.0)),
-            }
+            progress
         };
 
         if app.dirty {
@@ -256,7 +268,7 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
             canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));
             let w = (p * SCREEN_W as f64).round() as u32;
             if w > 0 {
-                canvas.fill_rect(SdlRect::new(0, SCREEN_H as i32 - 4, w, 4))?;
+                canvas.fill_rect(SdlRect::new(0, SCREEN_H as i32 - 3, w, 3))?;
             }
         }
         canvas.present();

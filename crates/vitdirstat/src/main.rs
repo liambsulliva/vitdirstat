@@ -5,6 +5,7 @@
 //! iteration on the layout without a Vita.
 
 mod app;
+mod font;
 mod log;
 
 #[cfg(not(target_os = "vita"))]

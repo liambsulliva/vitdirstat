@@ -6,7 +6,8 @@ use std::io::Write;
 use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
 use vitdirstat_core::{DirSource, Entry, Metric, Rules, Tree, Walker};
 
-use crate::app::{App, Usage};
+use crate::app::{App, Status, Usage};
+use crate::font::NoFont;
 use crate::log::log;
 
 struct StdSource;
@@ -34,9 +35,10 @@ pub fn run() {
     tree.sort_children(Metric::Allocated);
     log!("scanned {root}: {} nodes, {} dirs, {} errors", tree.len(), walker.dirs_read(), walker.errors());
 
-    let mut app = App::new(&tree);
+    let mut app = App::new(&tree, Box::new(NoFont));
     let total = tree.node(tree.root()).allocated;
-    app.relayout(&tree, Usage { total: total + total / 4, free: total / 4 });
+    let usage = Usage { total: total + total / 4, free: total / 4 };
+    app.relayout(&tree, Status { usage, progress: None, scanned_at: 0 });
     let mut rgba = vec![0u8; SCREEN_W * SCREEN_H * 4];
     app.expand(&mut rgba, SCREEN_W * 4);
     if let Err(e) = write_ppm("treemap.ppm", &rgba) {
