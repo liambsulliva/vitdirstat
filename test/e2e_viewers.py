@@ -137,26 +137,25 @@ def sweep_map(s, h, log, target, width=10, rows=10):
         state(s, h, log)
         if s.state.get("selected") == target:
             return True
-    direction = "right"
     for _ in range(rows):
-        moves = [direction] * width
-        seen = run_and_read(s, h, log, moves)
-        if target in seen:
-            # A press at the edge doesn't move, so step back one at a time
-            # until the target is selected again.
-            for _ in range(len(moves)):
-                if s.state.get("selected") == target:
-                    break
-                h.press(INVERSE[direction])
-                state(s, h, log)
-            return s.state.get("selected") == target
+        # Both ways along the row: a step down can land mid-row.
+        for direction, count in (("right", width), ("left", 2 * width)):
+            seen = run_and_read(s, h, log, [direction] * count)
+            if target in seen:
+                # A press at the edge doesn't move, so step back one at a
+                # time until the target is selected again.
+                for _ in range(count):
+                    if s.state.get("selected") == target:
+                        break
+                    h.press(INVERSE[direction])
+                    state(s, h, log)
+                return s.state.get("selected") == target
         before = s.state.get("selected")
         h.press("down")
         if state(s, h, log).get("selected") == target:
             return True
         if s.state.get("selected") == before:
             return False
-        direction = INVERSE[direction]
     return False
 
 
