@@ -58,6 +58,9 @@ pub trait FtpFs: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// `UNSPECIFIED` for Wi-Fi; `LOCALHOST` for Tailnet, where the daemon's
+    /// forward is the only way in.
+    pub bind: Ipv4Addr,
     pub port: u16,
     /// The password, with any username; `None` is open mode.
     pub pin: Option<String>,
@@ -100,7 +103,7 @@ impl Server {
         fs: Arc<dyn FtpFs>,
         rules: Arc<Rules>,
     ) -> io::Result<Server> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, cfg.port))?;
+        let listener = TcpListener::bind((cfg.bind, cfg.port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let ctx = Arc::new(Ctx {
@@ -207,11 +210,6 @@ pub fn make_pin(mut random: impl FnMut() -> u32) -> String {
             return format!("{:06}", n % 1_000_000);
         }
     }
-}
-
-/// The address the dialog and footer show.
-pub fn address(ip: Ipv4Addr, port: u16) -> String {
-    format!("ftp://{ip}:{port}")
 }
 
 /// [`FtpFs`] on `std::fs`, with each device mapped to a folder. The host

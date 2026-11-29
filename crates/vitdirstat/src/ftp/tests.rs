@@ -2,7 +2,7 @@
 //! stand in for ux0, uma0 and ur0.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, MutexGuard};
@@ -35,6 +35,7 @@ impl Card {
         std::fs::write(dir.join("ur0/temp.txt"), b"system").unwrap();
         let roots = ["ux0:", "uma0:", "ur0:"].iter().map(|d| (d.to_string(), dir.join(d.trim_end_matches(':')))).collect();
         let cfg = Config {
+            bind: Ipv4Addr::LOCALHOST,
             port: 0,
             pin: pin.map(String::from),
             devices: vec!["ux0:".into(), "uma0:".into(), "ur0:".into()],

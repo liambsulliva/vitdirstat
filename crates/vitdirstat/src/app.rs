@@ -105,6 +105,7 @@ enum MenuItem {
     Rescan,
     Export,
     Ftp,
+    Tailnet,
     Settings,
 }
 
@@ -663,7 +664,7 @@ impl App {
             items.push(MenuItem::Details);
         }
         items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
-        items.extend(connect::menu_items());
+        items.extend(connect::menu_items(self));
         items
     }
 
@@ -803,7 +804,7 @@ impl App {
                     MenuItem::Rescan => Action::Rescan,
                     MenuItem::Export if scanning => return false,
                     MenuItem::Export => Action::Export,
-                    item @ (MenuItem::Ftp | MenuItem::Settings) => {
+                    item @ (MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) => {
                         connect::run(self, item);
                         return true;
                     }
@@ -885,7 +886,7 @@ impl App {
                     let colour = if scanning { palette::FG_MUTED } else { palette::FG };
                     self.text_on(x, y, label, BODY, colour, ground);
                 }
-                MenuItem::Ftp | MenuItem::Settings => connect::draw_menu_row(self, *item, x, x + w, top, ground),
+                MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings => connect::draw_menu_row(self, *item, x, x + w, top, ground),
             }
             top += MENU_ROW_H;
         }

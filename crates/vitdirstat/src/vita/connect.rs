@@ -1,11 +1,13 @@
 //! The Vita side of the Connect group: the network library, Wi-Fi state,
-//! the FTP server's file access and its start and stop.
+//! the FTP server's file access and its start and stop, and the Tailnet
+//! Daemon, which a background thread checks every few seconds.
 
 use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use vitasdk_sys::{
@@ -17,12 +19,13 @@ use vitdirstat_core::{DirSource, Rules};
 
 use super::io::VitaSource;
 use crate::app::App;
-use crate::app::connect::{self as ui, FtpShown, Request};
+use crate::app::connect::{self as ui, FtpShown, Request, Tailnet, Via};
 use crate::ftp::{self, FtpEntry, FtpFs, Server};
 use crate::log::log;
-use crate::{settings, store};
+use crate::{settings, store, tailnet};
 
 const WIFI_EVERY: Duration = Duration::from_secs(2);
+const TAILNET_EVERY: Duration = Duration::from_secs(3);
 /// The network library's working memory.
 const NET_MEMORY: usize = 1024 * 1024;
 
@@ -32,6 +35,39 @@ pub struct Connections {
     rules: Arc<Rules>,
     net_ready: bool,
     last_wifi: Option<Instant>,
+    watched: Arc<Mutex<Watched>>,
+}
+
+/// What the Tailnet thread last saw, and the forward it keeps up.
+#[derive(Default)]
+struct Watched {
+    /// `None` while the daemon isn't installed.
+    tailnet: Option<Tailnet>,
+    forward: Option<u16>,
+}
+
+fn watch(watched: Arc<Mutex<Watched>>) {
+    let client = tailnet::Client::default();
+    loop {
+        let installed = std::fs::metadata(tailnet::DAEMON_APP).is_ok();
+        let state = installed.then(|| match client.node() {
+            Ok(n) if n.up => Tailnet::Up,
+            Ok(_) => Tailnet::Offline,
+            Err(_) => Tailnet::NotRunning,
+        });
+        let forward = {
+            let mut w = watched.lock().unwrap_or_else(|e| e.into_inner());
+            w.tailnet = state;
+            w.forward
+        };
+        // A daemon restart drops its forwards and changes the token.
+        if let Some(port) = forward.filter(|_| state == Some(Tailnet::Up)) {
+            if !tailnet::keep(&client, port) {
+                log!("tailnet forward for {port} is gone and couldn't be added again");
+            }
+        }
+        thread::sleep(TAILNET_EVERY);
+    }
 }
 
 impl Connections {
@@ -44,6 +80,14 @@ impl Connections {
             rules: Arc::new(Rules::builtin()),
             net_ready: init_net(),
             last_wifi: None,
+            watched: {
+                let watched = Arc::new(Mutex::new(Watched::default()));
+                let w = Arc::clone(&watched);
+                if let Err(e) = thread::Builder::new().name("tailnet-watch".into()).stack_size(64 * 1024).spawn(move || watch(w)) {
+                    log!("can't start the tailnet thread: {e}");
+                }
+                watched
+            },
         }
     }
 
@@ -59,8 +103,9 @@ impl Connections {
         }
         self.last_wifi = Some(Instant::now());
         let wifi = self.net_ready && wifi_ip().is_some();
-        let changed = wifi != app.connect.wifi;
-        app.connect.wifi = wifi;
+        let tailnet = self.watched.lock().unwrap_or_else(|e| e.into_inner()).tailnet;
+        let changed = wifi != app.connect.wifi || tailnet != app.connect.tailnet;
+        (app.connect.wifi, app.connect.tailnet) = (wifi, tailnet);
         changed
     }
 
@@ -68,6 +113,10 @@ impl Connections {
         match request {
             Request::StartFtp => {
                 self.start(app);
+                None
+            }
+            Request::StartTailnet => {
+                self.start_tailnet(app);
                 None
             }
             Request::StopFtp => self.stop(app),
@@ -83,10 +132,12 @@ impl Connections {
         };
         let s = ui::ftp_settings(&app.settings);
         let pin = (!s.open).then(|| ftp::make_pin(random_u32));
-        let cfg = ftp::Config { port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
+        let cfg = ftp::Config { bind: Ipv4Addr::UNSPECIFIED, port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
         match Server::start(cfg, Arc::new(VitaFs), Arc::clone(&self.rules)) {
             Ok(server) => {
-                app.connect.ftp = Some(FtpShown { address: ftp::address(ip, server.port()), pin, stats: server.stats() });
+                let short = format!("{ip}:{}", server.port());
+                app.connect.ftp =
+                    Some(FtpShown { via: Via::Wifi, address: format!("ftp://{short}"), short, pin, stats: server.stats() });
                 self.server = Some(server);
             }
             Err(e) => {
@@ -96,8 +147,41 @@ impl Connections {
         }
     }
 
+    /// FTP on loopback only, with the daemon forwarding the port from the
+    /// tailnet.
+    fn start_tailnet(&mut self, app: &mut App) {
+        app.connect.show_dialog();
+        if !(self.net_ready && wifi_ip().is_some()) {
+            app.connect.failure = Some("Connect to Wi-Fi first".into());
+            return;
+        }
+        let s = ui::ftp_settings(&app.settings);
+        let pin = (!s.open).then(|| ftp::make_pin(random_u32));
+        let cfg = ftp::Config { bind: Ipv4Addr::LOCALHOST, port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
+        let (fs, rules) = (Arc::new(VitaFs), Arc::clone(&self.rules));
+        match tailnet::open(&tailnet::Client::default(), s.port, || Server::start(cfg, fs, rules)) {
+            Ok((server, node)) => {
+                let port = server.port();
+                let host = node.host().unwrap_or_default();
+                let short = node.ip.map_or_else(|| format!("{host}:{port}"), |ip| format!("{ip}:{port}"));
+                app.connect.ftp =
+                    Some(FtpShown { via: Via::Tailnet, address: format!("ftp://{host}:{port}"), short, pin, stats: server.stats() });
+                self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward = Some(port);
+                self.server = Some(server);
+                log!("ftp over tailnet on port {port}");
+            }
+            Err(why) => {
+                log!("ftp over tailnet didn't start: {why}");
+                app.connect.failure = Some(why);
+            }
+        }
+    }
+
     fn stop(&mut self, app: &mut App) -> Option<String> {
         let server = self.server.take()?;
+        if let Some(port) = self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward.take() {
+            let _ = tailnet::Client::default().remove(port);
+        }
         let changed = server.stats().changed.load(std::sync::atomic::Ordering::Acquire);
         server.stop_in_background();
         app.connect.ftp = None;
