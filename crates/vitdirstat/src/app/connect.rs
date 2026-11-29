@@ -243,6 +243,21 @@ pub(super) fn draw_footer_item(app: &mut App, y: i32, right: i32) -> i32 {
     x - 16
 }
 
+/// Draws the menu's and dialogs' characters once at launch, so the system
+/// font has them cached before the first Start menu or PIN; drawing them
+/// the first time takes up to half a second. The next frame covers them.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+pub fn warm_glyphs(app: &mut App) {
+    let t = std::time::Instant::now();
+    let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-?\u{2026}";
+    for style in [BODY, META, META.bold(), SMALL, HEADING.bold(), BODY.bold()] {
+        app.text(0, 100, text, style, palette::FG);
+    }
+    app.text(0, 100, "0123456789", DISPLAY.bold(), palette::FG);
+    app.dirty = true;
+    crate::log::log!("warmed glyphs in {} ms", t.elapsed().as_millis());
+}
+
 /// Draws the open Connect screen over everything else.
 pub(super) fn draw(app: &mut App) {
     match app.connect.overlay {

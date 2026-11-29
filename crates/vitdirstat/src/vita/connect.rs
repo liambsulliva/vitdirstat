@@ -44,6 +44,7 @@ impl Connections {
     pub fn new(app: &mut App, devices: Vec<String>) -> Connections {
         let text = std::fs::read_to_string(SETTINGS_PATH).unwrap_or_default();
         let saved = FtpSettings::parse(&text);
+        crate::app::connect::warm_glyphs(app);
         app.connect.settings = saved;
         Connections {
             server: None,
@@ -121,7 +122,7 @@ impl Connections {
     fn stop(&mut self, app: &mut App) -> Option<String> {
         let server = self.server.take()?;
         let changed = server.stats().changed.load(std::sync::atomic::Ordering::Acquire);
-        server.stop();
+        server.stop_in_background();
         app.connect.ftp = None;
         Some(if changed { "FTP stopped. Files changed while it ran; rescan to see them." } else { "FTP stopped." }.into())
     }

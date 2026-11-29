@@ -137,8 +137,18 @@ impl Server {
 
     /// Disconnects every client, stops transfers, removes their partial
     /// uploads and waits for the threads.
+    #[cfg_attr(target_os = "vita", allow(dead_code))]
     pub fn stop(mut self) {
         self.shut();
+    }
+
+    /// Tells every thread to stop and returns at once; the threads finish
+    /// within a quarter second, on a thread of their own, so the interface
+    /// never waits on them.
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    pub fn stop_in_background(self) {
+        self.ctx.shutdown.store(true, Ordering::Release);
+        let _ = thread::Builder::new().name("ftp-stop".into()).stack_size(16 * 1024).spawn(move || drop(self));
     }
 
     fn shut(&mut self) {
