@@ -6,8 +6,11 @@ app tracing, or quietly turn Liam's real file operations into dry runs. So each
 suite records the flag as it found it and restores exactly that: the old
 content if it existed, or no flag if this run created it.
 """
+import atexit
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 
 VITA = os.path.expanduser("~/.dotagents/bin/vita")
@@ -55,3 +58,16 @@ def restore(before):
         _vita("rm", FLAG)
     else:
         set_to(before)
+
+
+def protect():
+    """Saves the flag and restores it however the run ends.
+
+    Python skips atexit handlers on SIGTERM and SIGHUP, which is how `timeout`
+    and a closed terminal stop a run, so those become a normal exit first.
+    """
+    before = save()
+    atexit.register(restore, before)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
+    return before

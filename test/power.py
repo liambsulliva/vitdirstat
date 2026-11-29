@@ -17,7 +17,6 @@ Usage: python3 test/power.py [--minutes N] [--skip-install]
 """
 
 import argparse
-import atexit
 import os
 import re
 import subprocess
@@ -80,7 +79,7 @@ def main():
     span = args.minutes * 60
 
     # The flag goes back to how it was found when the run ends, however it ends.
-    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.protect()
     traceflag.set_to("")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
