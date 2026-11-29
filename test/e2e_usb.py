@@ -169,9 +169,11 @@ def run(s, h, log):
     s.step("× closes the popup", lambda: h.press("cross"), usbpanel="none")
     s.step("START, ↑↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
     s.check("it stops", wait_usb(log, r"^off$", 15), "no 'usb: off'")
-    s.step("START, ↑↑↑↑↑, × rescans ux0 to put it back", lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")],
-           menu="closed")
-    s.check("the rescan finishes", log.wait_for(r"ux0: scan done", 900), "no 'ux0: scan done'")
+    # The stopped scan was never saved, so a relaunch brings back the full
+    # cache without a long rescan.
+    s.check("the stopped scan left the cache alone", not log.wait_for(r"saved .*cache-ux0", 1), "a partial scan was saved")
+    relaunch(h, log)
+    s.check("ux0's cache loads whole after the stopped scan", log.wait_for(r"loaded .*cache-ux0", 5), "no 'loaded cache-ux0'")
 
     lines = log.lines()
     s.check("the stub loaded no module and touched no driver",
