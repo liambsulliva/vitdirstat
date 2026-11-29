@@ -45,6 +45,7 @@ REPORTS = "ux0:data/VitDirStat/reports"
 VPK = "target/armv7-sony-vita-newlibeabihf/release/vitdirstat.vpk"
 LAG_LIMIT_MS = 250
 STRESS = "uma0:VitDirStat-stress"
+LAUNCH = re.compile(r"VitDirStat \S+ starting$")
 FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
 
 # Screen positions, in the app's 960×544 pixels (app.rs).
@@ -100,7 +101,8 @@ class Log:
         vita("get", LOG, local)
         with open(local, encoding="utf-8", errors="replace") as f:
             text = f.read().splitlines()
-        start = max((i for i, l in enumerate(text) if "starting" in l), default=0)
+        # Only the launch line itself; trace values such as "ftp=starting" must not count.
+        start = max((i for i, l in enumerate(text) if LAUNCH.search(l)), default=0)
         return text[start:]
 
     def wait_for(self, pattern, timeout):
