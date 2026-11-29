@@ -308,20 +308,45 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ### FTP
 
-- Started from the Start menu's Connect group. The default port is 2121, changeable in Settings; 1337 stays free for VitaCompanion.
+- Started from the Start menu's Connect group with "Start FTP server". The default port is 2121, changeable in Settings; 1337 stays free for VitaCompanion.
+- Starting it opens a small dialog with the address and the PIN, one digit per box. The boxes have a 1 px border in the divider colour (`--border`, the mockup's `border-line`) with square corners; the Vita port uses the same palette entry. × closes the dialog and the server keeps running in the background while the rest of the app works as usual.
+- While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" and says how many clients get disconnected and how many transfers stop. Stop ends it; Keep running leaves it.
+- With Wi-Fi off, the dialog says "Connect to Wi-Fi first" and nothing starts. In open mode the dialog shows the warning in place of the PIN.
 - A random 6-digit PIN, new each session, is the password, with any user name. Open mode (no PIN, like VitaShell) is a setting.
-- The root lists the devices. Uploads go to a temporary name and are renamed on success; a dropped upload leaves no partial file. The Vita stays awake while FTP runs.
+- The root lists the devices. A device the computer has over USB isn't listed. Uploads go to a temporary name and are renamed on success; a dropped upload leaves no partial file.
+- The power tick keeps the Vita awake while FTP runs.
+- Proposal, not yet approved by Liam: a footer item, "FTP <address>", shows while the server runs and reopens the dialog when tapped. "USB <device>" shows the same way while USB mode runs.
 
 ### Tailnet
 
 - Shown only when the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`), and greyed with a reason when the daemon isn't running or the tailnet is offline. The app never reads the daemon's config, which holds the auth key.
+- "Start FTP over Tailnet" works like "Start FTP server": the same dialog, background running, "Stop FTP over Tailnet" and the stop confirm. One FTP session runs at a time, over Wi-Fi or over Tailnet.
 - VitDirStat's FTP server is reached over the user's tailnet through the daemon. VitDirStat asks the daemon to forward its port with a loopback HTTP request carrying a token from a file, under the same lockdown as the daemon's other local endpoints. Those changes live in the tailvita-mcp repository.
 - Tailnet and USB can't run at once: the daemon writes to the memory card.
 
 ### USB
 
 - USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence.
-- USB is read-write or nothing; there is no read-only stage. Before connecting, the app stops scans, closes every file it holds, closes other apps and unmounts the device; while connected, the screen is a full-screen lock; on disconnect or a pulled cable it remounts and rescans.
+- USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item.
+- "Start USB mode" opens one popup with no explanation. It reads "USB mode started", then one line per step as it happens, then "USB connected!". The steps, in order, with the first two only when they apply:
+  - Scan stopped
+  - Tailnet Daemon closed (and FTP over Tailnet stopped, if it ran)
+  - Other apps closed
+  - Kernel module loaded
+  - Sony's MTP driver stopped
+  - ux0 unmounted (after the app closes every file it holds on it)
+  - Computer answered
+- If a step fails, its line shows as failed with a one-line reason, the steps already done are undone, the device is mounted again and USB mode doesn't start.
+- × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation, reminds the user to eject the drive on the computer, then hands the device back and remounts it. A pulled cable does the same without asking.
+- While the computer has a device, the app doesn't touch it at all. Each of these is blocked with a one-line reason such as "ux0 is connected over USB.":
+  - scans and rescans;
+  - cache saves;
+  - exports (they write to ux0);
+  - file operations, as source or destination;
+  - FTP access to it.
+- The map and lists from memory stay browsable.
+- If the app's own log or settings file is on the exposed device, the app holds log lines and setting changes in memory and writes them once USB mode stops.
+- Every box in the FTP and USB dialogs and their stop confirms has a 1 px border in the divider colour. None has a thick or white outline; the map's selection outline is the only one.
 - Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV. The check reads the real version (`_vshSblGetSystemSwVersion`): HENkaku setups often report a spoofed, newer one through `sceKernelGetSystemSwVersion`. The app logs both at startup.
 - USB ships only after a hardware test that pulls the cable mid-copy and finds the card still mounts and reads cleanly, run with the owner's OK. If it can't be made safe, USB moves to the backlog rather than shipping read-only.
 

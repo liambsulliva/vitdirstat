@@ -203,6 +203,20 @@ export interface FtpSession {
 	startedAt: number;
 }
 
+export type UsbFailure = 'none' | 'module' | 'unmount' | 'handshake';
+
+export interface UsbStep {
+	text: string;
+	state: 'running' | 'done' | 'failed';
+	reason?: string;
+}
+
+export interface UsbSession {
+	device: string;
+	steps: UsbStep[];
+	state: 'starting' | 'connected' | 'failed';
+}
+
 export type DestOp = 'copy' | 'move' | 'extract';
 
 export type Overlay =
@@ -246,8 +260,9 @@ export type Overlay =
 	  }
 	| { kind: 'expert'; index: number }
 	| { kind: 'ftp'; via: 'lan' | 'tailnet' }
-	| { kind: 'usbconfirm' }
-	| { kind: 'usb' };
+	| { kind: 'ftpstop' }
+	| { kind: 'usb' }
+	| { kind: 'usbstop' };
 
 export interface LegendRow {
 	cat: number;
@@ -300,10 +315,12 @@ class App {
 		isPstv: false,
 		tailnet: 'running' as TailnetState,
 		isTailnetClosedByUsb: false,
-		outcome: 'normal' as SimOutcome
+		outcome: 'normal' as SimOutcome,
+		usbFailure: 'none' as UsbFailure
 	});
 	job = $state<Job | null>(null);
 	ftp = $state<FtpSession | null>(null);
+	usb = $state<UsbSession | null>(null);
 	categoryNames = $state<string[]>(CATEGORIES.map((c) => c.name));
 	categoryOn = $state<boolean[]>(CATEGORIES.map(() => true));
 	ruleOff = new SvelteSet<string>();
@@ -336,6 +353,7 @@ class App {
 	private holdFrame = 0;
 	private jobTimer: ReturnType<typeof setInterval> | undefined;
 	private ftpTimer: ReturnType<typeof setInterval> | undefined;
+	private usbTimer: ReturnType<typeof setTimeout> | undefined;
 	private scanTimer: ReturnType<typeof setInterval> | undefined;
 	private scanState: {
 		devices: string[];
@@ -715,7 +733,16 @@ class App {
 	}
 
 	/** Why moving, renaming or replacing this item is blocked, or null when it is allowed. */
+	/** Why the app can't touch a device: the computer has it over USB. */
+	usbBlock(device: string): string | null {
+		return this.usb && this.usb.state !== 'failed' && this.usb.device === device
+			? `${device} is connected over USB.`
+			: null;
+	}
+
 	writeBlock(id: NodeId): string | null {
+		const usb = this.usbBlock(this.deviceOf(id));
+		if (usb) return usb;
 		const isLocked = this.data.cls.prot[id] >= PROTECTION_RANK.managed;
 		if (isLocked && !this.isExpertMode) return noteSentence(this.note(id));
 		if (this.deviceOf(id) === 'ur0') return 'ur0 is read-only, even in Expert mode.';
@@ -1097,6 +1124,8 @@ class App {
 		const tree = this.model.tree;
 		const dev = this.model.device(o.device)!;
 		if (dev.isLocked) return 'ur0 is read-only, even in Expert mode.';
+		const usb = this.usbBlock(o.device);
+		if (usb) return usb;
 		if (o.newFolder === null) {
 			if (o.ids.some((id) => tree.isAncestor(id, o.folder)))
 				return "A folder can't go inside itself.";
@@ -1595,6 +1624,8 @@ class App {
 
 	tailnetBlock(): string | null {
 		const t = this.sim.tailnet;
+		if (this.usbBlock(this.usb?.device ?? ''))
+			return "USB mode is running. Tailnet can't run with it.";
 		if (t === 'stopped')
 			return this.sim.isTailnetClosedByUsb
 				? 'USB mode closed the Tailnet Daemon. Open its bubble again first.'
@@ -1608,6 +1639,10 @@ class App {
 	}
 
 	openFtp(via: 'lan' | 'tailnet'): void {
+		if (this.ftp) {
+			this.overlays = [{ kind: 'ftpstop' }];
+			return;
+		}
 		this.overlays = [{ kind: 'ftp', via }];
 		if (!this.sim.isWifiOn) return;
 		this.ftp = {
@@ -1659,6 +1694,10 @@ class App {
 			x.done = Math.min(x.bytes, x.done + (x.isUpload ? 0.5 : 0.12) * 2 ** 20);
 	}
 
+	showFtp(): void {
+		if (this.ftp) this.overlays = [{ kind: 'ftp', via: this.ftp.via }];
+	}
+
 	stopFtp(): void {
 		clearInterval(this.ftpTimer);
 		const changed = this.ftp?.transfers.filter((x) => x.isUpload && x.done > 0).length ?? 0;
@@ -1670,28 +1709,142 @@ class App {
 	}
 
 	stepUsbDevice(dir: 1 | -1): void {
+		if (this.usb) {
+			this.say('Stop USB mode first.');
+			return;
+		}
 		const choices = this.usbDevices();
 		const i = choices.indexOf(this.usbDevice);
 		this.usbDevice = choices[(i + dir + choices.length) % choices.length];
 	}
 
-	startUsb(): void {
-		if (this.sim.tailnet === 'running') {
-			this.sim.tailnet = 'stopped';
-			this.sim.isTailnetClosedByUsb = true;
-		}
+	/** USB from the Start menu: starts it, or asks before stopping it. */
+	toggleUsb(): void {
+		if (this.usb?.state === 'failed') this.usb = null;
+		if (this.usb) this.overlays = [{ kind: 'usbstop' }];
+		else this.startUsb();
+	}
+
+	showUsb(): void {
+		if (this.usb) this.overlays = [{ kind: 'usb' }];
+	}
+
+	private startUsb(): void {
+		const device = this.usbDevice;
+		const failure = this.sim.usbFailure;
+		const plan: { text: string; ms: number; act?: () => void; fail?: string }[] = [];
+		if (this.scanState) plan.push({ text: 'Scan stopped', ms: 300, act: () => this.stopScan() });
+		if (this.sim.tailnet === 'running')
+			plan.push({
+				text:
+					this.ftp?.via === 'tailnet'
+						? 'Tailnet Daemon closed, FTP over Tailnet stopped'
+						: 'Tailnet Daemon closed',
+				ms: 500,
+				act: () => {
+					this.sim.tailnet = 'stopped';
+					this.sim.isTailnetClosedByUsb = true;
+					if (this.ftp?.via === 'tailnet') {
+						clearInterval(this.ftpTimer);
+						this.ftp = null;
+					}
+				}
+			});
+		plan.push({
+			text: 'Kernel module loaded',
+			ms: 400,
+			fail:
+				failure === 'module'
+					? "Kernel module didn't load: the file is missing. Reinstall VitDirStat."
+					: undefined
+		});
+		plan.push({ text: "Sony's MTP driver stopped", ms: 300 });
+		plan.push({
+			text: `${device} unmounted`,
+			ms: 500,
+			fail:
+				failure === 'unmount'
+					? `Couldn't unmount ${device}: another app has a file open.`
+					: undefined
+		});
+		plan.push({
+			text: 'Computer answered',
+			ms: 1200,
+			fail: failure === 'handshake' ? 'No answer from a computer. Check the cable.' : undefined
+		});
+		const session: UsbSession = { device, steps: [], state: 'starting' };
+		this.usb = session;
 		this.overlays = [{ kind: 'usb' }];
+		let i = 0;
+		const next = () => {
+			const usb = this.usb;
+			if (!usb) return;
+			if (i >= plan.length) {
+				usb.state = 'connected';
+				return;
+			}
+			const step = plan[i];
+			usb.steps.push({ text: step.text, state: 'running' });
+			this.usbTimer = setTimeout(() => {
+				const line = usb.steps[usb.steps.length - 1];
+				if (step.fail) {
+					line.state = 'failed';
+					line.reason = step.fail;
+					usb.state = 'failed';
+					return;
+				}
+				step.act?.();
+				line.state = 'done';
+				i++;
+				next();
+			}, step.ms);
+		};
+		next();
 	}
 
 	stopUsb(): void {
+		clearTimeout(this.usbTimer);
+		const device = this.usb?.device ?? this.usbDevice;
+		this.usb = null;
 		this.overlays = [];
-		this.say(`USB disconnected. Rescan ${this.usbDevice} to see what the computer changed.`);
+		this.say(
+			`USB mode stopped. ${device} is mounted again; rescan to see what the computer changed.`
+		);
+	}
+
+	/** Leaves a failed start's popup; nothing was handed over, so nothing to undo here. */
+	dismissUsb(): void {
+		if (this.usb?.state === 'failed') this.usb = null;
+		this.closeOverlay();
+	}
+
+	private stopScan(): void {
+		clearInterval(this.scanTimer);
+		this.model.revealed = null;
+		this.scanState = null;
+		this.scanProgress = null;
+		this.refresh();
+	}
+
+	/** Why Rescan can't run now, or null. */
+	rescanBlock(): string | null {
+		const devices = this.device === 'all' ? this.model.devices.map((d) => d.device) : [this.device];
+		for (const d of devices) {
+			const block = this.usbBlock(d);
+			if (block) return block;
+		}
+		return null;
 	}
 
 	// Scan
 
 	rescan(): void {
 		if (this.scanState) return;
+		const block = this.rescanBlock();
+		if (block) {
+			this.say(block);
+			return;
+		}
 		this.overlays = [];
 		this.model.dropFreed();
 		this.marks.folders.clear();
@@ -1755,11 +1908,14 @@ class App {
 				: {
 						id: 'newfolder',
 						label: 'New folder…',
-						isDisabled: this.model.tree.device[folder] === 'ur0',
+						isDisabled:
+							this.model.tree.device[folder] === 'ur0' ||
+							!!this.usbBlock(this.model.tree.device[folder]),
 						note:
-							this.model.tree.device[folder] === 'ur0'
+							this.usbBlock(this.model.tree.device[folder]) ??
+							(this.model.tree.device[folder] === 'ur0'
 								? 'ur0 is read-only, even in Expert mode.'
-								: undefined
+								: undefined)
 					};
 		if (id !== NO_NODE) {
 			const prot = this.protOf(id);
@@ -1771,6 +1927,7 @@ class App {
 			const isReal = src >= 0 && !(this.tree().flags[id] & FLAG_VIRTUAL);
 			const block = this.writeBlock(id);
 			const isUnlocked = this.isExpertUnlocked(id);
+			const usb = this.usbBlock(this.deviceOf(id)) ?? undefined;
 			context.push({ id: 'details', label: 'Details' });
 			const titleKey = this.titleFor(id);
 			const locked = prot === PROTECTION_RANK.never && !titleKey;
@@ -1780,7 +1937,12 @@ class App {
 				isDisabled: freed || locked || (prot === PROTECTION_RANK.managed && !titleKey)
 			});
 			if (isReal) {
-				context.push({ id: 'copy', label: many('Copy', ' to…'), isDisabled: freed });
+				context.push({
+					id: 'copy',
+					label: many('Copy', ' to…'),
+					isDisabled: freed || !!usb,
+					note: usb
+				});
 				context.push({
 					id: 'move',
 					label: many('Move', ' to…'),
@@ -1800,9 +1962,10 @@ class App {
 				context.push({
 					id: 'delete',
 					label: many('Delete', '…'),
-					isDisabled: freed || prot >= PROTECTION_RANK.managed,
-					note:
-						prot >= PROTECTION_RANK.managed
+					isDisabled: freed || prot >= PROTECTION_RANK.managed || !!usb,
+					note: usb
+						? usb
+						: prot >= PROTECTION_RANK.managed
 							? noteSentence(note)
 							: isUnlocked
 								? expertNote
@@ -1813,30 +1976,40 @@ class App {
 				context.push({
 					id: 'extracthere',
 					label: 'Extract here…',
-					isDisabled: freed || isReadOnly,
-					note: isReadOnly ? 'ur0 is read-only, even in Expert mode.' : undefined
+					isDisabled: freed || isReadOnly || !!usb,
+					note: usb ?? (isReadOnly ? 'ur0 is read-only, even in Expert mode.' : undefined)
 				});
-				context.push({ id: 'extractto', label: 'Extract to…', isDisabled: freed });
+				context.push({
+					id: 'extractto',
+					label: 'Extract to…',
+					isDisabled: freed || !!usb,
+					note: usb
+				});
 			}
 			if (isReal && this.isInstallable(src))
-				context.push({ id: 'install', label: 'Install', isDisabled: freed });
-			if (isReal && this.hasSfo(src)) context.push({ id: 'sfo', label: 'Show param.sfo' });
+				context.push({ id: 'install', label: 'Install', isDisabled: freed || !!usb, note: usb });
+			if (isReal && this.hasSfo(src))
+				context.push({ id: 'sfo', label: 'Show param.sfo', isDisabled: !!usb, note: usb });
 			context.push({
 				id: 'reclassify',
 				label: 'Reclassify as…',
 				isDisabled: !!(this.tree().flags[id] & FLAG_VIRTUAL)
 			});
 		} else {
+			const usb =
+				[...marks].map((m) => this.usbBlock(this.deviceOf(m))).find((b) => b) ?? undefined;
 			if (marks.size > 0) {
 				const n = formatCount(marks.size, 'marked item', 'marked items');
-				context.push({ id: 'copy', label: `Copy ${n} to…` });
-				context.push({ id: 'move', label: `Move ${n} to…` });
+				context.push({ id: 'copy', label: `Copy ${n} to…`, isDisabled: !!usb, note: usb });
+				context.push({ id: 'move', label: `Move ${n} to…`, isDisabled: !!usb, note: usb });
 			}
 			if (newFolder) context.push(newFolder);
 			if (marks.size > 0)
 				context.push({
 					id: 'delete',
-					label: `Delete ${formatCount(marks.size, 'marked item', 'marked items')}…`
+					label: `Delete ${formatCount(marks.size, 'marked item', 'marked items')}…`,
+					isDisabled: !!usb,
+					note: usb
 				});
 		}
 		if (this.showOnly) context.push({ id: 'showall', label: 'Show all types' });
@@ -1846,26 +2019,52 @@ class App {
 		}
 		const global: MenuItem[] = [
 			{ id: 'device', label: 'Device' },
-			{ id: 'rescan', label: 'Rescan', isDisabled: this.scanProgress !== null },
-			{ id: 'export', label: 'Export report' },
 			{
-				id: 'ftp',
-				label: 'FTP',
-				group: 'Connect',
-				detail: !this.sim.isWifiOn ? 'Wi-Fi off' : this.isFtpOpen ? 'Open, no PIN' : 'PIN'
+				id: 'rescan',
+				label: 'Rescan',
+				isDisabled: this.scanProgress !== null || !!this.rescanBlock(),
+				note: this.rescanBlock() ?? undefined
+			},
+			{
+				id: 'export',
+				label: 'Export report',
+				isDisabled: !!this.usbBlock('ux0'),
+				note: this.usbBlock('ux0') ?? undefined
 			}
 		];
-		if (!this.sim.isPstv)
-			global.push({ id: 'usb', label: 'USB', group: 'Connect', detail: this.usbDevice });
+		const ftpVia = this.ftp?.via;
+		global.push({
+			id: 'ftp',
+			label: ftpVia === 'lan' ? 'Stop FTP server' : 'Start FTP server',
+			group: 'Connect',
+			isDisabled: ftpVia === 'tailnet',
+			note: ftpVia === 'tailnet' ? 'FTP is running over Tailnet.' : undefined,
+			detail: ftpVia
+				? undefined
+				: !this.sim.isWifiOn
+					? 'Wi-Fi off'
+					: this.isFtpOpen
+						? 'Open, no PIN'
+						: 'PIN'
+		});
+		if (!this.sim.isPstv) {
+			const isUsbOn = !!this.usb && this.usb.state !== 'failed';
+			global.push({
+				id: 'usb',
+				label: isUsbOn ? 'Stop USB mode' : 'Start USB mode',
+				group: 'Connect',
+				detail: isUsbOn ? this.usb!.device : this.usbDevice
+			});
+		}
 		if (this.sim.tailnet !== 'none') {
-			const block = this.tailnetBlock();
+			const block = ftpVia === 'tailnet' ? null : this.tailnetBlock();
+			const isLan = ftpVia === 'lan';
 			global.push({
 				id: 'tailnet',
-				label: 'Tailnet',
+				label: ftpVia === 'tailnet' ? 'Stop FTP over Tailnet' : 'Start FTP over Tailnet',
 				group: 'Connect',
-				isDisabled: !!block,
-				note: block ?? undefined,
-				detail: block ? undefined : 'Running'
+				isDisabled: !!block || isLan,
+				note: block ?? (isLan ? 'FTP is running on Wi-Fi.' : undefined)
 			});
 		}
 		global.push({ id: 'settings', label: 'Settings' });
@@ -1963,7 +2162,7 @@ class App {
 				this.openFtp('tailnet');
 				break;
 			case 'usb':
-				this.overlays = [{ kind: 'usbconfirm' }];
+				this.toggleUsb();
 				break;
 			case 'reclassify':
 				this.openOverlay({ kind: 'reclassify', index: 0, target: id });
@@ -1990,6 +2189,7 @@ class App {
 				break;
 			case 'export': {
 				this.closeOverlay();
+				if (this.usbBlock('ux0')) return this.say(this.usbBlock('ux0')!);
 				const date = new Date().toISOString().slice(0, 10);
 				this.say(`Saved ux0:data/VitDirStat/reports/${date}.md and ${date}.csv.`);
 				break;
@@ -2474,16 +2674,18 @@ class App {
 				} else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'ftp':
-				if (btn === 'circle' && this.ftp) this.stopFtp();
-				else if ((btn === 'circle' || btn === 'cross') && !this.ftp) this.closeOverlay();
+				if (btn === 'cross' || btn === 'circle') this.closeOverlay();
 				return;
-			case 'usbconfirm':
-				if (btn === 'left' || btn === 'right') this.stepUsbDevice(btn === 'left' ? -1 : 1);
-				else if (btn === 'cross') this.startUsb();
+			case 'ftpstop':
+				if (btn === 'cross') this.stopFtp();
 				else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'usb':
+				if (btn === 'cross' || btn === 'circle') this.dismissUsb();
+				return;
+			case 'usbstop':
 				if (btn === 'cross') this.stopUsb();
+				else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'settings': {
 				if (o.editing !== null) return;

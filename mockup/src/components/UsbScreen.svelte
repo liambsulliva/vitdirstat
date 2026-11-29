@@ -1,31 +1,41 @@
 <script lang="ts">
-	import { formatSize } from '../core';
 	import { app } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
 
-	const device = $derived(app.model.device(app.usbDevice));
+	const usb = $derived(app.usb);
 </script>
 
-<Panel label="USB connected" isFull isDismissable={false}>
-	<div class="flex flex-1 flex-col justify-center gap-4 px-12">
-		<p class="text-display leading-none font-bold tracking-[-0.03em]">USB connected</p>
-		<p class="max-w-[640px] text-heading leading-snug">
-			Don't use the Vita. The computer has {app.usbDevice} now.
-		</p>
-		{#if device}
-			<p class="text-meta text-muted">
-				{device.device} · {formatSize(device.total)} · {formatSize(device.free)} free
-			</p>
-		{/if}
-		{#if app.sim.isTailnetClosedByUsb}
-			<p class="text-meta text-muted">Tailnet is offline while USB is connected.</p>
-		{/if}
-		<button
-			class="mt-4 flex h-[56px] w-[320px] items-center border-2 border-fg px-5 text-left text-body font-bold"
-			onclick={() => app.stopUsb()}
-		>
-			<span class="mr-3">×</span> Disconnect
+<Panel label="USB mode" width={520}>
+	{#if usb}
+		<div class="flex flex-col gap-3 px-6 py-5">
+			<h2 class="text-heading font-bold tracking-[-0.02em]">USB mode started</h2>
+			<ul class="flex flex-col gap-1 text-meta tabular-nums">
+				{#each usb.steps as step, i (i)}
+					<li class="flex flex-col">
+						<span class="flex gap-2 {step.state === 'running' ? 'text-muted' : ''}">
+							<span class="w-[16px] shrink-0 font-bold" aria-hidden="true">
+								{step.state === 'done' ? '✓' : step.state === 'failed' ? '✕' : '…'}
+							</span>
+							<span class={step.state === 'failed' ? 'font-bold' : ''}>
+								{step.text}{step.state === 'failed' ? ' failed' : ''}
+							</span>
+						</span>
+						{#if step.reason}
+							<span class="pl-[24px] text-muted">{step.reason}</span>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+			{#if usb.state === 'connected'}
+				<p class="text-heading font-bold tracking-[-0.02em]">USB connected!</p>
+			{:else if usb.state === 'failed'}
+				<p class="text-body font-bold">USB mode didn't start. {usb.device} is still mounted.</p>
+			{/if}
+		</div>
+	{/if}
+	<p class="border-t border-line px-6 py-3 text-meta text-muted">
+		<button class="hover:text-fg" onclick={() => app.dismissUsb()}>
+			<span class="font-bold text-fg">×</span> Done
 		</button>
-		<p class="text-meta text-muted">Eject the drive on the computer first.</p>
-	</div>
+	</p>
 </Panel>

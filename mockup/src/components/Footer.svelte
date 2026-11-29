@@ -55,6 +55,18 @@
 		{#if app.isExpertMode}
 			<span class="font-bold">Expert mode</span>
 		{/if}
+		{#if app.ftp}
+			<button class="hover:text-muted" onclick={() => app.showFtp()}>
+				<span class="font-bold">FTP</span>
+				{app.ftp.address.replace('ftp://', '')}
+			</button>
+		{/if}
+		{#if app.usb && app.usb.state !== 'failed'}
+			<button class="hover:text-muted" onclick={() => app.showUsb()}>
+				<span class="font-bold">USB</span>
+				{app.usb.state === 'connected' ? app.usb.device : 'starting'}
+			</button>
+		{/if}
 		{#if app.scanProgress !== null}
 			<span class="text-muted">Scanning {Math.round(app.scanProgress * 100)}%</span>
 		{:else}

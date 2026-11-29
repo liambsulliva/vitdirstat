@@ -17,8 +17,9 @@
 	import StartMenu from './StartMenu.svelte';
 	import Summary from './Summary.svelte';
 	import Uninstall from './Uninstall.svelte';
-	import UsbConfirm from './UsbConfirm.svelte';
+	import FtpStop from './FtpStop.svelte';
 	import UsbScreen from './UsbScreen.svelte';
+	import UsbStop from './UsbStop.svelte';
 </script>
 
 {#each app.overlays as overlay, i (i)}
@@ -58,9 +59,11 @@
 		<ExpertConfirm {overlay} />
 	{:else if overlay.kind === 'ftp'}
 		<FtpScreen via={overlay.via} />
-	{:else if overlay.kind === 'usbconfirm'}
-		<UsbConfirm />
+	{:else if overlay.kind === 'ftpstop'}
+		<FtpStop />
 	{:else if overlay.kind === 'usb'}
 		<UsbScreen />
+	{:else if overlay.kind === 'usbstop'}
+		<UsbStop />
 	{/if}
 {/each}

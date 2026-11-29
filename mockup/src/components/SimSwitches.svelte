@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
+	import type { UsbFailure } from '../lib/app.svelte';
 	import type { SimOutcome, TailnetState } from '../lib/fileops';
 
 	const TAILNET: [TailnetState, string][] = [
@@ -12,6 +13,13 @@
 		['normal', 'goes through'],
 		['conflict', 'hits a name conflict'],
 		['failure', 'has one failure']
+	];
+
+	const USB: [UsbFailure, string][] = [
+		['none', 'goes through'],
+		['module', 'module fails'],
+		['unmount', 'unmount fails'],
+		['handshake', 'no computer']
 	];
 
 	function next<T>(list: [T, string][], value: T): T {
@@ -54,6 +62,14 @@
 				onclick={() => (app.sim.outcome = next(OUTCOMES, app.sim.outcome))}
 			>
 				Next operation <span class="text-fg">{label(OUTCOMES, app.sim.outcome)}</span>
+			</button>
+		</li>
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() => (app.sim.usbFailure = next(USB, app.sim.usbFailure))}
+			>
+				Next USB start <span class="text-fg">{label(USB, app.sim.usbFailure)}</span>
 			</button>
 		</li>
 		<li>
