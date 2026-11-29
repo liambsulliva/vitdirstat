@@ -4,7 +4,6 @@ import {
 	dominantCategory,
 	formatCount,
 	formatSize,
-	frameHeader,
 	layout,
 	paletteIndex,
 	type LayoutCache,
@@ -14,9 +13,19 @@ import {
 	type Tile,
 	type Tree
 } from '../core';
-import { luminance, type ThemeTokens } from './palette';
+import { step, type ThemeTokens } from './palette';
+
+/** Left margin, lined up with the header's tabs. */
+export const MAP_INSET = 24;
+/** Height of the band above the map that carries the view's title. */
+export const MAP_HEADER = 26;
 
 export interface Frame {
+	/** Title and size shown above the map: the device tab's label, or the open folder's name. */
+	title: string;
+	size: number;
+	/** The outlined map area. Tiles sit 1 px inside it. */
+	area: Rect;
 	tiles: Tile[];
 	/** Indices into `tiles` of the selectable (depth 1) tiles. */
 	top: number[];
@@ -39,9 +48,12 @@ export function buildFrame(
 	root: NodeId,
 	w: number,
 	h: number,
-	cache: LayoutCache
+	cache: LayoutCache,
+	title: string
 ): Frame {
-	const tiles = layout(tree, sizes, root, { x: 0, y: 0, w, h }, cache);
+	const area = { x: MAP_INSET, y: MAP_HEADER, w: w - MAP_INSET, h: h - MAP_HEADER };
+	const inner = { x: area.x + 1, y: area.y + 1, w: area.w - 2, h: area.h - 2 };
+	const tiles = layout(tree, sizes, root, inner, cache);
 	const hit = new Int32Array(w * h).fill(-1);
 	const top: number[] = [];
 	tiles.forEach((t, i) => {
@@ -51,7 +63,7 @@ export function buildFrame(
 		const y1 = Math.min(h, t.y + t.h);
 		for (let y = Math.max(0, t.y); y < y1; y++) hit.fill(i, y * w + Math.max(0, t.x), y * w + x1);
 	});
-	return { tiles, top, hit, w, h };
+	return { title, size: sizes.value[root], area, tiles, top, hit, w, h };
 }
 
 /**
@@ -155,7 +167,7 @@ export function tileSize(t: Tile, sizes: Sizes): number {
 function tileTextColour(fill: string, freed: boolean, tokens: ThemeTokens): string {
 	if (freed) return tokens.fg;
 	if (fill === tokens.greyed) return tokens.fgMuted;
-	return luminance(fill) > 0.3 ? '#0f0f0f' : '#ffffff';
+	return '#ffffff';
 }
 
 /** Name over size, top-left with a 6 px inset, truncated at the tile's edge. */
@@ -165,11 +177,19 @@ function drawTileLabel(ctx: CanvasRenderingContext2D, t: Rect, label: TileLabel,
 	const name = fit(ctx, label.name, t.w - 12);
 	if (!name) return;
 	ctx.fillStyle = label.colour;
-	ctx.fillText(name, t.x + 6, t.y + 6);
+	// A thin dark outline under the glyphs keeps white text legible on the light category colours.
+	ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+	ctx.lineWidth = 2.5;
+	ctx.lineJoin = 'round';
+	const text = (str: string, x: number, y: number) => {
+		ctx.strokeText(str, x, y);
+		ctx.fillText(str, x, y);
+	};
+	text(name, t.x + 6, t.y + 6);
 	if (t.h < label.nameSize + 25) return;
 	ctx.font = `400 13px ${o.font}`;
 	const size = fit(ctx, label.size, t.w - 12);
-	if (size) ctx.fillText(size, t.x + 6, t.y + label.nameSize + 9);
+	if (size) text(size, t.x + 6, t.y + label.nameSize + 9);
 }
 
 interface TileLabel {
@@ -179,77 +199,87 @@ interface TileLabel {
 	colour: string;
 }
 
-/** Draws the map in map pixels; the caller has already scaled the context. */
+/**
+ * Draws the map in map pixels; the caller has already scaled the context. There are no gutters:
+ * each file darkens its own right and bottom pixel into a seam, and each open folder draws a 1 px
+ * background line around itself, so folders read apart from files without thick dividers.
+ */
 export function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, o: DrawOptions): void {
+	const { area } = frame;
+	const inner = { x: area.x + 1, y: area.y + 1, w: area.w - 2, h: area.h - 2 };
 	ctx.fillStyle = o.tokens.bg;
 	ctx.fillRect(0, 0, frame.w, frame.h);
 	ctx.textBaseline = 'top';
-	const tileFill = (t: Tile) => {
-		const freed = !t.small && o.isFreed(t.node);
-		return freed && o.hatch ? o.hatch : o.palette[tileColourIndex(t, o)];
-	};
+
+	const size = formatSize(frame.size);
+	ctx.font = `600 15px ${o.font}`;
+	const title = fit(ctx, frame.title, area.w - 80);
+	ctx.fillStyle = o.tokens.fg;
+	ctx.fillText(title, area.x, 4);
+	const titleW = ctx.measureText(title).width;
+	ctx.font = `400 13px ${o.font}`;
+	ctx.fillStyle = o.tokens.fgMuted;
+	ctx.fillText(size, area.x + titleW + 6, 6);
+
 	for (const t of frame.tiles) {
-		if (t.depth === 1) {
-			ctx.fillStyle = t.isOpen ? o.tokens.panel : tileFill(t);
-			ctx.fillRect(t.x + 1, t.y + 1, t.w - 1, t.h - 1);
-			ctx.fillStyle = o.tokens.frame;
-			ctx.fillRect(t.x, t.y, t.w + 1, 1);
-			ctx.fillRect(t.x, t.y + t.h, t.w + 1, 1);
-			ctx.fillRect(t.x, t.y, 1, t.h + 1);
-			ctx.fillRect(t.x + t.w, t.y, 1, t.h + 1);
-		} else if (!t.isOpen) {
-			ctx.fillStyle = tileFill(t);
-			ctx.fillRect(t.x, t.y, t.w, t.h);
-		}
-	}
-	for (const t of frame.tiles) {
+		if (t.isOpen) continue;
 		const freed = !t.small && o.isFreed(t.node);
-		const size = freed ? 'Freed' : formatSize(tileSize(t, o.sizes));
-		if (t.depth === 1 && t.isOpen) {
-			const band = frameHeader(t);
-			if (!band) continue;
-			ctx.font = `400 13px ${o.font}`;
-			const sizeW = ctx.measureText(size).width;
-			ctx.font = `600 15px ${o.font}`;
-			const room = t.w - 13 - sizeW - 10;
-			const name = fit(ctx, tileName(t, o.tree), room > 40 ? room : t.w - 13);
-			if (!name) continue;
-			ctx.fillStyle = o.tokens.fg;
-			const baseline = t.y + 1 + Math.floor((band - 15) / 2);
-			ctx.fillText(name, t.x + 7, baseline);
-			if (room > 40) {
-				ctx.font = `400 13px ${o.font}`;
-				ctx.fillStyle = o.tokens.fgMuted;
-				ctx.fillText(
-					size,
-					t.x + 7 + ctx.measureText(' ').width + measureAt(ctx, name, `600 15px ${o.font}`),
-					baseline + 2
-				);
-			}
-			continue;
-		}
-		if (t.isOpen || t.depth > 2) continue;
 		const fill = o.palette[tileColourIndex(t, o)];
-		const inset = t.depth === 1 ? 1 : 0;
-		const box = { x: t.x + inset, y: t.y + inset, w: t.w - inset, h: t.h - inset };
+		ctx.fillStyle = freed && o.hatch ? o.hatch : fill;
+		ctx.fillRect(t.x, t.y, t.w, t.h);
+		ctx.fillStyle = freed ? o.tokens.bg : step(fill, -2);
+		ctx.fillRect(t.x + t.w - 1, t.y, 1, t.h);
+		ctx.fillRect(t.x, t.y + t.h - 1, t.w - 1, 1);
+	}
+	ctx.fillStyle = o.tokens.bg;
+	for (const t of frame.tiles) {
+		if (!t.isOpen) continue;
+		// Left and top go one pixel outside, over the neighbour's seam, so two folders share a line.
+		const x0 = t.x > inner.x ? t.x - 1 : t.x;
+		const y0 = t.y > inner.y ? t.y - 1 : t.y;
+		const x1 = t.x + t.w - 1;
+		const y1 = t.y + t.h - 1;
+		ctx.fillRect(x0, y0, x1 - x0 + 1, 1);
+		ctx.fillRect(x0, y1, x1 - x0 + 1, 1);
+		ctx.fillRect(x0, y0, 1, y1 - y0 + 1);
+		ctx.fillRect(x1, y0, 1, y1 - y0 + 1);
+	}
+	ctx.fillStyle = o.tokens.frame;
+	ctx.fillRect(area.x, area.y, area.w, 1);
+	ctx.fillRect(area.x, area.y + area.h - 1, area.w, 1);
+	ctx.fillRect(area.x, area.y, 1, area.h);
+	ctx.fillRect(area.x + area.w - 1, area.y, 1, area.h);
+
+	const labelled: Rect[] = [];
+	for (const t of frame.tiles) {
+		if (t.depth > 2) continue;
+		if (t.isOpen && t.depth === 2) continue;
+		// A folder's label sits in its top-left corner, so its first child stays unlabelled.
+		if (t.depth === 2 && labelled.some((r) => overlaps(t, r))) continue;
+		const freed = !t.small && o.isFreed(t.node);
+		const fill = o.palette[tileColourIndex(t, o)];
+		const name = tileName(t, o.tree);
+		const nameSize = t.depth === 1 ? 15 : 13;
+		const box = { x: t.x + 1, y: t.y + 1, w: t.w - 2, h: t.h - 2 };
 		drawTileLabel(
 			ctx,
 			box,
 			{
-				name: tileName(t, o.tree),
-				size,
-				nameSize: t.depth === 1 ? 15 : 13,
+				name,
+				size: freed ? 'Freed' : formatSize(tileSize(t, o.sizes)),
+				nameSize,
 				colour: tileTextColour(fill, freed, o.tokens)
 			},
 			o
 		);
+		if (t.depth === 1 && t.isOpen) {
+			ctx.font = `500 ${nameSize}px ${o.font}`;
+			const w = Math.min(box.w, ctx.measureText(name).width + 12);
+			labelled.push({ x: box.x, y: box.y, w, h: Math.min(box.h, nameSize + 28) });
+		}
 	}
 }
 
-function measureAt(ctx: CanvasRenderingContext2D, text: string, font: string): number {
-	const before = ctx.font;
-	ctx.font = font;
-	const w = ctx.measureText(text).width;
-	ctx.font = before;
-	return w;
+function overlaps(a: Rect, b: Rect): boolean {
+	return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }

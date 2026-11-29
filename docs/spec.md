@@ -119,17 +119,18 @@ The legend highlight greys out non-matching rows in the lists the same way it gr
 Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bloom or glow.
 
 - Flat fills in the category colour, or a subtype step of it.
-- Dividers follow the [Ghost Trick progress map](https://liambsulliva.github.io/ghost-trick-vita/). Each top-level tile is a frame: a 1 px slate outline (#8993a1) shared with its neighbours, a slate panel fill (#202832 dark, #e4e8ee light), a 22 px label band along the top with the name and size, and up to 4 px of padding around its children. Inside a frame, tiles at every depth sit 1 px apart, and the panel shows through the gaps. Frames too short for a label band use the padding on all four sides.
+- The map is one block for the open device or folder, with no frame per top-level folder. A header above it shows the device tab's label (ux0, All) or the open folder's name, then the size in muted text, inset 24 px from the left to line up with the Folders and Library tabs. A 1 px outline (#6e6e6e dark, #9a9a9a light) goes round the map, which keeps the same 24 px left margin.
+- Tiles have no gutters. Each file darkens its own right and bottom pixel to 36% darker than its fill, a tonal seam that separates neighbours without a dark line. Each open folder draws a 1 px background-coloured line round itself, so folder edges read stronger than file edges. Neighbouring folders share one line. Radial cushion shading is out: it's the bloom the flat style avoids, and it doesn't fit the paletted (P8) map texture.
 - Square corners everywhere.
 - The selection is a 2 px outline in the foreground colour, inset by 2 px.
-- Labels sit directly on the tile with no background, flush top-left with a 6 px inset, name over size, on top-level tiles and the tiles one level inside a frame. They truncate with an ellipsis at the tile's edge and are hidden only when the tile is too small to show any text.
+- Labels sit directly on the tile with no background, flush top-left with a 6 px inset, name over size, on top-level tiles and the tiles one level below them. A second-level tile under its folder's label stays unlabelled. Labels are white with a thin dark outline so they stay legible on the light category colours. They truncate with an ellipsis at the tile's edge and are hidden only when the tile is too small to show any text.
 - The CPU draws the map into a 960×544 paletted (P8) texture whenever the layout changes. The same pass fills a hit-test buffer that maps each pixel to its item. Each frame the GPU draws that texture plus the overlays: selection, labels, cursor. Greying out other types only rewrites the 256-entry palette, so it's instant and can fade over a few frames.
 - Freed space after a delete shows as hatched tiles until the next rescan.
 
 ### Legend
 
 - Seven categories, each with a total size. Each row expands to its subtypes.
-- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#2b323d in dark mode), and the frames and gaps stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
+- Tapping a row (or × on it with the sidebar focused) solos that type. Every tile of another type turns flat grey (#262626 in dark mode), and the seams and folder lines stay visible so the folders can still be read. Tapping the same row again clears the highlight. Selecting another row switches to it.
 - Soloing a subtype greys out the rest of its category too.
 - "Show only" (in the Start menu) lays the map out again with only the soloed type's files. The grey-out keeps the layout; "Show only" changes it.
 
@@ -204,7 +205,7 @@ Signals the default rules use (details and sources in `docs/research.md`):
 | Start | menu | same |
 | Left stick | free cursor that selects the tile under it | scroll |
 
-D-pad movement in the treemap uses a virtual cursor, as GrandPerspective does: the cursor keeps its position on the other axis, steps 1 px past the selected tile's edge, and selects whatever tile the hit-test buffer has there, skipping gutters.
+D-pad movement in the treemap uses a virtual cursor, as GrandPerspective does: the cursor keeps its position on the other axis, steps 1 px past the selected tile's edge, and selects whatever tile the hit-test buffer has there, skipping the margin.
 
 Front touch:
 

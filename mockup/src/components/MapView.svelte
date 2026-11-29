@@ -122,7 +122,9 @@
 			const h = Math.round(H * pixel);
 			if (base.width !== w) base.width = overlay.width = w;
 			if (base.height !== h) base.height = overlay.height = h;
-			frame = buildFrame(d.tree, d.sizes, root, W, H, d.cache);
+			const title =
+				root === d.root ? (app.device === 'all' ? 'All' : app.device) : d.tree.name[root];
+			frame = buildFrame(d.tree, d.sizes, root, W, H, d.cache, title);
 			if (old && zoom) snapZoom(old, zoom, frame);
 			else render(frame);
 			app.setFrame(frame);

@@ -41,7 +41,7 @@ pub fn dark() -> [u32; 256] {
     p[FG_MUTED as usize] = 0xb5b5b5;
     p[BORDER as usize] = 0x333333;
     p[CARD as usize] = 0x151515;
-    p[GREYED as usize] = 0x2b323d;
+    p[GREYED as usize] = 0x262626;
     p[UNSCANNED as usize] = 0x2a2a2a;
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
         for step in 0..16u32 {
@@ -113,7 +113,7 @@ mod tests {
         let mut p = dark();
         grey_out(&mut p, |c, _| c == Category::Games);
         assert_eq!(p[16], 0x81d7a5);
-        assert_eq!(p[32], 0x2b323d);
+        assert_eq!(p[32], 0x262626);
         assert_eq!(p[BG as usize], 0x0f0f0f);
     }
 }

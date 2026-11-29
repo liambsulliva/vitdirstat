@@ -10,10 +10,7 @@ export interface ThemeTokens {
 	card: string;
 	greyed: string;
 	unscanned: string;
-	tileText: string;
-	/** Fill of a top-level frame, which also shows through the 1 px gaps between its tiles. */
-	panel: string;
-	/** Outline of a top-level frame. */
+	/** Outline around the map. */
 	frame: string;
 }
 
@@ -24,11 +21,9 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		fgMuted: '#b5b5b5',
 		border: '#333333',
 		card: '#151515',
-		greyed: '#2b323d',
+		greyed: '#262626',
 		unscanned: '#333333',
-		tileText: '#0f0f0f',
-		panel: '#202832',
-		frame: '#8993a1'
+		frame: '#6e6e6e'
 	},
 	light: {
 		bg: '#ffffff',
@@ -38,9 +33,7 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		card: '#f0f0f0',
 		greyed: '#cccccc',
 		unscanned: '#dddddd',
-		tileText: '#ffffff',
-		panel: '#e4e8ee',
-		frame: '#8993a1'
+		frame: '#9a9a9a'
 	}
 };
 
@@ -63,14 +56,6 @@ function mix(hex: string, target: number, amount: number): string {
 export function step(hex: string, n: number): string {
 	if (n === 0) return hex;
 	return n > 0 ? mix(hex, 255, 0.2 * n) : mix(hex, 0, 0.18 * -n);
-}
-
-export function luminance(hex: string): number {
-	const [r, g, b] = parse(hex).map((c) => {
-		const s = c / 255;
-		return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-	});
-	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 export interface Highlight {
