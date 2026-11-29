@@ -76,6 +76,8 @@ pub struct Connect {
     pub ftp: Option<FtpShown>,
     /// Whether the console has a Wi-Fi connection, as last checked.
     pub wifi: bool,
+    /// A start is under way; the dialog reads "Starting…".
+    pub starting: bool,
     /// Why the last start failed, shown in the dialog instead.
     pub failure: Option<String>,
     /// `None` while the Tailnet Daemon isn't installed: no Tailnet row.
@@ -103,6 +105,7 @@ impl Connect {
     pub(super) fn trace(&self) -> String {
         let ftp = match (&self.ftp, &self.failure) {
             (Some(f), _) => f.address.clone(),
+            (None, _) if self.starting => "starting".into(),
             (None, Some(_)) => "failed".into(),
             (None, None) => "off".into(),
         };
@@ -184,6 +187,7 @@ fn running(app: &App) -> Option<Via> {
 /// the line the toast says when it's pressed anyway.
 fn blocked(app: &App, item: MenuItem) -> Option<(&'static str, &'static str)> {
     match item {
+        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some(("Starting", "FTP is starting.")),
         MenuItem::Ftp if running(app) == Some(Via::Tailnet) => Some(("On Tailnet", "FTP is running over Tailnet.")),
         MenuItem::Tailnet => match (running(app), app.connect.tailnet) {
             (Some(Via::Tailnet), _) => None,
@@ -362,12 +366,12 @@ pub fn warm_glyphs(app: &mut App) {
 /// so a frame never waits long on it. Returns whether any are left.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub fn warm_step(app: &mut App, budget: std::time::Duration) -> bool {
+    if app.connect.warm.is_empty() {
+        return false;
+    }
     let start = std::time::Instant::now();
     while start.elapsed() < budget {
-        let Some((c, style)) = app.connect.warm.pop_front() else {
-            crate::log::log!("glyphs ready");
-            return false;
-        };
+        let Some((c, style)) = app.connect.warm.pop_front() else { break };
         match c {
             None => {
                 app.baseline(0, 20.0, style);
@@ -377,7 +381,11 @@ pub fn warm_step(app: &mut App, budget: std::time::Duration) -> bool {
             }
         }
     }
-    !app.connect.warm.is_empty()
+    if app.connect.warm.is_empty() {
+        crate::log::log!("glyphs ready");
+        return false;
+    }
+    true
 }
 
 /// Draws the open Connect screen over everything else.
@@ -423,7 +431,11 @@ fn draw_dialog(app: &mut App) {
     let tailnet = app.connect.ftp.as_ref().map(|f| f.via).or(app.connect.via) == Some(Via::Tailnet);
     let usb = crate::usb::lock::device().filter(|_| shown.is_some());
     let Some((address, pin)) = shown else {
-        let message = failure.unwrap_or_else(|| "Connect to Wi-Fi first".into());
+        let message = match failure {
+            Some(why) => why,
+            None if app.connect.starting => "Starting…".into(),
+            None => "Connect to Wi-Fi first".into(),
+        };
         let inside = panel(app, DIALOG_W, 2 + PAD_Y + 28 + PAD_Y + HINTS_H);
         let y = app.baseline(inside.y + PAD_Y, 28.0, HEADING.bold());
         app.text(inside.x + PAD_X, y, &message, HEADING.bold(), palette::FG);
@@ -694,6 +706,19 @@ mod tests {
         assert!(!warm_step(&mut app, std::time::Duration::from_secs(5)));
         assert!(app.connect.warm.is_empty());
         assert!(!warm_step(&mut app, std::time::Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_start_under_way_shows_starting_and_refuses_another() {
+        let (mut app, tree) = app();
+        app.connect.starting = true;
+        app.connect.show_dialog();
+        app.relayout(&tree, app.status);
+        assert!(app.trace(&tree).contains("ftp=starting"));
+        app.press(Button::Back, &tree);
+        pick(&mut app, &tree, 2);
+        assert_eq!(app.toast.as_deref(), Some("FTP is starting."));
+        assert!(requests(&mut app).is_empty());
     }
 
     #[test]

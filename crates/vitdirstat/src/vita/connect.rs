@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,8 @@ pub struct Connections {
     net_ready: bool,
     last_wifi: Option<Instant>,
     watched: Arc<Mutex<Watched>>,
+    /// The start thread's answer, while a start runs.
+    starting: Option<mpsc::Receiver<Result<(Server, FtpShown), String>>>,
 }
 
 /// What the Tailnet thread last saw, and the forward it keeps up.
@@ -82,6 +84,7 @@ impl Connections {
             rules: Arc::new(Rules::builtin()),
             net_ready: init_net(),
             last_wifi: None,
+            starting: None,
             watched: {
                 let watched = Arc::new(Mutex::new(Watched::default()));
                 let w = Arc::clone(&watched);
@@ -95,12 +98,15 @@ impl Connections {
 
     /// Whether the Vita should stay awake for a running server.
     pub fn keeps_awake(&self) -> bool {
-        self.server.is_some()
+        self.server.is_some() || self.starting.is_some()
     }
 
     /// Checks Wi-Fi now and then. Returns true when the menu needs a redraw.
     pub fn tick(&mut self, app: &mut App) -> bool {
         ui::warm_step(app, WARM_BUDGET);
+        if self.finish_start(app) {
+            return true;
+        }
         if self.last_wifi.is_some_and(|t| t.elapsed() < WIFI_EVERY) {
             return false;
         }
@@ -114,70 +120,70 @@ impl Connections {
 
     pub fn handle(&mut self, request: Request, app: &mut App) -> Option<String> {
         match request {
-            Request::StartFtp => {
-                self.start(app);
-                None
-            }
-            Request::StartTailnet => {
-                self.start_tailnet(app);
-                None
-            }
-            Request::StopFtp => self.stop(app),
+            Request::StartFtp => self.start(app, Via::Wifi),
+            Request::StartTailnet => self.start(app, Via::Tailnet),
+            Request::StopFtp => return self.stop(app),
+        }
+        None
+    }
+
+    /// Opens the dialog at once and starts the server on a thread of its
+    /// own: binding, the thread spawns and the daemon's answer would
+    /// otherwise hold up the frame that answers ×.
+    fn start(&mut self, app: &mut App, via: Via) {
+        app.connect.show_dialog();
+        if self.starting.is_some() || self.server.is_some() {
+            return;
+        }
+        app.connect.starting = true;
+        let s = ui::ftp_settings(&app.settings);
+        let pin = (!s.open).then(|| ftp::make_pin(random_u32));
+        let bind = if via == Via::Tailnet { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+        let cfg = ftp::Config { bind, port: s.port, pin, devices: self.devices.clone(), ur0: s.ur0 };
+        let (rules, net_ready) = (Arc::clone(&self.rules), self.net_ready);
+        let (send, receive) = mpsc::channel();
+        self.starting = Some(receive);
+        let spawned = thread::Builder::new()
+            .name("ftp-start".into())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let _ = send.send(open(via, cfg, rules, net_ready));
+            });
+        if let Err(e) = spawned {
+            log!("can't start the ftp start thread: {e}");
+            self.starting = None;
+            app.connect.starting = false;
+            app.connect.failure = Some("FTP couldn't start".into());
         }
     }
 
-    fn start(&mut self, app: &mut App) {
-        app.connect.show_dialog();
-        let Some(ip) = self.net_ready.then(wifi_ip).flatten() else {
-            app.connect.wifi = false;
-            app.connect.failure = Some("Connect to Wi-Fi first".into());
-            return;
+    /// Takes the start thread's result when it's in. Returns true when the
+    /// dialog changed.
+    fn finish_start(&mut self, app: &mut App) -> bool {
+        let Some(receive) = &self.starting else { return false };
+        let result = match receive.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err("FTP couldn't start".into()),
         };
-        let s = ui::ftp_settings(&app.settings);
-        let pin = (!s.open).then(|| ftp::make_pin(random_u32));
-        let cfg = ftp::Config { bind: Ipv4Addr::UNSPECIFIED, port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
-        match Server::start(cfg, Arc::new(VitaFs), Arc::clone(&self.rules)) {
-            Ok(server) => {
-                let short = format!("{ip}:{}", server.port());
-                app.connect.ftp =
-                    Some(FtpShown { via: Via::Wifi, address: format!("ftp://{short}"), short, pin, stats: server.stats() });
+        self.starting = None;
+        app.connect.starting = false;
+        match result {
+            Ok((server, shown)) => {
+                if shown.via == Via::Tailnet {
+                    self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward = Some(server.port());
+                }
+                app.connect.ftp = Some(shown);
                 self.server = Some(server);
-            }
-            Err(e) => {
-                log!("ftp can't listen on {}: {e}", s.port);
-                app.connect.failure = Some(format!("Port {} is busy", s.port));
-            }
-        }
-    }
-
-    /// FTP on loopback only, with the daemon forwarding the port from the
-    /// tailnet.
-    fn start_tailnet(&mut self, app: &mut App) {
-        app.connect.show_dialog();
-        if !(self.net_ready && wifi_ip().is_some()) {
-            app.connect.failure = Some("Connect to Wi-Fi first".into());
-            return;
-        }
-        let s = ui::ftp_settings(&app.settings);
-        let pin = (!s.open).then(|| ftp::make_pin(random_u32));
-        let cfg = ftp::Config { bind: Ipv4Addr::LOCALHOST, port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
-        let (fs, rules) = (Arc::new(VitaFs), Arc::clone(&self.rules));
-        match tailnet::open(&tailnet::Client::default(), s.port, || Server::start(cfg, fs, rules)) {
-            Ok((server, node)) => {
-                let port = server.port();
-                let host = node.host().unwrap_or_default();
-                let short = node.ip.map_or_else(|| format!("{host}:{port}"), |ip| format!("{ip}:{port}"));
-                app.connect.ftp =
-                    Some(FtpShown { via: Via::Tailnet, address: format!("ftp://{host}:{port}"), short, pin, stats: server.stats() });
-                self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward = Some(port);
-                self.server = Some(server);
-                log!("ftp over tailnet on port {port}");
             }
             Err(why) => {
-                log!("ftp over tailnet didn't start: {why}");
+                if why.starts_with("Connect to Wi-Fi") {
+                    app.connect.wifi = false;
+                }
                 app.connect.failure = Some(why);
             }
         }
+        true
     }
 
     fn stop(&mut self, app: &mut App) -> Option<String> {
@@ -190,6 +196,50 @@ impl Connections {
         app.connect.ftp = None;
         Some(if changed { "FTP stopped. Files changed while it ran; rescan to see them." } else { "FTP stopped." }.into())
     }
+}
+
+/// Starts a session on the start thread: the server, and for Tailnet the
+/// daemon's forward. Returns what the dialog shows, or why it didn't start.
+fn open(via: Via, cfg: ftp::Config, rules: Arc<Rules>, net_ready: bool) -> Result<(Server, FtpShown), String> {
+    let Some(ip) = net_ready.then(wifi_ip).flatten() else {
+        return Err("Connect to Wi-Fi first".into());
+    };
+    let (port, pin) = (cfg.port, cfg.pin.clone());
+    let started = Instant::now();
+    let shown = |server: &Server, host: String, short: String| FtpShown {
+        via,
+        address: format!("ftp://{host}:{}", server.port()),
+        short,
+        pin: pin.clone(),
+        stats: server.stats(),
+    };
+    let result = match via {
+        Via::Wifi => match Server::start(cfg, Arc::new(VitaFs), rules) {
+            Ok(server) => {
+                let short = format!("{ip}:{}", server.port());
+                let s = shown(&server, ip.to_string(), short);
+                Ok((server, s))
+            }
+            Err(e) => {
+                log!("ftp can't listen on {port}: {e}");
+                Err(format!("Port {port} is busy"))
+            }
+        },
+        Via::Tailnet => match tailnet::open(&tailnet::Client::default(), port, || Server::start(cfg, Arc::new(VitaFs), rules)) {
+            Ok((server, node)) => {
+                let host = node.host().unwrap_or_default();
+                let short = node.ip.map_or_else(|| format!("{host}:{port}"), |ip| format!("{ip}:{port}"));
+                let s = shown(&server, host, short);
+                Ok((server, s))
+            }
+            Err(why) => {
+                log!("ftp over tailnet didn't start: {why}");
+                Err(why)
+            }
+        },
+    };
+    log!("ftp start took {} ms", started.elapsed().as_millis());
+    result
 }
 
 /// Loads and starts the network library. newlib may have done it first,
