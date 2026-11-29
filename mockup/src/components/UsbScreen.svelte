@@ -29,7 +29,7 @@
 			{#if usb.state === 'connected'}
 				<p class="text-heading font-bold tracking-[-0.02em]">USB connected!</p>
 			{:else if usb.state === 'failed'}
-				<p class="text-body font-bold">USB mode didn't start. {usb.device} is still mounted.</p>
+				<p class="text-body font-bold">USB mode didn't start.</p>
 			{/if}
 		</div>
 	{/if}

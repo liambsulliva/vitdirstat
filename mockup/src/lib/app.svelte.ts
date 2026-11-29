@@ -1746,10 +1746,7 @@ class App {
 		if (this.scanState) plan.push({ text: 'Scan stopped', ms: 300, act: () => this.stopScan() });
 		if (this.sim.tailnet === 'running')
 			plan.push({
-				text:
-					this.ftp?.via === 'tailnet'
-						? 'Tailnet Daemon closed, FTP over Tailnet stopped'
-						: 'Tailnet Daemon closed',
+				text: 'Tailnet closed',
 				ms: 500,
 				act: () => {
 					this.sim.tailnet = 'stopped';
@@ -1763,24 +1760,18 @@ class App {
 		plan.push({
 			text: 'Kernel module loaded',
 			ms: 400,
-			fail:
-				failure === 'module'
-					? "Kernel module didn't load: the file is missing. Reinstall VitDirStat."
-					: undefined
+			fail: failure === 'module' ? 'Module missing. Reinstall VitDirStat.' : undefined
 		});
-		plan.push({ text: "Sony's MTP driver stopped", ms: 300 });
+		plan.push({ text: 'MTP driver stopped', ms: 300 });
 		plan.push({
 			text: `${device} unmounted`,
 			ms: 500,
-			fail:
-				failure === 'unmount'
-					? `Couldn't unmount ${device}: another app has a file open.`
-					: undefined
+			fail: failure === 'unmount' ? 'Another app has a file open.' : undefined
 		});
 		plan.push({
-			text: 'Computer answered',
+			text: 'Handshake done',
 			ms: 1200,
-			fail: failure === 'handshake' ? 'No answer from a computer. Check the cable.' : undefined
+			fail: failure === 'handshake' ? 'No computer found. Check the cable.' : undefined
 		});
 		const session: UsbSession = { device, steps: [], state: 'starting' };
 		this.usb = session;

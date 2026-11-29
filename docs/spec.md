@@ -330,14 +330,15 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 - USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item.
 - "Start USB mode" opens one popup with no explanation. It reads "USB mode started", then one line per step as it happens, then "USB connected!". The steps, in order, with the first two only when they apply:
   - Scan stopped
-  - Tailnet Daemon closed (and FTP over Tailnet stopped, if it ran)
-  - Other apps closed
+  - Tailnet closed (this also stops FTP over Tailnet, if it ran)
   - Kernel module loaded
-  - Sony's MTP driver stopped
+  - MTP driver stopped
   - ux0 unmounted (after the app closes every file it holds on it)
-  - Computer answered
-- If a step fails, its line shows as failed with a one-line reason, the steps already done are undone, the device is mounted again and USB mode doesn't start.
-- × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation, reminds the user to eject the drive on the computer, then hands the device back and remounts it. A pulled cable does the same without asking.
+  - Handshake done
+
+  Other apps are still closed before the module loads, without a line of their own.
+- If a step fails, its line shows as failed with a reason of a few words, such as "Another app has a file open.", the steps already done are undone, the device is mounted again and USB mode doesn't start.
+- × closes the popup and USB mode keeps running in the background. The menu item then reads "Stop USB mode". Selecting it asks for confirmation ("Eject ux0 on the computer first."), then hands the device back and remounts it. A pulled cable does the same without asking.
 - While the computer has a device, the app doesn't touch it at all. Each of these is blocked with a one-line reason such as "ux0 is connected over USB.":
   - scans and rescans;
   - cache saves;
