@@ -215,9 +215,14 @@ fn start_scan(queue: Vec<Arc<Device>>, refresh: bool) {
     }
     let spawned = thread::Builder::new().name("scan".into()).stack_size(SCAN_STACK).spawn(move || {
         for device in &queue {
+            // The space read touches the card, so USB start waits for it;
+            // if USB mode has the device already, the first folder stops
+            // the scan anyway.
             if refresh {
-                if let Some((usage, _)) = device_state(device.name) {
-                    lock(&device.scan).usage = usage;
+                if let Ok(_held) = usb_lock::hold(device.name) {
+                    if let Some((usage, _)) = device_state(device.name) {
+                        lock(&device.scan).usage = usage;
+                    }
                 }
             }
             scan(device);
