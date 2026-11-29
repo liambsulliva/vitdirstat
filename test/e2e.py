@@ -27,7 +27,6 @@ Usage: python3 test/e2e.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
 """
 
 import argparse
-import atexit
 import os
 import random
 import re
@@ -417,7 +416,7 @@ def main():
 
     # "dry": file operations only log their writes, so no press changes the card.
     # The flag goes back to how it was found when the run ends, however it ends.
-    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.protect()
     traceflag.set_to("dry\n")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
