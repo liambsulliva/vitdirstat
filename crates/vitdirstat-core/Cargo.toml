@@ -14,6 +14,9 @@ bzip2 = "0.6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 rars = { version = "=0.13.1", default-features = false }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
+png = "0.18"
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "vorbis", "ogg", "wav", "pcm"] }
+zune-jpeg = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
