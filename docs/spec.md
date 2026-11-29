@@ -298,13 +298,25 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ### Archives and installs
 
-- RAR comes from the `rars` crate, patched to read without memory mapping (the Vita's C library has none), with the fix sent upstream. If the patch grows beyond small changes, RAR waits and zip, 7z and tar ship without it.
+- zip, 7z, RAR (1.3 to 7) and tar, plain or with gzip or bzip2, are read in `vitdirstat-core/src/archive`, from a reader the frontend opens; compressing writes zip. zip reads stored and deflated entries. Files that are already compressed (images, audio, archives, VPKs) go into a new zip stored, the rest deflated.
+- RAR comes from the `rars` crate, vendored in `vendor/rars` with two small changes to send upstream: no memory mapping on the Vita (its newlib has no `mmap`), and fallible allocation for the decoder workspace and the PPMd model. tar is our own reader, because the `tar` crate pulls in `filetime`, which doesn't build for the Vita.
+- Entry names pass through one check before anything is written: `..` or a device prefix (`ux0:`, `C:`) leaves the entry out, `\` becomes `/`, and characters exFAT can't store become `_`. Links are left out.
 - Solid 7z and RAR archives need their whole dictionary in memory. There is no fixed cap: large archives must unpack whenever the Vita can hold them.
-  - Before unpacking, the app reads the dictionary size from the archive's header and measures the free heap at that moment. It refuses only when the dictionary plus working buffers won't fit, and says how much it needs and how much is free.
-  - The dictionary is allocated fallibly (`try_reserve`), so a miss is an error message, never an abort.
+  - Before unpacking, the app reads each dictionary size from the archive's headers, capped at the data it decodes, since the decoders grow their window with the output. It adds the working buffers and an 8 MiB reserve, measures the free heap, and refuses only when that won't fit: "Needs 412 MB of memory, 180 MB free."
+  - The dictionary is allocated fallibly (`try_reserve`), so a miss is an error message ("Ran out of memory while unpacking."), never an abort.
   - For a big extract, the app drops the in-memory scan tree first and reloads it from the cache afterwards, which frees what the tree holds.
-  - The newlib heap is set as large as the app's memory budget (`ATTRIBUTE2=12`) safely allows alongside SDL's graphics memory; the largest dictionary that unpacks is measured on hardware.
+  - The newlib heap is 288 MiB. With 192 MiB, 152 MiB of the 365 MiB budget (`ATTRIBUTE2=12`) was still free once SDL was up. The largest LZMA window measured on hardware is 112 MiB with the 192 MiB heap; windows grow by doubling, so the old and new buffers overlap for a moment.
 - Installs check `param.sfo`, build `head.bin` when it's missing and promote with `scePromoterUtilityPromotePkgWithRif`. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
+
+### Viewers
+
+- "Open" in the Start menu shows a selected file in the viewer that fits it. The first bytes decide, then the name: param.sfo, images (PNG, JPEG, BMP), audio (MP3, AAC in M4A, FLAC, Ogg Vorbis, WAV), text, and hex for everything else. An app folder with `sce_sys/param.sfo` gets "Show param.sfo" instead.
+- Viewers only read. They fill the screen: the file name and kind at the top, the path under it, button hints at the bottom. ○ closes, and L and R don't switch tabs while a viewer is open. A press redraws the viewer alone, never the map.
+- Text loads the first 4 MiB, decoded as UTF-8, UTF-16 with a BOM, or Latin-1, and wraps to the screen with line numbers. ↑ and ↓ scroll, ← and → page, △ opens the keyboard to search (case-insensitive), □ and × step to the next and previous match, which is underlined on a highlighted row.
+- Hex shows 16 bytes a row with offsets and ASCII, and reads only the rows around the screen through `sceIoLseek`, so files over 4 GiB open at once.
+- Images decode to RGBA within 64 megapixels and the free heap, and fit the screen with a box filter. △ steps through Fit, 100% and 200%; the D-pad moves the picture.
+- Audio plays on its own thread through a BGM audio port at the file's rate. × pauses and plays, ← and → jump 10 seconds. Closing the viewer stops it.
+- param.sfo is a panel, as in the mockup: every key and value, numbers in hex.
 
 ### FTP
 
