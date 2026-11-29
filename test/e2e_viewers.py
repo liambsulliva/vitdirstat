@@ -263,6 +263,7 @@ def section(s, h, log):
 
 def main():
     import argparse
+    import traceflag
     import random
     import tempfile
     import time
@@ -274,9 +275,9 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
-    flag = os.path.join(tempfile.mkdtemp(), "trace")
-    open(flag, "w").close()
-    vita("put", flag, e2e.FLAG)
+    # The flag goes back to how it was found when the run ends, however it ends.
+    traceflag.protect()
+    traceflag.set_to("trace\n")
     vita("cmd", f"quit {e2e.TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
@@ -288,7 +289,6 @@ def main():
     h = e2e.Human(args.seed)
     s = e2e.Suite(h, log, args.out)
     section(s, h, log)
-    # The trace flag stays; the next suite rewrites it.
     print(f"{s.passed} passed, {len(s.failed)} failed, max lag {s.max_lag} ms")
     sys.exit(1 if s.failed else 0)
 

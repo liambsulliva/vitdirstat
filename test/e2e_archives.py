@@ -106,6 +106,7 @@ def section(s, h, log):
 
 def main():
     import argparse
+    import traceflag
     import random
     import tempfile
     import time
@@ -117,11 +118,9 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}", flush=True)
-    flag = os.path.join(tempfile.mkdtemp(), "trace")
-    # "dry": a job that starts by mistake only logs what it would write.
-    with open(flag, "w") as f:
-        f.write("dry")
-    vita("put", flag, e2e.FLAG)
+    # The flag goes back to how it was found when the run ends, however it ends.
+    traceflag.protect()
+    traceflag.set_to("dry\n")
     vita("cmd", f"quit {e2e.TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
