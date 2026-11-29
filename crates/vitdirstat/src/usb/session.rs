@@ -739,4 +739,87 @@ pub(crate) mod tests {
         run("ux0", &mut k, &shared);
         assert!(k.0.calls.contains(&"unmount".to_string()));
     }
+
+    /// A [`Fake`] whose scan is a real thread reading folders under the
+    /// device lock, as the app's scanner does, and whose waits really wait.
+    struct Live {
+        fake: Fake,
+        scanning: Arc<AtomicBool>,
+    }
+
+    impl Backend for Live {
+        fn scan_running(&mut self, _: &str) -> bool { self.scanning.load(Ordering::Acquire) }
+        fn tailnet_running(&mut self) -> bool { self.fake.tailnet_running() }
+        fn close_tailnet(&mut self) -> Result<(), Failure> { self.fake.close_tailnet() }
+        fn close_apps(&mut self) { self.fake.close_apps() }
+        fn load_module(&mut self) -> Result<(), Failure> { self.fake.load_module() }
+        fn unload_module(&mut self) { self.fake.unload_module() }
+        fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.fake.find_card(d) }
+        fn card_free(&mut self) -> Result<(), Failure> { self.fake.card_free() }
+        fn stop_mtp(&mut self) -> Result<(), Failure> { self.fake.stop_mtp() }
+        fn start_mtp(&mut self) { self.fake.start_mtp() }
+        fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.fake.unmount(d) }
+        fn mount(&mut self, d: &str) { self.fake.mount(d) }
+        fn expose(&mut self, d: &str) -> Result<(), Failure> { self.fake.expose(d) }
+        fn unexpose(&mut self) { self.fake.unexpose() }
+        fn computer_connected(&mut self) -> bool { self.fake.computer_connected() }
+        fn cable_connected(&mut self) -> bool { self.fake.cable_connected() }
+        fn sleep(&mut self, d: Duration) {
+            std::thread::sleep(Duration::from_millis(5));
+            self.fake.sleep(d)
+        }
+    }
+
+    /// Reads "folders" of ux0 one at a time, each under `lock::hold`, until
+    /// USB mode takes the device; returns how many it read.
+    fn scanner(scanning: Arc<AtomicBool>) -> std::thread::JoinHandle<u32> {
+        scanning.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            let mut folders = 0;
+            while let Ok(held) = lock::hold(&format!("ux0:app/folder{folders}")) {
+                std::thread::sleep(Duration::from_millis(1));
+                drop(held);
+                folders += 1;
+            }
+            scanning.store(false, Ordering::Release);
+            folders
+        })
+    }
+
+    #[test]
+    fn a_scan_running_at_start_is_stopped_first_then_the_mode_connects() {
+        let _s = serial();
+        let scanning = Arc::new(AtomicBool::new(false));
+        let scan = scanner(Arc::clone(&scanning));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!scan.is_finished(), "the scan still runs when USB mode starts");
+        let shared = Arc::new(Shared::default());
+        let fake = Fake { connect_after: Some(1), stop_after: Some(3), shared: Some(Arc::clone(&shared)), ..Default::default() };
+        let mut live = Live { fake, scanning: Arc::clone(&scanning) };
+        run("ux0", &mut live, &shared);
+        let folders = scan.join().unwrap();
+        assert!(folders > 0, "the scan read folders before USB mode began");
+        assert_eq!(live.fake.lines[0], "USB connecting…|Stopping scan…");
+        assert!(live.fake.lines.contains(&"USB connected!|".to_string()), "{:?}", live.fake.lines);
+        assert!(live.fake.calls.contains(&"expose".to_string()));
+        assert_eq!(shared.take_ending(), Some(Ending::Stopped { device: "ux0".into() }));
+        assert!(lock::hold("ux0:app/after").is_ok(), "the device is free again");
+    }
+
+    #[test]
+    fn a_file_held_past_the_drain_wait_stops_the_start_before_the_unmount() {
+        let _s = serial();
+        // An export writing its report keeps its hold for seconds.
+        let held = lock::hold("ux0:data/VitDirStat/reports").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(DRAIN_WAIT + Duration::from_millis(500));
+            drop(held);
+        });
+        let (fake, shared) = session(Fake { connect_after: Some(0), ..Default::default() });
+        release.join().unwrap();
+        assert_eq!(shared.view().unwrap().line(), Failure::AppFileOpen.reason());
+        assert!(!fake.calls.contains(&"unmount".to_string()), "{:?}", fake.calls);
+        assert_eq!(fake.calls.last().map(String::as_str), Some("unload_module"));
+        assert!(lock::check("ux0:x").is_ok());
+    }
 }
