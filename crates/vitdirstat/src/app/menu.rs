@@ -31,6 +31,8 @@ pub(super) enum MenuItem {
     Device,
     Rescan,
     Export,
+    /// Viewer, archive and install rows (app/files.rs).
+    Files(super::files::Item),
 }
 
 pub(super) struct Row {
@@ -97,6 +99,7 @@ impl App {
                 Ok(_) => None,
             };
             context.push(Row::new(MenuItem::Details, "Details"));
+            context.extend(self.file_rows(tree, id));
             let marked = self.marks.contains(&path);
             context.push(Row {
                 item: MenuItem::Mark,
@@ -246,6 +249,7 @@ impl App {
                 }
             }
             MenuItem::Delete => self.open_delete(tree),
+            MenuItem::Files(item) => self.run_file_item(item, tree),
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
             MenuItem::Rescan => self.actions.push(Action::Rescan),
             MenuItem::Export => self.actions.push(Action::Export),

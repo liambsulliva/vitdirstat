@@ -10,6 +10,7 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 
 use crate::font::{self, Font};
 
+mod files;
 mod menu;
 mod ops;
 mod ops_draw;
