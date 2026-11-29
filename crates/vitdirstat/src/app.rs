@@ -22,6 +22,7 @@ mod ops_tests;
 
 #[cfg_attr(not(target_os = "vita"), allow(unused_imports))]
 pub use ops::{ConflictView, JobView, Request, Side};
+pub mod usb_ui;
 pub mod connect;
 pub mod settings;
 
@@ -100,6 +101,10 @@ pub enum Action {
     Export,
     /// A toast went up; start its timer.
     Toast,
+    UsbStart,
+    UsbStop,
+    /// The popup of a failed start closed.
+    UsbDismiss,
     View(viewer::Request),
     /// File operation requests wait in [`App::take_requests`].
     Ops,
@@ -230,6 +235,7 @@ pub struct App {
     /// compose began, for the stage timings.
     text_ms: f64,
     classify_ms: f64,
+    usb: usb_ui::UsbUi,
     /// The open viewer, and what the Start menu offers to open.
     pub viewers: viewer::Viewers,
     /// FTP.
@@ -242,6 +248,7 @@ impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
         let mut settings = settings::Screen::default();
         connect::register(&mut settings);
+        usb_ui::register(&mut settings);
         ops::register(&mut settings);
         App {
             layout: Layout::default(),
@@ -285,6 +292,7 @@ impl App {
             rows_key: None,
             text_ms: 0.0,
             classify_ms: 0.0,
+            usb: Default::default(),
             viewers: Default::default(),
             connect: Default::default(),
             settings,
@@ -435,6 +443,9 @@ impl App {
         if self.connect.is_open() {
             return connect::press(self, button);
         }
+        if self.usb.panel.is_some() {
+            return self.press_usb(button);
+        }
         if self.details_of.is_some() {
             if matches!(button, Button::Back | Button::Start) {
                 self.close_overlay();
@@ -508,6 +519,12 @@ impl App {
         }
         if let Some(redraw) = connect::tap(self, x, y) {
             return redraw;
+        }
+        if self.usb.panel.is_some() {
+            return self.tap_usb(x, y);
+        }
+        if self.panel.is_none() && self.tap_usb_footer(x, y) {
+            return true;
         }
         // An open panel takes every tap: outside it closes the panel, as
         // the mockup's backdrop does; a tap on the menu runs its row.
@@ -617,7 +634,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={} {} {}{}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -632,9 +649,10 @@ impl App {
             self.toast.clone().unwrap_or_default(),
             self.ops_trace(),
             self.expert(),
+            self.viewers.trace(),
             self.connect.trace(),
             self.settings.trace(),
-            self.viewers.trace(),
+            self.usb_trace(),
         )
     }
 
@@ -661,6 +679,7 @@ impl App {
         self.menu = None;
         self.details_of = None;
         self.panel = None;
+        self.usb.panel = None;
         self.connect.overlay = None;
     }
 
@@ -988,6 +1007,7 @@ impl App {
         settings::draw(self);
         self.draw_ops(tree);
         viewer::draw(self);
+        self.draw_usb_panel();
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
         self.record("rule lookups", classify_ms);
@@ -1360,7 +1380,8 @@ impl App {
             self.text(left, y, &state, META, palette::FG_MUTED);
             left -= 16;
         }
-        connect::draw_footer_item(self, y, left);
+        let left = connect::draw_footer_item(self, y, left);
+        self.draw_usb_footer(left, y);
     }
 
     /// A 1 px circle outline of radius `r` around (`cx`, `cy`).

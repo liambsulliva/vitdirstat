@@ -23,7 +23,7 @@ handled within LAG_LIMIT_MS). Later sections spam inputs from a seed, kill
 the app mid-export to check crash recovery, and load folders of thousands
 of tiny files and of a few large ones.
 
-Usage: python3 test/e2e.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
+Usage: python3 test/e2e.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR] [--usb]
 """
 
 import argparse
@@ -410,7 +410,11 @@ def main():
     ap.add_argument("--skip-install", action="store_true", help="test the build already on the Vita")
     ap.add_argument("--vpk", default=VPK)
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "vitdirstat-e2e"))
+    ap.add_argument("--usb", action="store_true", help="run the USB mode suite (test/e2e_usb.py) against a usb-stub build")
     args = ap.parse_args()
+    if args.usb:
+        import e2e_usb
+        sys.exit(e2e_usb.main(args))
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
 

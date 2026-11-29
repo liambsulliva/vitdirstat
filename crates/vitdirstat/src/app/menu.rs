@@ -33,6 +33,8 @@ pub(super) enum MenuItem {
     Export,
     /// Start or stop the FTP server (app/connect.rs).
     Ftp,
+    /// Start or stop USB mode (app/usb_ui.rs).
+    Usb,
     Settings,
     /// Viewer, archive and install rows (app/files.rs).
     Files(super::files::Item),
@@ -143,8 +145,17 @@ impl App {
         rescan.disabled = scanning;
         let mut export = Row::new(MenuItem::Export, "Export report");
         export.disabled = scanning;
+        for row in [&mut rescan, &mut export] {
+            if let Some(why) = self.usb_blocks(row.item) {
+                (row.disabled, row.note) = (true, Some(why));
+            }
+        }
         let mut global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
         global.extend(super::connect::menu_items().into_iter().map(|item| Row::new(item, "")));
+        if self.has_usb_item() {
+            // In the Connect group, after FTP and before Settings.
+            global.insert(global.len() - 1, Row::new(MenuItem::Usb, ""));
+        }
         (context, global)
     }
 
@@ -255,6 +266,7 @@ impl App {
             MenuItem::Delete => self.open_delete(tree),
             MenuItem::Files(item) => self.run_file_item(item, tree),
             item @ (MenuItem::Ftp | MenuItem::Settings) => super::connect::run(self, item),
+            MenuItem::Usb => self.toggle_usb(),
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
             MenuItem::Rescan => self.actions.push(Action::Rescan),
             MenuItem::Export => self.actions.push(Action::Export),
@@ -361,6 +373,10 @@ impl App {
         }
         if matches!(row.item, MenuItem::Ftp | MenuItem::Settings) {
             super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
+            return;
+        }
+        if row.item == MenuItem::Usb {
+            self.draw_usb_row(x, r.right() - 20, r.y, ROW_H, ground);
             return;
         }
         let label = self.truncate(&row.label, BODY, r.w - 40);

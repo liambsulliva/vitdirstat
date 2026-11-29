@@ -29,6 +29,10 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceProcessmgr_stub",
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
+  "SceAppMgr_stub",
+  "SceMtpIfDriver_stub",
+  "SceUdcd_stub",
+  "SceUsbstorVStorDriver_stub",
   "SceSysmem_stub",
   "SceAudio_stub",
   "SceCommonDialog_stub",
@@ -41,6 +45,9 @@ lzma-rust2 = { version = "0.26", optional = true, default-features = false, feat
 [features]
 # Logs how large a dictionary unpacks, at start-up, in memory only.
 memprobe = ["dep:lzma-rust2"]
+# USB mode with the stub backend: the device tests' builds load no kernel
+# module and never touch the USB driver or unmount anything.
+usb-stub = []
 
 [package.metadata.vita]
 title_id = "VDST00001"
