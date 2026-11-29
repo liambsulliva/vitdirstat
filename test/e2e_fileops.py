@@ -50,6 +50,31 @@ def hold(h, ms):
     h.pause()
 
 
+def flag_before():
+    """The trace flag's content before this run, or None when it wasn't
+    there."""
+    listing = vita("ls", "ux0:data/VitDirStat", check=False)
+    if not re.search(r"(^|\s)trace\s*$", listing, re.M):
+        return None
+    local = os.path.join(tempfile.mkdtemp(), "trace")
+    vita("get", e2e.FLAG, local)
+    with open(local, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def restore_flag(content):
+    """Puts the trace flag back as this run found it: its old content, or
+    gone if this run made it. A "dry" flag left behind would make every
+    real file operation do nothing."""
+    if content is None:
+        vita("rm", e2e.FLAG, check=False)
+        return
+    local = os.path.join(tempfile.mkdtemp(), "trace")
+    with open(local, "w") as f:
+        f.write(content)
+    vita("put", local, e2e.FLAG)
+
+
 def start(args):
     """Installs and launches the app with the trace flag set to dry run."""
     flag = os.path.join(tempfile.mkdtemp(), "trace")
@@ -204,13 +229,16 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
-    start(args)
-    log = Log()
-    h = Human(args.seed)
-    s = Suite(h, log, args.out)
-    wait_until_up(log)
-    fileops_section(s, h, log, args.seed)
-    # The flag stays; the next suite writes its own.
+    before = flag_before()
+    try:
+        start(args)
+        log = Log()
+        h = Human(args.seed)
+        s = Suite(h, log, args.out)
+        wait_until_up(log)
+        fileops_section(s, h, log, args.seed)
+    finally:
+        restore_flag(before)
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
