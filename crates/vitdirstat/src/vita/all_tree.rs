@@ -54,6 +54,7 @@ impl AllTree {
         let (ready, building) = (Arc::clone(&self.ready), Arc::clone(&self.building));
         let devices: Vec<Arc<Device>> = devices.to_vec();
         let spawned = thread::Builder::new().name("all-tree".into()).stack_size(super::SCAN_STACK).spawn(move || {
+            super::below_the_frame();
             let started = std::time::Instant::now();
             // One device at a time, so the frame never waits on more than
             // one copy.

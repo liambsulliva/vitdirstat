@@ -513,7 +513,12 @@ def main():
         s.step("↓ toward Export report", lambda: h.press("down"), menu=lambda v: v != "closed")
     s.step("× on Export report starts an export", lambda: h.press("cross"), menu="closed")
     # The export runs on its own thread, so its toast comes frames later.
-    s.check("the export finishes", log.wait_for(r"exported .*\.md and \.csv", 60), "no 'exported' line in the log")
+    # Later sections must not start while it writes: its files would show
+    # up as changes, and its thread competes for the CPU. The 15 MB CSV
+    # takes several seconds on the Vita; 180 s leaves room for a busy card.
+    finished = log.wait_for(r"exported .*\.md and \.csv|can't export|export refused", 180)
+    why = [l for l in log.lines() if re.search(r"export (started|refused)|can't export", l)]
+    s.check("the export finishes", finished and not any("refused" in l or "can't" in l for l in why), "; ".join(why[-3:]) or f"no export line; toast={s.state.get('toast')!r}")
     s.shot("export-toast")
     s.step("START, →, ← to ux0, × switches back",
            lambda: [h.press("start"), h.press("right"), h.press("left"), h.press("cross")], tab="ux0", menu="closed")

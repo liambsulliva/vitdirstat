@@ -839,17 +839,21 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
         Err(blocked) => return jobs.say(blocked.to_string()),
     };
     if devices.iter().any(|d| !lock(&d.scan).done) {
+        log!("export refused: a scan is still running");
         jobs.say("Wait for the scan to finish, then export.".into());
         return;
     }
     if jobs.exporting.swap(true, Ordering::AcqRel) {
+        log!("export refused: one is already running");
         return;
     }
+    log!("export started");
     let jobs = Arc::clone(jobs);
     let devices: Vec<Arc<Device>> = devices.to_vec();
     // The trees are copied on the export's thread, one device at a time:
     // copying them all on the frame that pressed × took over 300 ms.
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
+        below_the_frame();
         let copies: Vec<(Tree, Usage)> = devices.iter().map(|d| {
             let s = lock(&d.scan);
             (s.tree.clone(), s.usage)
@@ -861,6 +865,20 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     });
     if let Err(e) = spawned {
         log!("can't start the export: {e}");
+    }
+}
+
+/// Lowers the calling thread below the frame's priority, so long
+/// background work such as an export only runs while the frame waits for
+/// its next look at the buttons.
+pub(crate) fn below_the_frame() {
+    // VitaSDK's SCE_KERNEL_DEFAULT_PRIORITY_USER, which the bindings
+    // lack: the default, as a relative priority. A bigger number runs later.
+    const BELOW: i32 = 0x1000_0100 + 16;
+    // SAFETY: 0 is the calling thread; a plain request with no pointers.
+    let r = unsafe { vitasdk_sys::sceKernelChangeThreadPriority(0, BELOW) };
+    if r < 0 {
+        log!("can't lower a background thread's priority: {:#010x}", r as u32);
     }
 }
 
