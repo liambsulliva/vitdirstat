@@ -19,7 +19,6 @@ handled within 250 ms, with no ghost or lost inputs.
 Usage: python3 test/e2e.py --usb [--seed N] [--skip-install] [--vpk PATH]
 """
 
-import atexit
 import os
 import re
 import time
@@ -190,7 +189,7 @@ def main(args):
     print(f"USB suite, seed {args.seed}; screens in {args.out}")
     # "dry", as in the main suite; the flag goes back to how it was found
     # when the run ends, however it ends.
-    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.protect()
     traceflag.set_to("dry\n")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
