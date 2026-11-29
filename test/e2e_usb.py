@@ -97,11 +97,13 @@ def run(s, h, log):
     print("blocked actions")
     s.step("START, ↑↑↑↑ reaches Export report", lambda: [open_usb_row(h), h.press("up"), h.press("up")], menu="Export:ux0")
     s.shot("usb-menu-blocked")
-    s.step("× on Export says ux0 is on USB", lambda: h.press("cross"), menu="closed", toast="ux0 is connected over USB.")
-    s.step("START, ↑↑↑↑↑, × on Rescan says the same",
-           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")],
-           menu="closed", toast="ux0 is connected over USB.")
+    # A blocked row stays in the open menu, greyed with its note, and × on
+    # it repeats the note as a toast.
+    s.step("× on Export says ux0 is on USB", lambda: h.press("cross"), menu="Export:ux0", toast="ux0 is connected over USB.")
     s.shot("usb-blocked-toast")
+    s.step("↑, × on Rescan says the same", lambda: [h.press("up"), h.press("cross")],
+           menu="Rescan:ux0", toast="ux0 is connected over USB.")
+    s.step("○ closes the menu", lambda: h.press("circle"), menu="closed", usb="connected")
     time.sleep(4.5)
 
     print("footer item")

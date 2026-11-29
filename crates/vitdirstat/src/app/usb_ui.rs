@@ -322,10 +322,10 @@ mod tests {
 
     #[test]
     fn the_usb_row_shows_only_where_usb_is_supported() {
-        let (app, _) = app(false);
-        assert!(!app.menu_items().contains(&MenuItem::Usb));
-        let (app, _) = app_supported();
-        let items = app.menu_items();
+        let (app, tree) = app(false);
+        assert!(!app.menu_items(&tree).contains(&MenuItem::Usb));
+        let (app, tree) = app_supported();
+        let items = app.menu_items(&tree);
         assert_eq!(items[items.len() - 3..], [MenuItem::Ftp, MenuItem::Usb, MenuItem::Settings]);
     }
 

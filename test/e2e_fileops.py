@@ -1,0 +1,220 @@
+"""File operations on a real PS Vita, driven like a person.
+
+Run by test/e2e.py after its own sections, or alone:
+
+    python3 test/e2e_fileops.py [--seed N] [--skip-install]
+
+Nothing on the card may change. The suite checks that the app runs in dry
+run (the trace flag holds "dry", so every write is only logged) before any
+step that would write, and it never presses △ in the destination picker or
+holds × on a confirm unless that log line is there. It lists the card
+before and after and fails on any difference.
+
+Covered: the Start menu's file rows, Copy to and Move to with the
+destination picker (devices, folders, New folder here), Rename and New
+folder with the system keyboard, the delete confirm and its hold, and the
+Marked view's Delete row. Expert mode joins once Settings registers its row. Each new
+screen is captured.
+"""
+
+import argparse
+import os
+import random
+import re
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e  # noqa: E402
+import traceflag  # noqa: E402
+from e2e import Human, Log, Suite, vita  # noqa: E402
+
+# Listed before and after; none of them may change.
+WATCHED = ["ux0:", "ux0:data", "ux0:video", "ux0:music", "ux0:pictures", "uma0:", "ux0:data/VitDirStat"]
+# The app's own files that change on any run.
+OWN = re.compile(r"(log\.txt|cache-\w+\.bin|trace)\s*$")
+
+
+def listing():
+    out = {}
+    for folder in WATCHED:
+        text = vita("ls", folder, check=False)
+        out[folder] = sorted(l.strip() for l in text.splitlines() if l.strip() and not OWN.search(l) and not l.startswith("vita:"))
+    return out
+
+
+def hold(h, ms):
+    """Holds × for `ms`, one input."""
+    vita("cmd", f"press cross;wait {ms}ms;release cross")
+    h.sent += 1
+    h.pause()
+
+
+def start(args):
+    """Installs and launches the app with the trace flag set to dry run."""
+    traceflag.set_to("dry\n")
+    vita("cmd", f"quit {e2e.TITLE}", check=False)
+    if not args.skip_install:
+        vita("install", args.vpk)
+    vita("launch", e2e.TITLE)
+
+
+def wait_until_up(log):
+    if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
+        raise SystemExit("the app didn't come up; see " + e2e.LOG)
+    time.sleep(2)
+
+
+def menu_to(s, h, item, tab="ux0"):
+    """START, then ↓ until the menu sits on `item`. True when it got there."""
+    s.step("START opens the menu", lambda: h.press("start"), menu=lambda v: v.endswith(f":{tab}") or v.startswith("Device:"))
+    for _ in range(14):
+        if s.state.get("menu", "").startswith(f"{item}:"):
+            return True
+        s.step(f"↓ toward {item}", lambda: h.press("down"), menu=lambda v: v != "closed")
+    return s.state.get("menu", "").startswith(f"{item}:")
+
+
+def fileops_section(s, h, log, seed):
+    rng = random.Random(seed ^ 0xF11E)
+    dry = log.wait_for(r"file operations: dry run", 15)
+    s.check("the app runs file operations in dry run", dry, "no dry run line; the destructive steps are skipped")
+    before = listing()
+
+    print("Start menu with file operations")
+    s.step("↑ settles on a tile", lambda: h.press("up"), ops="none", mode="Map")
+    s.step("START opens the two-column menu on Details", lambda: h.press("start"), menu="Details:ux0", ops="none")
+    s.shot("fileops-menu")
+    s.step("→ jumps to Device", lambda: h.press("right"), menu="Device:ux0")
+    s.step("→ on Device picks the next device", lambda: h.press("right"), menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
+    s.step("↑ ↓ wraps round to Details", lambda: [h.press("up") for _ in range(4)], menu=lambda v: v != "closed")
+    s.step("○ changes its mind", lambda: h.press("circle"), menu="closed")
+
+    print("Copy to: the destination picker")
+    # Into a folder so Copy is offered for a real item.
+    if not menu_to(s, h, "Copy"):
+        s.fail("the menu offers Copy", s.state.get("menu"))
+        return
+    s.step("× opens the picker", lambda: h.press("cross"), menu="closed", ops=lambda v: v.startswith("Dest:Copy:"))
+    s.shot("fileops-dest")
+    start = s.state.get("ops", "")
+    s.step("→ shows the next device", lambda: h.press("right"), ops=lambda v: v.startswith("Dest:Copy:") and v != start)
+    s.shot("fileops-dest-device")
+    s.step("← comes back", lambda: h.press("left"), ops=lambda v: v.startswith("Dest:Copy:"))
+    s.step("↓ moves to the first folder", lambda: h.press("down"), ops=lambda v: v.endswith(":1"))
+    s.step("× opens it", lambda: h.press("cross"), ops=lambda v: v.startswith("Dest:Copy:") and v.endswith(":0"))
+    inside = s.state.get("ops", "")
+    s.step("○ goes back up to the folder above", lambda: h.press("circle"), ops=lambda v: v.startswith("Dest:Copy:") and v != inside)
+    s.step("× on New folder here opens the name dialog", lambda: [h.press("up"), h.press("up"), h.press("cross")], ops=lambda v: v.startswith("Name:Pick:0:"))
+    s.shot("fileops-name-pick")
+    s.step("○ cancels it", lambda: h.press("circle"), ops=lambda v: v.startswith("Dest:Copy:"))
+    # A finger: tap the first folder row, which opens it.
+    s.step("tapping a folder row opens it", lambda: h.tap(200, 148 + 44 + 22), ops=lambda v: v.startswith("Dest:Copy:") and v.endswith(":0"))
+    for _ in range(8):
+        if s.state.get("ops") == "none":
+            break
+        s.step("○ backs out of the picker", lambda: h.press("circle"), ops=lambda v: v == "none" or v.startswith("Dest:"))
+    s.check("the picker closed without copying", s.state.get("ops") == "none", s.state.get("ops", ""))
+
+    print("Move to on the selection")
+    if menu_to(s, h, "Move"):
+        s.step("× opens the picker for a move, or explains the lock", lambda: h.press("cross"), ops=lambda v: v.startswith("Dest:Move:") or v == "none")
+        if s.state.get("ops", "").startswith("Dest:Move:"):
+            s.shot("fileops-dest-move")
+            s.step("○ ○ (a double tap) backs out", lambda: [h.press("circle"), h.press("circle")], ops=lambda v: v == "none" or v.startswith("Dest:"))
+            while s.state.get("ops", "none") != "none":
+                s.step("○ backs out", lambda: h.press("circle"))
+        else:
+            s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+
+    print("Rename with the system keyboard")
+    if menu_to(s, h, "Rename"):
+        s.step("× opens the name dialog, or says why not", lambda: h.press("cross"), ops=lambda v: v.startswith("Name:Rename:0:-:") or v == "none")
+        if s.state.get("ops", "").startswith("Name:Rename"):
+            s.shot("fileops-rename")
+            s.step("↓ × on Rename refuses an unchanged name", lambda: [h.press("down"), h.press("cross")], toast="Type a new name first.")
+            s.step("↑ × opens the system keyboard", lambda: [h.press("up"), h.press("cross")], ops=lambda v: ":kb:" in v)
+            time.sleep(1.5)
+            s.shot("fileops-keyboard")
+            # The keyboard takes START itself, so the app logs nothing for it.
+            vita("cmd", "press start;wait 120ms;release start")
+            time.sleep(1.5)
+            s.step("the keyboard closed and the name is back, ↑ keeps it", lambda: h.press("up"), ops=lambda v: v.startswith("Name:Rename:0:-:"))
+            s.step("○ cancels the rename", lambda: h.press("circle"), ops=lambda v: v == "none" or ":kb:" in v)
+            if ":kb:" in s.state.get("ops", ""):
+                s.fail("the keyboard answers START", "still open")
+                s.shot("fileops-keyboard-stuck")
+    else:
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+
+    print("New folder")
+    if menu_to(s, h, "NewFolder"):
+        s.step("× opens the name dialog", lambda: h.press("cross"), ops=lambda v: v.startswith("Name:Folder:0:-:New folder") or v == "none")
+        s.shot("fileops-new-folder")
+        if s.state.get("ops") != "none":
+            s.step("○ cancels", lambda: h.press("circle"), ops="none")
+    else:
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+    print("delete confirm from the Marked view")
+    for _ in range(8):
+        s.step("□ tries to mark the selection", lambda: h.press("square"), mode="Map")
+        if s.state.get("marked") == "1" or s.state.get("details"):
+            break
+        s.step("→ moves on", lambda: h.press("right"))
+    if s.state.get("details"):
+        s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+    if s.state.get("marked") == "1":
+        s.step("△ △ opens Marked", lambda: [h.press("triangle"), h.press("triangle")], mode="Marked")
+        s.step("↓ × on the Delete row opens the confirm", lambda: [h.press("down"), h.press("cross")], ops="Confirm:1")
+        s.shot("fileops-confirm")
+        if dry:
+            ms = rng.randint(300, 600)
+            s.step(f"a {ms} ms hold isn't enough", lambda: hold(h, ms), ops=lambda v: v.startswith("Confirm:1"))
+            time.sleep(1)
+            s.step("the confirm is still up after letting go", lambda: h.press("up"), ops="Confirm:1")
+            s.check("nothing was asked of the card", not any("dry run: Delete" in l for l in log.lines()))
+            s.step("holding × through the bar deletes (dry run)", lambda: hold(h, 2200), ops=lambda v: v.startswith(("Confirm", "Progress")))
+            s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 30), "no dry run line")
+            s.check("the job ended", log.wait_for(r"job done: Delete stopped", 15), "no job done line")
+            s.step("the summary is up", lambda: h.press("up"), ops=lambda v: v.startswith("Summary:"))
+            s.shot("fileops-summary")
+            s.step("× closes it", lambda: h.press("cross"), ops="none", mode="Marked")
+        else:
+            s.step("○ cancels", lambda: h.press("circle"), ops="none", mode="Marked")
+        if s.state.get("marked") == "1":
+            s.step("↑ □ unmarks", lambda: [h.press("up"), h.press("square")], marked="0")
+        s.step("○ goes back to the map", lambda: h.press("circle"), mode="Map")
+    else:
+        s.fail("□ marks an item", "none of the first tiles could be marked")
+
+    after = listing()
+    changed = [f for f in WATCHED if before[f] != after[f]]
+    s.check("nothing on the card changed", not changed, "; ".join(f"{f}: {sorted(set(after[f]) ^ set(before[f]))}" for f in changed))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--seed", type=int, default=random.randrange(1 << 30))
+    ap.add_argument("--skip-install", action="store_true")
+    ap.add_argument("--vpk", default=e2e.VPK)
+    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "vitdirstat-e2e"))
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    print(f"seed {args.seed}; screens in {args.out}")
+    traceflag.protect()
+    start(args)
+    log = Log()
+    h = Human(args.seed)
+    s = Suite(h, log, args.out)
+    wait_until_up(log)
+    fileops_section(s, h, log, args.seed)
+    print(f"\nlongest input lag {s.max_lag} ms")
+    print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
+    for name in s.failed:
+        print(f"  failed: {name}")
+    sys.exit(1 if s.failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -270,9 +270,8 @@ def crash_section(s, h, log, seed):
     print("crash during export")
     rng = random.Random(seed ^ 0xC4A5)
     for round_ in range(4):
-        # START, ↓↓↓ to Export report (Details is first while something is
-        # selected), ×.
-        for b in ("start", "down", "down", "down", "cross"):
+        # START, → to Device in the right column, ↓↓ to Export report, ×.
+        for b in ("start", "right", "down", "down", "cross"):
             h.press(b)
         time.sleep(rng.uniform(0.2, 6.0))
         vita("cmd", f"quit {TITLE}", check=False)
@@ -368,7 +367,7 @@ def stress_section(s, h, log):
             pass
     relaunch(h, log)
     s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
-    s.step("START, ↓↓, × rescans it", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
+    s.step("START, →↓, × rescans it", lambda: [h.press("start"), h.press("right"), h.press("down"), h.press("cross")], menu="closed")
     if not log.wait_for(r"uma0: scan done", 120):
         s.fail("uma0 rescans with the stress folder", "no scan done")
         return
@@ -379,7 +378,7 @@ def stress_section(s, h, log):
         remove_stress()
     relaunch(h, log)
     s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
-    s.step("a rescan drops the removed folder", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
+    s.step("a rescan drops the removed folder", lambda: [h.press("start"), h.press("right"), h.press("down"), h.press("cross")], menu="closed")
     log.wait_for(r"uma0: scan done", 120)
     s.step("L comes back to ux0", lambda: h.press("l"), tab="ux0")
 
@@ -484,16 +483,16 @@ def main():
     s.step("× opens the selection's details", lambda: h.press("cross"), menu="closed", details=selected)
     s.shot("details")
     s.step("○ closes them", lambda: h.press("circle"), details="")
-    s.step("START, ↓, → points the Device row at the next device",
-           lambda: [h.press("start"), h.press("down"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
+    s.step("START, →, → points the Device row at the next device",
+           lambda: [h.press("start"), h.press("right"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
     s.step("× switches to it", lambda: h.press("cross"), menu="closed", tab=lambda v: v != "ux0")
-    export = lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("down"), h.press("cross")]
-    s.step("START, ↓↓↓, × starts an export", export, menu="closed")
+    export = lambda: [h.press("start"), h.press("right"), h.press("down"), h.press("down"), h.press("cross")]
+    s.step("START, →↓↓, × starts an export", export, menu="closed")
     # The export runs on its own thread, so its toast comes frames later.
     s.check("the export finishes", log.wait_for(r"exported .*\.md and \.csv", 60), "no 'exported' line in the log")
     s.shot("export-toast")
-    s.step("START, ↓, ← to ux0, × switches back",
-           lambda: [h.press("start"), h.press("down"), h.press("left"), h.press("cross")], tab="ux0", menu="closed")
+    s.step("START, →, ← to ux0, × switches back",
+           lambda: [h.press("start"), h.press("right"), h.press("left"), h.press("cross")], tab="ux0", menu="closed")
     s.step("START then ○ closes the menu", lambda: [h.press("start"), h.press("circle")], menu="closed")
 
     print("details of a file")
@@ -535,6 +534,10 @@ def main():
     else:
         s.fail("□ marks an item", "none of the first tiles could be marked")
 
+    import e2e_viewers
+    e2e_viewers.section(s, h, log)
+    from e2e_fileops import fileops_section
+    fileops_section(s, h, log, args.seed)
     import e2e_ftp
     e2e_ftp.section(s, h, log)
     spam_section(s, h, log, args.seed)

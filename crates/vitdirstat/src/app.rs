@@ -10,6 +10,18 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 
 use crate::font::{self, Font};
 
+pub mod viewer;
+mod files;
+mod menu;
+use menu::{MenuItem, ROW_H as MENU_ROW_H};
+mod ops;
+mod ops_draw;
+pub mod ops_settings;
+#[cfg(test)]
+mod ops_tests;
+
+#[cfg_attr(not(target_os = "vita"), allow(unused_imports))]
+pub use ops::{ConflictView, JobView, Request, Side};
 pub mod usb_ui;
 pub mod connect;
 pub mod settings;
@@ -81,7 +93,7 @@ pub enum Button {
 
 /// What the frontend does for the app, chosen in the Start menu.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Open device tab `n`.
     Device(usize),
@@ -93,6 +105,9 @@ pub enum Action {
     UsbStop,
     /// The popup of a failed start closed.
     UsbDismiss,
+    View(viewer::Request),
+    /// File operation requests wait in [`App::take_requests`].
+    Ops,
     Connect(connect::Request),
     Settings(crate::settings::Event),
 }
@@ -103,30 +118,8 @@ enum Focus {
     Sidebar,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuItem {
-    Details,
-    Device,
-    Rescan,
-    Export,
-    Usb,
-    Ftp,
-    Settings,
-}
-
 const DETAILS_W: i32 = 600;
 const DETAILS_LABEL_W: i32 = 136;
-const MENU_W: i32 = 460;
-const MENU_HEADER_H: i32 = 48;
-const MENU_ROW_H: i32 = 40;
-
-/// The open Start menu: its highlighted row and the device the Device row
-/// points at.
-#[derive(Clone, Copy, Debug)]
-struct Menu {
-    index: usize,
-    device: usize,
-}
 
 /// What the main area shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +205,10 @@ pub struct App {
     focus: Focus,
     /// The legend row the D-pad is on while the sidebar has focus.
     legend_row: usize,
-    menu: Option<Menu>,
+    menu: Option<menu::Menu>,
+    menu_hits: menu::MenuHits,
+    /// The file operation screens, settings and the running job.
+    pub ops: ops::Ops,
     /// The node the Details overlay shows.
     details_of: Option<NodeId>,
     /// Where the open overlay was drawn; everything else dims.
@@ -240,6 +236,8 @@ pub struct App {
     text_ms: f64,
     classify_ms: f64,
     usb: usb_ui::UsbUi,
+    /// The open viewer, and what the Start menu offers to open.
+    pub viewers: viewer::Viewers,
     /// FTP.
     pub connect: connect::Connect,
     /// The settings and their screen; derefs to [`crate::settings::Settings`].
@@ -251,6 +249,7 @@ impl App {
         let mut settings = settings::Screen::default();
         connect::register(&mut settings);
         usb_ui::register(&mut settings);
+        ops::register(&mut settings);
         App {
             layout: Layout::default(),
             pixels: vec![palette::BG; SCREEN_W * SCREEN_H],
@@ -277,6 +276,8 @@ impl App {
             focus: Focus::Main,
             legend_row: 0,
             menu: None,
+            menu_hits: Default::default(),
+            ops: ops::Ops::new(),
             details_of: None,
             panel: None,
             marks: Default::default(),
@@ -292,6 +293,7 @@ impl App {
             text_ms: 0.0,
             classify_ms: 0.0,
             usb: Default::default(),
+            viewers: Default::default(),
             connect: Default::default(),
             settings,
         }
@@ -427,8 +429,16 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.viewers.open.is_some() {
+            return viewer::press(self, button);
+        }
+        if self.ops_open() {
+            return self.press_ops(button, tree);
+        }
         if self.settings.is_open {
-            return settings::press(self, button);
+            let changed = settings::press(self, button);
+            self.take_expert_confirm();
+            return changed;
         }
         if self.connect.is_open() {
             return connect::press(self, button);
@@ -448,8 +458,7 @@ impl App {
         }
         match button {
             Button::Start => {
-                self.menu = Some(Menu { index: 0, device: self.tab });
-                self.draw_menu(tree);
+                self.open_menu(tree);
                 return false;
             }
             Button::Select => {
@@ -497,23 +506,31 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if self.viewers.open.is_some() {
+            return viewer::tap(self, x, y);
+        }
+        if self.ops_open() {
+            return self.tap_ops(x, y, tree);
+        }
         if self.settings.is_open {
-            return settings::tap(self, x, y);
+            let changed = settings::tap(self, x, y);
+            self.take_expert_confirm();
+            return changed;
         }
         if let Some(redraw) = connect::tap(self, x, y) {
             return redraw;
         }
-        // An open panel takes every tap: outside it closes the panel, as
-        // the mockup's backdrop does; inside does nothing yet.
         if self.usb.panel.is_some() {
             return self.tap_usb(x, y);
         }
         if self.panel.is_none() && self.tap_usb_footer(x, y) {
             return true;
         }
+        // An open panel takes every tap: outside it closes the panel, as
+        // the mockup's backdrop does; a tap on the menu runs its row.
         if let Some(panel) = self.panel {
             if panel.contains(x, y) {
-                return false;
+                return self.menu.is_some() && self.tap_menu(x, y, tree);
             }
             self.close_overlay();
             return true;
@@ -613,11 +630,11 @@ impl App {
             Mode::Largest | Mode::Marked => self.rows.get(self.row).map(|&id| tree.path(id)),
         };
         let menu = self.menu.map_or("closed".to_string(), |m| {
-            let item = self.menu_items().get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
+            let item = self.menu_items(tree).get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {} {} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -630,6 +647,9 @@ impl App {
             menu,
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
+            self.ops_trace(),
+            self.expert(),
+            self.viewers.trace(),
             self.connect.trace(),
             self.settings.trace(),
             self.usb_trace(),
@@ -646,13 +666,13 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some()
+        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.open.is_some()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Whether a modal panel (the Start menu or Details) is open.
     pub fn has_panel(&self) -> bool {
-        self.panel.is_some()
+        self.panel.is_some() || self.ops_open()
     }
 
     fn close_overlay(&mut self) {
@@ -673,22 +693,6 @@ impl App {
             TileKind::Node(id) => Some(id),
             TileKind::SmallFiles { .. } => None,
         }
-    }
-
-    /// The menu's rows: Details while something is selected, then the
-    /// device switcher, Rescan and Export report.
-    fn menu_items(&self) -> Vec<MenuItem> {
-        let mut items = Vec::new();
-        if self.target().is_some() {
-            items.push(MenuItem::Details);
-        }
-        items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
-        items.extend(connect::menu_items());
-        if self.has_usb_item() {
-            // In the Connect group, after FTP and before Settings.
-            items.insert(items.len() - 1, MenuItem::Usb);
-        }
-        items
     }
 
     fn show_details(&mut self, id: NodeId, tree: &Tree) {
@@ -726,7 +730,7 @@ impl App {
         }));
         let rule = c.protection_rule.or(c.category_rule).map(|r| self.rules.rules()[r].id.clone());
         rows.push(("Rule", rule.unwrap_or_else(|| "none".into())));
-        let protection = match self.note(&c) {
+        let protection = match self.note(&path, &c) {
             Some((lead, text)) => format!("{lead} {text}"),
             None => "Safe. Nothing depends on it.".into(),
         };
@@ -796,136 +800,6 @@ impl App {
         }
         self.draw_legend();
         true
-    }
-
-    /// The Start menu: ↑ and ↓ move, ← and → pick a device on the Device
-    /// row, × runs the row, ○ or START closes it.
-    fn press_menu(&mut self, button: Button, tree: &Tree) -> bool {
-        let Some(mut menu) = self.menu else { return false };
-        let items = self.menu_items();
-        let n = items.len();
-        let devices = self.tabs.len().max(1);
-        let scanning = self.status.progress.is_some();
-        match button {
-            Button::Up => menu.index = (menu.index + n - 1) % n,
-            Button::Down => menu.index = (menu.index + 1) % n,
-            Button::Left if items[menu.index] == MenuItem::Device => menu.device = (menu.device + devices - 1) % devices,
-            Button::Right if items[menu.index] == MenuItem::Device => menu.device = (menu.device + 1) % devices,
-            Button::Back | Button::Start => {
-                self.close_overlay();
-                return true;
-            }
-            Button::Open => {
-                if let Some(reason) = self.usb_blocks(items[menu.index]) {
-                    self.close_overlay();
-                    self.say(&reason);
-                    return true;
-                }
-                let action = match items[menu.index] {
-                    MenuItem::Details => {
-                        let Some(id) = self.target() else { return false };
-                        self.show_details(id, tree);
-                        return true;
-                    }
-                    MenuItem::Device => Action::Device(menu.device),
-                    MenuItem::Rescan if scanning => return false,
-                    MenuItem::Rescan => Action::Rescan,
-                    MenuItem::Export if scanning => return false,
-                    MenuItem::Export => Action::Export,
-                    MenuItem::Usb => {
-                        self.close_overlay();
-                        self.toggle_usb();
-                        return true;
-                    }
-                    item @ (MenuItem::Ftp | MenuItem::Settings) => {
-                        connect::run(self, item);
-                        return true;
-                    }
-                };
-                self.actions.push(action);
-                self.close_overlay();
-                return true;
-            }
-            _ => return false,
-        }
-        self.menu = Some(menu);
-        self.draw_menu(tree);
-        false
-    }
-
-    /// The Start menu as the mockup's `StartMenu.svelte` draws it: a 460 px
-    /// panel in the middle of the screen, the selection in its header, then
-    /// the device switcher, Rescan and Export report.
-    fn draw_menu(&mut self, tree: &Tree) {
-        let Some(menu) = self.menu else { return };
-        let items = self.menu_items();
-        let context = items.iter().filter(|i| **i == MenuItem::Details).count() as i32;
-        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32 + connect::menu_gap_height(&items);
-        let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
-        self.panel = Some(panel);
-        self.fill(panel, palette::BORDER);
-        self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
-        // Name in bold, then size and category in muted text, spaced apart with no separator.
-        let (name, detail) = match self.details(tree) {
-            Some(d) => (d.name.clone(), vec![d.size.split(" (").next().unwrap_or("").to_string(), d.category.clone()]),
-            None => ("Menu".to_string(), Vec::new()),
-        };
-        let (x, w) = (panel.x + 1 + 20, panel.w - 2 - 40);
-        let name = self.truncate(&name, META.bold(), w);
-        let y = self.baseline(panel.y + 1 + 12, 22.5, META.bold());
-        let mut end = self.text(x, y, &name, META.bold(), palette::FG);
-        for part in &detail {
-            let room = x + w - end - 12;
-            if room <= 0 {
-                break;
-            }
-            let part = self.truncate(part, META, room);
-            end = self.text(end + 12, y, &part, META, palette::FG_MUTED);
-        }
-        self.fill(Rect::new(panel.x + 1, panel.y + 1 + MENU_HEADER_H - 1, panel.w - 2, 1), palette::BORDER);
-        let scanning = self.status.progress.is_some();
-        let mut top = panel.y + 1 + MENU_HEADER_H;
-        for (i, item) in items.iter().enumerate() {
-            if i as i32 == context && context > 0 {
-                // The context rows end with a line, as in the mockup.
-                self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
-                top += 1;
-            }
-            top = connect::menu_gap(self, &items, i, panel, top);
-            let ground = if i == menu.index { palette::HOVER } else { palette::BG };
-            self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
-            let y = self.baseline(top, MENU_ROW_H as f32, BODY);
-            match item {
-                MenuItem::Details => {
-                    self.text_on(x, y, "Details", BODY, palette::FG, ground);
-                }
-                MenuItem::Device => {
-                    self.text_on(x, y, "Device", BODY, palette::FG, ground);
-                    let ty = self.baseline(top, MENU_ROW_H as f32, META);
-                    let mut tx = x + 72 + 16;
-                    for d in 0..self.tabs.len() {
-                        let label = self.tabs[d].clone();
-                        let on = d == menu.device;
-                        let style = if on { META.bold() } else { META };
-                        let end = self.text_on(tx, ty, &label, style, if on { palette::FG } else { palette::FG_MUTED }, ground);
-                        if on {
-                            self.fill(Rect::new(tx, top + (MENU_ROW_H + 28) / 2 - 2, end - tx, 2), palette::FG);
-                        }
-                        tx = end + 16;
-                    }
-                }
-                MenuItem::Rescan | MenuItem::Export => {
-                    let label = if *item == MenuItem::Rescan { "Rescan" } else { "Export report" };
-                    let blocked = scanning || self.usb_blocks(*item).is_some();
-                    let colour = if blocked { palette::FG_MUTED } else { palette::FG };
-                    self.text_on(x, y, label, BODY, colour, ground);
-                }
-                MenuItem::Ftp | MenuItem::Settings => connect::draw_menu_row(self, *item, x, x + w, top, ground),
-                MenuItem::Usb => self.draw_usb_row(x, x + w, top, MENU_ROW_H, ground),
-            }
-            top += MENU_ROW_H;
-        }
-        self.dirty = true;
     }
 
     /// Whether `class` is greyed out by the legend highlight.
@@ -1014,17 +888,16 @@ impl App {
         if self.marks.remove(&path) {
             return true;
         }
-        let c = self.classify(&path, tree.node(id).is_dir());
-        match c.protection {
-            Protection::Never => {
+        match self.access().change(&path, tree.node(id).is_dir()) {
+            Err(vitdirstat_core::fileop::Denied::Locked(_)) => {
                 self.show_details(id, tree);
                 return false;
             }
-            Protection::Managed => {
-                self.say("Uninstall only. Use Uninstall so LiveArea stays in sync.");
+            Err(d) => {
+                self.say(&d.sentence());
                 return true;
             }
-            _ => {}
+            Ok(_) => {}
         }
         let inside = |outer: &str, inner: &str| {
             inner.len() > outer.len() && inner.starts_with(outer) && (outer.ends_with(':') || inner.as_bytes()[outer.len()] == b'/')
@@ -1047,6 +920,7 @@ impl App {
     /// × on a row: a folder opens on the map, a file opens its details.
     fn open_row(&mut self, tree: &Tree) -> bool {
         if self.mode == Mode::Marked && self.row == self.rows.len() {
+            self.open_delete(tree);
             return false;
         }
         let Some(&id) = self.rows.get(self.row) else { return false };
@@ -1094,6 +968,14 @@ impl App {
         (self.text_ms, self.classify_ms) = (0.0, 0.0);
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
+        // A full-screen file operation hides everything else; drawing the
+        // map under it costs a press over 200 ms on the Vita.
+        if self.ops_covers_screen() {
+            self.panel = None;
+            self.draw_ops(tree);
+            self.dirty = true;
+            return;
+        }
         if self.mode == Mode::Map {
             let t = std::time::Instant::now();
             self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
@@ -1123,6 +1005,8 @@ impl App {
         self.draw_details_panel(tree);
         connect::draw(self);
         settings::draw(self);
+        self.draw_ops(tree);
+        viewer::draw(self);
         self.draw_usb_panel();
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
@@ -1308,16 +1192,20 @@ impl App {
                     None => cat.name().to_string(),
                 };
                 let name = display_name(tree, id);
-                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&c) }
+                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&path, &c) }
             }
         })
     }
 
     /// The protection note: a bold lead naming the level, then what goes
     /// wrong, as the mockup's `protectionNote` writes it.
-    fn note(&self, c: &Classification) -> Option<(&'static str, String)> {
+    fn note(&self, path: &str, c: &Classification) -> Option<(&'static str, String)> {
         let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
+        let ur0 = vitdirstat_core::fileop::device(path).eq_ignore_ascii_case(vitdirstat_core::fileop::READ_ONLY_DEVICE);
         match c.protection {
+            Protection::Never | Protection::Managed if self.expert() && !ur0 => {
+                Some(("Expert mode.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
+            }
             Protection::Safe => None,
             Protection::Caution => Some(("Caution.", explain.unwrap_or_else(|| "Deleting it is permanent.".into()))),
             Protection::Managed => {
@@ -1392,7 +1280,7 @@ impl App {
             let detail = if marked {
                 let path = tree.path(id);
                 let c = self.classify(&path, n.is_dir());
-                match self.note(&c) {
+                match self.note(&path, &c) {
                     Some(("Caution.", text)) => format!("{path}. {text}"),
                     _ => path,
                 }
