@@ -1,6 +1,7 @@
 //! The Vita frontend: a scanner thread feeding one tree per device, and an
 //! SDL2 loop that draws the treemap and handles buttons and touch.
 
+mod connect;
 mod font;
 mod io;
 
@@ -396,6 +397,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     };
     let mut app = App::new(&lock(&devices[0].scan).tree, font);
     app.set_tabs(app_labels(devices), 0);
+    let mut conn = connect::Connections::new(&mut app, devices.iter().map(|d| d.name.to_string()).collect());
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
     let mut combined: Option<Combined> = None;
@@ -510,6 +512,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    Action::Connect(request) => {
+                        if let Some(message) = conn.handle(request, &mut app) {
+                            lock(&jobs.messages).push(message);
+                        }
+                        needs_layout = true;
+                    }
                 }
             }
             // One tab change a frame, whatever reported it.
@@ -521,6 +529,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
 
+        needs_layout |= conn.tick(&mut app);
         // Messages from background work and failed saves, one at a time.
         let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
         for d in devices {
@@ -601,9 +610,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         was_done = done;
         let laid_out = frame_start.elapsed();
 
-        let busy = !done || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) || devices.iter().any(|d| !lock(&d.scan).done);
+        let busy = !done || conn.keeps_awake() || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) || devices.iter().any(|d| !lock(&d.scan).done);
         if busy && last_power_tick.elapsed() >= Duration::from_secs(1) {
-            // Keep the Vita awake through a scan or an export, but let the
+            // Keep the Vita awake through a scan, an export or FTP, but let the
             // screen dim as usual.
             // SAFETY: a plain request with no pointers.
             unsafe { vitasdk_sys::sceKernelPowerTick(vitasdk_sys::SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND) };

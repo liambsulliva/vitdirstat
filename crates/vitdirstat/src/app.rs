@@ -10,6 +10,9 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 
 use crate::font::{self, Font};
 
+pub mod connect;
+pub mod settings;
+
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
 pub const SIDEBAR_W: i32 = 260;
@@ -85,6 +88,7 @@ pub enum Action {
     Export,
     /// A toast went up; start its timer.
     Toast,
+    Connect(connect::Request),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +103,8 @@ enum MenuItem {
     Device,
     Rescan,
     Export,
+    Ftp,
+    Settings,
 }
 
 const DETAILS_W: i32 = 600;
@@ -226,6 +232,8 @@ pub struct App {
     /// compose began, for the stage timings.
     text_ms: f64,
     classify_ms: f64,
+    /// FTP and Settings.
+    pub connect: connect::Connect,
 }
 
 impl App {
@@ -270,6 +278,7 @@ impl App {
             rows_key: None,
             text_ms: 0.0,
             classify_ms: 0.0,
+            connect: Default::default(),
         }
     }
 
@@ -403,6 +412,9 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.connect.is_open() {
+            return connect::press(self, button);
+        }
         if self.details_of.is_some() {
             if matches!(button, Button::Back | Button::Start) {
                 self.close_overlay();
@@ -464,6 +476,9 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if let Some(redraw) = connect::tap(self, x, y) {
+            return redraw;
+        }
         // An open panel takes every tap: outside it closes the panel, as
         // the mockup's backdrop does; inside does nothing yet.
         if let Some(panel) = self.panel {
@@ -572,7 +587,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -585,6 +600,7 @@ impl App {
             menu,
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
+            self.connect.trace(),
         )
     }
 
@@ -611,6 +627,7 @@ impl App {
         self.menu = None;
         self.details_of = None;
         self.panel = None;
+        self.connect.overlay = None;
     }
 
     /// The node the selection stands for, if it's a real file or folder.
@@ -633,6 +650,7 @@ impl App {
             items.push(MenuItem::Details);
         }
         items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
+        items.extend(connect::menu_items());
         items
     }
 
@@ -772,6 +790,10 @@ impl App {
                     MenuItem::Rescan => Action::Rescan,
                     MenuItem::Export if scanning => return false,
                     MenuItem::Export => Action::Export,
+                    item @ (MenuItem::Ftp | MenuItem::Settings) => {
+                        connect::run(self, item);
+                        return true;
+                    }
                 };
                 self.actions.push(action);
                 self.close_overlay();
@@ -791,7 +813,7 @@ impl App {
         let Some(menu) = self.menu else { return };
         let items = self.menu_items();
         let context = items.iter().filter(|i| **i == MenuItem::Details).count() as i32;
-        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32;
+        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32 + connect::menu_gap_height(&items);
         let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
         self.panel = Some(panel);
         self.fill(panel, palette::BORDER);
@@ -822,6 +844,7 @@ impl App {
                 self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
                 top += 1;
             }
+            top = connect::menu_gap(self, &items, i, panel, top);
             let ground = if i == menu.index { palette::HOVER } else { palette::BG };
             self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
             let y = self.baseline(top, MENU_ROW_H as f32, BODY);
@@ -849,6 +872,7 @@ impl App {
                     let colour = if scanning { palette::FG_MUTED } else { palette::FG };
                     self.text_on(x, y, label, BODY, colour, ground);
                 }
+                MenuItem::Ftp | MenuItem::Settings => connect::draw_menu_row(self, *item, x, x + w, top, ground),
             }
             top += MENU_ROW_H;
         }
@@ -1048,6 +1072,7 @@ impl App {
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        connect::draw(self);
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
         self.record("rule lookups", classify_ms);
@@ -1410,10 +1435,13 @@ impl App {
         let right = SCREEN_W as i32 - MARGIN;
         let free_x = right - self.width(&free, META);
         self.text(free_x, y, &free, META, palette::FG);
+        let mut left = free_x - 16;
         if !state.is_empty() {
-            let state_x = free_x - 16 - self.width(&state, META);
-            self.text(state_x, y, &state, META, palette::FG_MUTED);
+            left -= self.width(&state, META);
+            self.text(left, y, &state, META, palette::FG_MUTED);
+            left -= 16;
         }
+        connect::draw_footer_item(self, y, left);
     }
 
     /// A 1 px circle outline of radius `r` around (`cx`, `cy`).

@@ -528,6 +528,8 @@ def main():
     else:
         s.fail("□ marks an item", "none of the first tiles could be marked")
 
+    import e2e_ftp
+    e2e_ftp.section(s, h, log)
     spam_section(s, h, log, args.seed)
     crash_section(s, h, log, args.seed)
     stress_section(s, h, log)
