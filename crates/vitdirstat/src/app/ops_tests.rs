@@ -12,6 +12,9 @@ use crate::font::NoFont;
 
 struct Card {
     dir: PathBuf,
+    // The USB lock tests claim ux0 for the whole process; while one runs,
+    // every file operation here would be refused, so they take turns.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Card {
@@ -22,6 +25,7 @@ impl Drop for Card {
 
 /// Made-up files on ux0 and an empty uma0, and the scan tree of ux0.
 fn setup(name: &str) -> (Card, Tree, App) {
+    let serial = crate::usb::lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("vitdirstat-ops-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files: &[(&str, usize)] = &[
@@ -53,7 +57,7 @@ fn setup(name: &str) -> (Card, Tree, App) {
     app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
     app.set_card(Box::new(HostCard::new(&dir, &["ux0", "uma0"])));
     app.relayout(&tree, status());
-    (Card { dir }, tree, app)
+    (Card { dir, _serial: serial }, tree, app)
 }
 
 fn status() -> Status {
