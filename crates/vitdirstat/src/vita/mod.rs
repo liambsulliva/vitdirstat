@@ -20,6 +20,7 @@ use vitdirstat_core::report::{self, DeviceScan};
 use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
 
 use crate::app::{Action, App, Button, Status, Usage};
+use crate::store;
 use crate::log::log;
 use io::{SAFE_MODE_ERROR, VitaSource};
 
@@ -34,6 +35,16 @@ const REPORTS_DIR: &str = "ux0:data/VitDirStat/reports";
 /// While this file exists, the log gets a line of interface state after
 /// every input, for the end-to-end tests in `test/e2e.py`.
 const TRACE_FLAG: &str = "ux0:data/VitDirStat/trace";
+/// Older inputs are dropped rather than acted on late.
+const STALE_INPUT_MS: u32 = 400;
+const SLOW_FRAME_MS: u128 = 50;
+/// A finger down this soon after a lift, in the same spot, is the panel
+/// losing and finding the same finger.
+const TOUCH_BOUNCE: Duration = Duration::from_millis(80);
+/// How long an idle frame sleeps: about a frame, so a short press isn't
+/// missed between two looks at the buttons.
+const IDLE_POLL: Duration = Duration::from_millis(16);
+const POWER_SAMPLE_EVERY: Duration = Duration::from_secs(30);
 /// SDL's joystick indices for the handheld's L and R triggers
 /// (SCE_CTRL_LTRIGGER and SCE_CTRL_RTRIGGER).
 const VITA_L: u8 = 12;
@@ -54,12 +65,18 @@ struct Scan {
     scanned_at: u64,
     /// The device's space when the scan started.
     usage: Usage,
+    /// Something the user should hear about, such as a failed save; the
+    /// frontend shows it once.
+    problem: Option<String>,
 }
 
 /// One mounted device and its scan.
 struct Device {
     name: &'static str,
     scan: Mutex<Scan>,
+    /// Held while this device's cache is written, so a rescan that ends
+    /// during the previous save waits for it.
+    saving: Mutex<()>,
 }
 
 impl Device {
@@ -80,6 +97,7 @@ pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
     let _ = std::fs::remove_file(OLD_CACHE);
+    recover_reports();
 
     let mut devices = Vec::new();
     let mut queue = Vec::new();
@@ -87,11 +105,11 @@ pub fn run() {
         let Some((usage, cluster)) = device_state(name) else { continue };
         let scan = match load_cache(name, usage, cluster) {
             Some((tree, meta)) => {
-                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage }
+                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None }
             }
             None => fresh_scan(name, usage, cluster),
         };
-        let device = Arc::new(Device { name, scan: Mutex::new(scan) });
+        let device = Arc::new(Device { name, scan: Mutex::new(scan), saving: Mutex::new(()) });
         if !lock(&device.scan).done {
             queue.push(Arc::clone(&device));
         }
@@ -104,6 +122,23 @@ pub fn run() {
     start_scan(queue);
     if let Err(e) = frontend(&devices) {
         log!("frontend stopped: {e}");
+    }
+}
+
+/// Finishes or rolls back any report write a crash interrupted, so no
+/// partial report is left under its real name or as a stray `.tmp`.
+fn recover_reports() {
+    let Ok(entries) = std::fs::read_dir(REPORTS_DIR) else { return };
+    let mut bases = std::collections::BTreeSet::new();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(base) = name.strip_suffix(".tmp").or_else(|| name.strip_suffix(".bak")) {
+            bases.insert(format!("{REPORTS_DIR}/{base}"));
+        }
+    }
+    for base in bases {
+        log!("recovering {base} after an interrupted export");
+        store::recover(&mut store::Disk, &base);
     }
 }
 
@@ -128,7 +163,7 @@ fn device_state(name: &str) -> Option<(Usage, u64)> {
 
 fn fresh_scan(name: &str, usage: Usage, cluster: u64) -> Scan {
     let tree = Tree::new(name, cluster);
-    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage }
+    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None }
 }
 
 /// Scans `queue` one device after another on one thread, so two devices
@@ -154,7 +189,8 @@ fn start_scan(queue: Vec<Arc<Device>>) {
 fn load_cache(name: &str, usage: Usage, cluster: u64) -> Option<(Tree, Meta)> {
     let started = Instant::now();
     let path = format!("{DATA_DIR}/cache-{}.bin", name.trim_end_matches(':'));
-    let bytes = std::fs::read(&path).ok()?;
+    // The newest complete copy, even if a crash interrupted the last save.
+    let bytes = store::read(&mut store::Disk, &path, &|b| snapshot::decode(b).is_ok())?;
     let (tree, meta) = match snapshot::decode(&bytes) {
         Ok(t) => t,
         Err(e) => {
@@ -173,33 +209,49 @@ fn load_cache(name: &str, usage: Usage, cluster: u64) -> Option<(Tree, Meta)> {
     Some((tree, meta))
 }
 
-/// Writes the cache to a temporary file and renames it over the old one,
-/// so a crash mid-write leaves the previous cache intact. Then records the
-/// device's free space after the write, so the write doesn't count as a
-/// change.
-fn save_cache(device: &Device, bytes: &[u8]) {
+/// Writes the cache crash-safely (see `store`), then records the device's
+/// free space after the write, so the write doesn't count as a change.
+/// Returns a message for the user when the save failed.
+fn save_cache(device: &Device, bytes: &[u8]) -> Option<String> {
+    let _held = lock(&device.saving);
     let started = Instant::now();
     let path = device.cache_path();
-    let tmp = format!("{path}.tmp");
-    let result = std::fs::write(&tmp, bytes).and_then(|()| {
-        // Rename onto an existing file fails on the Vita.
-        let _ = std::fs::remove_file(&path);
-        std::fs::rename(&tmp, &path)
-    });
-    if let Err(e) = result {
+    if let Err(e) = store::write(&mut store::Disk, &path, bytes) {
         log!("can't save {path}: {e}");
-        return;
+        return Some(format!("Couldn't save the {} scan. {}", device.label(), write_problem(&e)));
     }
     if let Ok(info) = io::device_info(device.name) {
+        // Patching in place allocates nothing, and the free space field is
+        // outside the checksum, so a torn patch can't spoil the cache.
         let patched = std::fs::OpenOptions::new().write(true).open(&path).and_then(|mut f| {
             f.seek(SeekFrom::Start(snapshot::FREE_OFFSET))?;
-            f.write_all(&info.free.to_le_bytes())
+            f.write_all(&info.free.to_le_bytes())?;
+            f.sync_all()
         });
         if let Err(e) = patched {
             log!("can't update the free space in {path}: {e}");
         }
     }
     log!("saved {path} in {} ms: {} bytes", started.elapsed().as_millis(), bytes.len());
+    None
+}
+
+/// What went wrong with a write, in words for the toast. newlib's errno
+/// on the Vita is the low byte of the Sce error code, so codes from other
+/// facilities read as nonsense numbers; anything unknown gets the general
+/// line.
+fn write_problem(e: &std::io::Error) -> &'static str {
+    if e.kind() == std::io::ErrorKind::WriteZero {
+        return "The memory card is full.";
+    }
+    match e.raw_os_error() {
+        Some(28) => "The memory card is full.",
+        Some(30) => "The memory card is read-only.",
+        // ENOENT, ENXIO and ENODEV: the folder or the whole device is gone.
+        Some(2 | 6 | 19) => "The memory card was removed or its folder is gone.",
+        Some(5) => "The memory card couldn't be written; it may be damaged.",
+        _ => "The memory card couldn't be written.",
+    }
 }
 
 fn scan(device: &Device) {
@@ -221,7 +273,9 @@ fn scan(device: &Device) {
             log!("can't read {path}: {:#010x}", e as u32);
         }
     }
-    let bytes = {
+    // Copy the finished tree under the lock and encode it outside, so the
+    // frontend never waits on the encode.
+    let (tree, meta) = {
         let mut s = lock(&device.scan);
         s.tree.sort_children(Metric::Allocated);
         s.tree.set_unscanned(0);
@@ -237,9 +291,13 @@ fn scan(device: &Device) {
         );
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         s.scanned_at = now;
-        snapshot::encode(&s.tree, &Meta { total: s.usage.total, free: s.usage.free, scanned_at: now })
+        (s.tree.clone(), Meta { total: s.usage.total, free: s.usage.free, scanned_at: now })
     };
-    save_cache(device, &bytes);
+    let bytes = snapshot::encode(&tree, &meta);
+    drop(tree);
+    if let Some(message) = save_cache(device, &bytes) {
+        lock(&device.scan).problem = Some(message);
+    }
 }
 
 /// The All view's combined tree and where each device starts in it.
@@ -258,6 +316,10 @@ impl Combined {
 
 fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
+    // SDL otherwise ticks the power timers on every pump, so the screen
+    // never dims and the Vita never sleeps while the app is open. The app
+    // holds off sleep itself, only while a scan or export runs.
+    sdl2::hint::set("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let pads = sdl.game_controller()?;
@@ -289,15 +351,67 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut last_layout = Instant::now();
     let mut was_done = false;
     let mut toast_at: Option<Instant> = None;
+    let jobs = Arc::new(Jobs::default());
+    let timer = sdl.timer()?;
+    // Input events the app acted on, for the tests' ghost-input check.
+    let mut inputs: u64 = 0;
+    let mut oldest_input: u32 = 0;
+    let mut last_slow_log = Instant::now();
+    let mut last_power_tick = Instant::now();
+    let mut last_power_sample: Option<Instant> = None;
+    // The frame on screen is still current until something changes.
+    let mut last_bar = u32::MAX;
+    // Touch: fingers down now, and where and when the last one lifted.
+    let mut fingers: Vec<i64> = Vec::new();
+    let mut last_lift: Option<(Instant, i32, i32)> = None;
     let utc_offset = utc_offset();
     let tracing = std::fs::metadata(TRACE_FLAG).is_ok();
     let mut trace_pending = false;
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
 
     'frame: loop {
+        let frame_start = Instant::now();
+        let mut had_input = false;
+        let mut tab_changed = false;
         for event in events.poll_iter() {
-            if matches!(event, Event::ControllerButtonDown { .. } | Event::JoyButtonDown { .. } | Event::FingerDown { .. }) {
+            let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::JoyButtonDown { .. } | Event::FingerDown { .. });
+            if is_input {
+                // An input that sat in SDL's queue through a stall would act
+                // late, after the person has probably pressed again; drop it.
+                let age = timer.ticks().saturating_sub(event.get_timestamp());
+                if age > STALE_INPUT_MS {
+                    log!("dropped an input {age} ms old");
+                    continue;
+                }
                 trace_pending = tracing;
+                oldest_input = oldest_input.max(age);
+                had_input = true;
+            }
+            if let Event::FingerUp { touch_id, finger_id, x, y, .. } = event {
+                if touch_id == front {
+                    fingers.retain(|&f| f != finger_id);
+                    last_lift = Some((Instant::now(), (x * SCREEN_W as f32) as i32, (y * SCREEN_H as f32) as i32));
+                }
+                continue;
+            }
+            if let Event::FingerDown { touch_id, finger_id, x, y, .. } = event {
+                if touch_id == front {
+                    let (px, py) = ((x * SCREEN_W as f32) as i32, (y * SCREEN_H as f32) as i32);
+                    let another = !fingers.is_empty();
+                    fingers.push(finger_id);
+                    // A second finger, or a finger the panel lost for a
+                    // sample and found again, isn't a new tap.
+                    let bounce = last_lift.is_some_and(|(t, lx, ly)| {
+                        t.elapsed() < TOUCH_BOUNCE && (lx - px).abs() <= 12 && (ly - py).abs() <= 12
+                    });
+                    if another || bounce {
+                        log!("ignored a touch ({})", if another { "second finger" } else { "bounce" });
+                        continue;
+                    }
+                }
+            }
+            if is_acted_on(&event, front) {
+                inputs += 1;
             }
             let picked = match event {
                 Event::Quit { .. } => break 'frame,
@@ -307,7 +421,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 Event::ControllerButtonDown { button: Pad::RightShoulder, .. } => Some((open + 1) % (devices.len() + 1)),
                 Event::FingerDown { touch_id, x, y, .. } if touch_id == front => {
                     let (px, py) = ((x * SCREEN_W as f32) as i32, (y * SCREEN_H as f32) as i32);
-                    match app.tab_at(px, py) {
+                    // The tabs sit under an open panel's backdrop.
+                    match app.tab_at(px, py).filter(|_| !app.has_panel()) {
                         Some(t) => Some(t),
                         None => {
                             needs_layout |= with_tree(devices, open, &combined, |tree| app.tap(px, py, tree));
@@ -337,20 +452,32 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                             combined = None;
                         }
                     }
-                    Action::Export => {
-                        app.toast = Some(export(devices, utc_offset));
+                    Action::Export => export(devices, &jobs, utc_offset),
+                    Action::Toast => {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
                 }
             }
-            if let Some(t) = picked.filter(|&t| t != open) {
+            // One tab change a frame, whatever reported it.
+            if let Some(t) = picked.filter(|&t| t != open && !tab_changed) {
+                tab_changed = true;
                 open = t;
                 combined = None;
                 (needs_layout, needs_reset, was_done) = (true, true, false);
             }
         }
 
+        // Messages from background work and failed saves, one at a time.
+        let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
+        for d in devices {
+            news.extend(lock(&d.scan).problem.take());
+        }
+        if let Some(message) = news.pop() {
+            app.toast = Some(message);
+            toast_at = Some(Instant::now());
+            needs_layout = true;
+        }
         if toast_at.is_some_and(|t| t.elapsed() >= TOAST_FOR) {
             app.toast = None;
             toast_at = None;
@@ -363,8 +490,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         if (!done && last_layout.elapsed() >= LIVE_EVERY) || (done && !was_done) {
             needs_layout = true;
         }
-        let used: u64 = scans.iter().filter(|s| !s.done).map(|s| s.usage.used()).sum();
-        let scanned: u64 = scans.iter().filter(|s| !s.done).map(|s| s.tree.scanned(Metric::Allocated)).sum();
+        let used = scans.iter().filter(|s| !s.done).fold(0u64, |a, s| a.saturating_add(s.usage.used()));
+        let scanned = scans.iter().filter(|s| !s.done).fold(0u64, |a, s| a.saturating_add(s.tree.scanned(Metric::Allocated)));
         let progress = match (done, used) {
             (true, _) => None,
             (false, 0) => Some(0.0),
@@ -376,8 +503,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 s.tree.set_unscanned(left);
             }
             let usage = Usage {
-                total: scans.iter().map(|s| s.usage.total).sum(),
-                free: scans.iter().map(|s| s.usage.free).sum(),
+                total: scans.iter().fold(0u64, |a, s| a.saturating_add(s.usage.total)),
+                free: scans.iter().fold(0u64, |a, s| a.saturating_add(s.usage.free)),
             };
             let status = Status { usage, progress, scanned_at: scans.iter().map(|s| s.scanned_at).max().unwrap_or(0), utc_offset };
             if open < devices.len() {
@@ -414,20 +541,64 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
         drop(scans);
         was_done = done;
-        if trace_pending && !needs_layout {
-            let line = with_tree_ref(devices, open, &combined, |tree| app.trace(tree));
-            if let Some(line) = line {
-                log!("ui: {line}");
-            }
-            trace_pending = false;
-        }
+        let laid_out = frame_start.elapsed();
 
+        let busy = !done || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) || devices.iter().any(|d| !lock(&d.scan).done);
+        if busy && last_power_tick.elapsed() >= Duration::from_secs(1) {
+            // Keep the Vita awake through a scan or an export, but let the
+            // screen dim as usual.
+            // SAFETY: a plain request with no pointers.
+            unsafe { vitasdk_sys::sceKernelPowerTick(vitasdk_sys::SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND) };
+            last_power_tick = Instant::now();
+        }
+        if tracing && last_power_sample.is_none_or(|t| t.elapsed() >= POWER_SAMPLE_EVERY) {
+            log_power(busy);
+            last_power_sample = Some(Instant::now());
+        }
+        let bar = progress.map_or(0, |p| (p * SCREEN_W as f64).round() as u32);
+        let redraw = app.dirty || had_input || bar != last_bar;
         if app.dirty {
             screen.with_lock(None, |buf, pitch| app.expand(buf, pitch))?;
             app.dirty = false;
         }
+        let work = frame_start.elapsed();
+        if trace_pending && !needs_layout {
+            let line = with_tree_ref(devices, open, &combined, |tree| app.trace(tree));
+            if let Some(line) = line {
+                let lag = oldest_input + work.as_millis() as u32;
+                log!("ui: {line} inputs={inputs} lag={lag}ms");
+            }
+            trace_pending = false;
+            oldest_input = 0;
+        }
+        // Frames whose own work runs past 50 ms, the input lag a person
+        // starts to feel; at most one line a second.
+        if work.as_millis() > SLOW_FRAME_MS && last_slow_log.elapsed() >= Duration::from_secs(1) {
+            let stages: Vec<String> = app.timings().iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            log!(
+                "slow frame: {} ms ({} ms input and layout, {} ms upload; recent stages in ms: {})",
+                work.as_millis(),
+                laid_out.as_millis(),
+                (work - laid_out).as_millis(),
+                stages.join(", ")
+            );
+            last_slow_log = Instant::now();
+        }
+        if !redraw {
+            // Nothing changed: the frame on screen stays, and the CPU and
+            // GPU rest until the next look at the buttons.
+            thread::sleep(IDLE_POLL);
+            continue;
+        }
+        last_bar = bar;
         canvas.copy(&screen, None, None)?;
         // A toast or the menu covers the map, so the outline would cross it.
+        let marked = if app.has_overlay() { Vec::new() } else { with_tree_ref(devices, open, &combined, |tree| app.marked_rects(tree)).unwrap_or_default() };
+        canvas.set_draw_color(Color::RGB(0xff, 0xd6, 0x0a));
+        for r in marked {
+            canvas.draw_rect(SdlRect::new(r.x, r.y, r.w as u32, r.h as u32))?;
+            canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2).max(1) as u32, (r.h - 2).max(1) as u32))?;
+        }
         if let Some(r) = app.selection_rect().filter(|_| !app.has_overlay()) {
             canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));
             canvas.draw_rect(SdlRect::new(r.x, r.y, r.w as u32, r.h as u32))?;
@@ -445,26 +616,61 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the report of every device to `reports/<date>.md` and `.csv`,
-/// and returns the toast that says where, or why not.
-fn export(devices: &[Arc<Device>], utc_offset: i64) -> String {
-    let started = Instant::now();
-    let scans: Vec<MutexGuard<Scan>> = devices.iter().map(|d| lock(&d.scan)).collect();
-    if scans.iter().any(|s| !s.done) {
-        return "Wait for the scan to finish, then export.".into();
+/// Background work the UI thread hands off, and what it has to say when
+/// it ends.
+#[derive(Default)]
+struct Jobs {
+    exporting: std::sync::atomic::AtomicBool,
+    messages: Mutex<Vec<String>>,
+}
+
+impl Jobs {
+    fn say(&self, message: String) {
+        lock(&self.messages).push(message);
     }
+}
+
+/// Starts writing the report of every device to `reports/<date>.md` and
+/// `.csv` on its own thread, so the screen stays live. The trees are
+/// copied first, so a scan or rescan can go on meanwhile. A second export
+/// while one runs is ignored.
+fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
+    use std::sync::atomic::Ordering;
+    let copies = {
+        let scans: Vec<MutexGuard<Scan>> = devices.iter().map(|d| lock(&d.scan)).collect();
+        if scans.iter().any(|s| !s.done) {
+            jobs.say("Wait for the scan to finish, then export.".into());
+            return;
+        }
+        scans.iter().map(|s| (s.tree.clone(), s.usage)).collect::<Vec<_>>()
+    };
+    if jobs.exporting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let jobs = Arc::clone(jobs);
+    let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
+        let message = write_report(&copies, utc_offset);
+        jobs.exporting.store(false, Ordering::Release);
+        jobs.say(message);
+    });
+    if let Err(e) = spawned {
+        log!("can't start the export: {e}");
+    }
+}
+
+/// Builds and writes both report files, each crash-safely, and returns
+/// the toast that says where they went or why they didn't.
+fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
+    let started = Instant::now();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let date = format::iso_date(now.saturating_add_signed(utc_offset));
-    let list: Vec<DeviceScan> =
-        scans.iter().map(|s| DeviceScan { tree: &s.tree, total: s.usage.total, free: s.usage.free }).collect();
+    let list: Vec<DeviceScan> = copies.iter().map(|(t, u)| DeviceScan { tree: t, total: u.total, free: u.free }).collect();
     let md = report::markdown(&list, &date, Metric::Allocated);
     let csv = report::csv(&list, Metric::Allocated);
-    drop(list);
-    drop(scans);
     let base = format!("{REPORTS_DIR}/{date}");
     let written = std::fs::create_dir_all(REPORTS_DIR)
-        .and_then(|()| std::fs::write(format!("{base}.md"), md))
-        .and_then(|()| std::fs::write(format!("{base}.csv"), &csv));
+        .and_then(|()| store::write(&mut store::Disk, &format!("{base}.md"), md.as_bytes()))
+        .and_then(|()| store::write(&mut store::Disk, &format!("{base}.csv"), csv.as_bytes()));
     match written {
         Ok(()) => {
             log!("exported {base}.md and .csv in {} ms, {} bytes of CSV", started.elapsed().as_millis(), csv.len());
@@ -472,7 +678,7 @@ fn export(devices: &[Arc<Device>], utc_offset: i64) -> String {
         }
         Err(e) => {
             log!("can't export to {base}: {e}");
-            format!("Couldn't save the report: {e}")
+            format!("Couldn't save the report. {}", write_problem(&e))
         }
     }
 }
@@ -528,6 +734,39 @@ fn utc_offset() -> i64 {
     if ok { ((local.tick as i64 - utc.tick as i64) / 60_000_000) * 60 } else { 0 }
 }
 
+/// One line of battery state for the power tests: charge in mAh, voltage,
+/// temperature, whether it's charging or on mains power, and whether a
+/// scan or export is running.
+fn log_power(busy: bool) {
+    // SAFETY: plain queries with no arguments.
+    let (pct, mah, mv, temp, charging, online) = unsafe {
+        use vitasdk_sys::*;
+        (
+            scePowerGetBatteryLifePercent(),
+            scePowerGetBatteryRemainCapacity(),
+            scePowerGetBatteryVolt(),
+            scePowerGetBatteryTemp(),
+            scePowerIsBatteryCharging() != 0,
+            scePowerIsPowerOnline() != 0,
+        )
+    };
+    log!("power: pct={pct} mah={mah} mv={mv} temp={}.{:02} charging={charging} online={online} busy={busy}", temp / 100, temp % 100);
+}
+
+/// Whether the frame loop acts on `event`: one count per press or tap.
+/// SDL reports most buttons twice, as a controller button and as a raw
+/// joystick button; only one of the two is handled, so only it counts.
+fn is_acted_on(event: &Event, front: i64) -> bool {
+    match event {
+        Event::ControllerButtonDown { button, .. } => {
+            map_button(*button).is_some() || matches!(button, Pad::LeftShoulder | Pad::RightShoulder)
+        }
+        Event::JoyButtonDown { button_idx, .. } => matches!(*button_idx, VITA_L | VITA_R),
+        Event::FingerDown { touch_id, .. } => *touch_id == front,
+        _ => false,
+    }
+}
+
 fn map_button(b: Pad) -> Option<Button> {
     Some(match b {
         Pad::DPadUp => Button::Up,
@@ -539,6 +778,7 @@ fn map_button(b: Pad) -> Option<Button> {
         Pad::Y => Button::View,
         Pad::Start => Button::Start,
         Pad::Back => Button::Select,
+        Pad::X => Button::Mark,
         _ => return None,
     })
 }

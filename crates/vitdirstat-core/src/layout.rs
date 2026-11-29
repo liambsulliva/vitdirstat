@@ -133,6 +133,12 @@ impl Layout {
     /// Lays out `view`'s children inside `bounds`, and their children inside
     /// them, until tiles get too small.
     pub fn new(tree: &Tree, view: NodeId, bounds: Rect, opts: &Options) -> Layout {
+        Layout::with_classes(tree, view, bounds, opts, None)
+    }
+
+    /// [`Layout::new`] with each folder's colour looked up in `classes`,
+    /// worked out once per tree, instead of walked for every solid folder.
+    pub fn with_classes(tree: &Tree, view: NodeId, bounds: Rect, opts: &Options, classes: Option<&Classes>) -> Layout {
         let mut tiles: Vec<Tile> = Vec::new();
         let mut queue = VecDeque::new();
         // (node, its rect, its depth, its tile, its depth-1 tile)
@@ -173,7 +179,10 @@ impl Layout {
                         let n = tree.node(id);
                         tile.colour = match n.kind {
                             NodeKind::Unscanned => palette::UNSCANNED,
-                            NodeKind::Dir => palette::index_for(dominant_class(tree, id, opts.metric)),
+                            NodeKind::Dir => palette::index_for(match classes {
+                                Some(c) => c.class(id),
+                                None => dominant_class(tree, id, opts.metric),
+                            }),
                             NodeKind::File => palette::index_for(n.class),
                         };
                         let opens = n.is_dir()
@@ -293,6 +302,75 @@ impl Layout {
     }
 }
 
+/// Every folder's colour class, as [`dominant_class`] gives it, and the
+/// bytes per category over the whole tree, from one pass over the nodes.
+/// The arena stores every parent before its children, so a backward pass
+/// finishes each folder's totals before adding them to its parent's.
+pub struct Classes {
+    by_node: Vec<u8>,
+    /// Bytes per category over every file in the tree.
+    pub totals: [u64; 7],
+}
+
+impl Classes {
+    pub fn new(tree: &Tree, metric: Metric) -> Classes {
+        let n = tree.len();
+        // Totals only for folders, which are few, through a slot per node.
+        let mut slot = vec![u32::MAX; n];
+        let mut sums: Vec<[u64; 7]> = Vec::new();
+        for id in 0..n {
+            if tree.node(id as NodeId).kind == NodeKind::Dir {
+                slot[id] = sums.len() as u32;
+                sums.push([0; 7]);
+            }
+        }
+        let add = |sums: &mut Vec<[u64; 7]>, to: u32, from: &[u64; 7]| {
+            for (t, f) in sums[to as usize].iter_mut().zip(from) {
+                *t = t.saturating_add(*f);
+            }
+        };
+        for id in (0..n).rev() {
+            let node = tree.node(id as NodeId);
+            let Some(parent) = tree.parent(id as NodeId) else { continue };
+            let to = slot[parent as usize];
+            if to == u32::MAX {
+                continue;
+            }
+            match node.kind {
+                NodeKind::File => {
+                    let mut one = [0u64; 7];
+                    one[((node.class >> 4) as usize).min(6)] = node.measure(metric);
+                    add(&mut sums, to, &one);
+                }
+                NodeKind::Dir => {
+                    let own = sums[slot[id] as usize];
+                    add(&mut sums, to, &own);
+                }
+                NodeKind::Unscanned => {}
+            }
+        }
+        let by_node = (0..n)
+            .map(|id| {
+                let node = tree.node(id as NodeId);
+                if node.kind != NodeKind::Dir {
+                    return node.class;
+                }
+                let t = &sums[slot[id] as usize];
+                let best = (0..7).rev().max_by_key(|&c| t[c]).unwrap_or(0);
+                if t[best] == 0 { node.class & 0xf0 } else { (best as u8) << 4 }
+            })
+            .collect();
+        let totals = if n > 0 && tree.node(0).kind == NodeKind::Dir { sums[slot[0] as usize] } else { [0; 7] };
+        Classes { by_node, totals }
+    }
+
+    /// The colour class of `id`: its own for a file, the largest
+    /// category below it for a folder.
+    pub fn class(&self, id: NodeId) -> u8 {
+        self.by_node.get(id as usize).copied().unwrap_or(0)
+    }
+}
+
 /// The colour class for a folder drawn as one block: the category with the
 /// most bytes among the files below it, with no subtype, as the mockup's
 /// `dominantCategory` does. Ties go to the earlier category; a folder with
@@ -303,7 +381,10 @@ pub fn dominant_class(tree: &Tree, id: NodeId, metric: Metric) -> u8 {
     while let Some(n) = stack.pop() {
         let node = tree.node(n);
         match node.kind {
-            NodeKind::File => totals[((node.class >> 4) as usize).min(6)] += node.measure(metric),
+            NodeKind::File => {
+                let t = &mut totals[((node.class >> 4) as usize).min(6)];
+                *t = t.saturating_add(node.measure(metric));
+            }
             NodeKind::Dir => stack.extend(tree.children(n)),
             NodeKind::Unscanned => {}
         }
@@ -322,7 +403,7 @@ fn collect_items(tree: &Tree, node: NodeId, content: Rect, opts: &Options, items
             .filter(|&(w, _)| w > 0),
     );
     items.sort_by(|a, b| b.0.cmp(&a.0));
-    let total: u64 = items.iter().map(|i| i.0).sum();
+    let total: u64 = items.iter().fold(0u64, |a, i| a.saturating_add(i.0));
     if total == 0 {
         return;
     }
@@ -667,6 +748,43 @@ mod tests {
         let l = Layout::new(&t, t.root(), MAP, &Options { frame_min: 10_000, ..no_gutters() });
         let tile = l.tiles.iter().find(|x| x.kind == TileKind::Node(d)).unwrap();
         assert_eq!(tile.colour, palette::index_for(media));
+    }
+
+    #[test]
+    fn classes_match_the_walk_for_every_folder() {
+        let mut t = Tree::new("ux0:", 4096);
+        let cats = [0u8, 1, 2, 3, 4, 5, 6];
+        let mut dirs = vec![t.root()];
+        for i in 0..60u64 {
+            let parent = dirs[(i as usize * 7) % dirs.len()];
+            if i % 4 == 0 {
+                let d = t.add_dir(parent, &format!("d{i}"));
+                dirs.push(d);
+            } else {
+                let f = t.add_file(parent, &format!("f{i}"), 1000 * (i % 9 + 1) * (i % 5 + 1));
+                t.node_mut(f).class = cats[(i % 7) as usize] << 4;
+            }
+        }
+        let empty = t.add_dir(t.root(), "empty");
+        t.node_mut(empty).class = 3 << 4 | 1;
+        for metric in [Metric::Allocated, Metric::Logical] {
+            let c = Classes::new(&t, metric);
+            for id in 0..t.len() as NodeId {
+                if t.node(id).is_dir() {
+                    assert_eq!(c.class(id), dominant_class(&t, id, metric), "folder {}", t.path(id));
+                }
+            }
+            let mut want = [0u64; 7];
+            for id in 0..t.len() as NodeId {
+                if t.node(id).kind == NodeKind::File {
+                    want[(t.node(id).class >> 4) as usize] += t.node(id).measure(metric);
+                }
+            }
+            assert_eq!(c.totals, want);
+            let a = Layout::new(&t, t.root(), MAP, &Options { metric, ..Options::default() });
+            let b = Layout::with_classes(&t, t.root(), MAP, &Options { metric, ..Options::default() }, Some(&c));
+            assert_eq!(a.tiles, b.tiles);
+        }
     }
 
     #[test]

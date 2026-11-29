@@ -28,12 +28,25 @@ impl DirSource for StdSource {
 pub fn run() {
     crate::log::init(".", "vitdirstat.log");
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    let mut tree = Tree::new(&root, 4096);
-    let rules = Rules::builtin();
-    let mut walker = Walker::new(&tree);
-    walker.run(&mut StdSource, &mut tree, Some(&rules));
-    tree.sort_children(Metric::Allocated);
-    log!("scanned {root}: {} nodes, {} dirs, {} errors", tree.len(), walker.dirs_read(), walker.errors());
+    // A Vita cache file stands in for a scan, so a real card's tree can be
+    // laid out and timed on the host.
+    let tree = if root.ends_with(".bin") {
+        let bytes = std::fs::read(&root).unwrap_or_else(|e| panic!("can't read {root}: {e}"));
+        let (tree, _) = vitdirstat_core::snapshot::decode(&bytes).unwrap_or_else(|e| panic!("{root} isn't a cache: {e:?}"));
+        tree
+    } else {
+        let mut tree = Tree::new(&root, 4096);
+        let rules = Rules::builtin();
+        let mut walker = Walker::new(&tree);
+        walker.run(&mut StdSource, &mut tree, Some(&rules));
+        tree.sort_children(Metric::Allocated);
+        log!("scanned {root}: {} nodes, {} dirs, {} errors", tree.len(), walker.dirs_read(), walker.errors());
+        tree
+    };
+    if std::env::args().any(|a| a == "--bench") {
+        bench(&tree);
+        return;
+    }
 
     let mut app = App::new(&tree, Box::new(NoFont));
     let total = tree.node(tree.root()).allocated;
@@ -46,6 +59,32 @@ pub fn run() {
         std::process::exit(1);
     }
     println!("{} tiles from {} nodes; wrote treemap.ppm", app.layout.tiles.len(), tree.len());
+}
+
+/// Times what an input costs: the layout alone, then the whole relayout
+/// and redraw the app does after a press, averaged over 20 runs.
+fn bench(tree: &Tree) {
+    use std::time::Instant;
+    use vitdirstat_core::layout::Options;
+    use vitdirstat_core::Layout;
+    let runs = 20;
+    let map = crate::app::MAP;
+    let t = Instant::now();
+    let mut tiles = 0;
+    for _ in 0..runs {
+        tiles = Layout::new(tree, tree.root(), map, &Options::default()).tiles.len();
+    }
+    println!("layout of the root: {:.1} ms, {tiles} tiles", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
+    let mut app = App::new(tree, Box::new(NoFont));
+    let status = Status { usage: Usage { total: 1 << 40, free: 1 << 39 }, progress: None, scanned_at: 0, utc_offset: 0 };
+    let t = Instant::now();
+    for _ in 0..runs {
+        app.relayout(tree, status);
+    }
+    println!("whole relayout: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
+    for (name, ms) in app.timings() {
+        println!("  {name}: {ms:.1} ms");
+    }
 }
 
 fn write_ppm(path: &str, argb: &[u8]) -> std::io::Result<()> {

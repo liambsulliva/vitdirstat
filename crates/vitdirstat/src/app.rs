@@ -2,7 +2,7 @@
 //! current view, the layout, the P8 screen buffer, the hit-test buffer and
 //! the selection.
 
-use vitdirstat_core::layout::{self, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
+use vitdirstat_core::layout::{Classes, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
 use vitdirstat_core::rules::{Category, Classification, Protection, Subject};
 use vitdirstat_core::text::{self, BODY, HEADING, META, SMALL, Span, Style};
 use vitdirstat_core::tree::NodeKind;
@@ -33,12 +33,23 @@ struct Details {
     note: Option<(&'static str, String)>,
 }
 
+/// Whether `id` is a device's own folder: the root of a device's tree, or
+/// a direct child of the combined tree's root. Decided by position, not
+/// by name, so a file name with a colon can't pass for a device.
+fn is_device(tree: &Tree, id: NodeId) -> bool {
+    match tree.parent(id) {
+        None => !tree.name(id).is_empty(),
+        Some(p) => tree.parent(p).is_none() && tree.name(p).is_empty(),
+    }
+}
+
 /// A node's name as the header and title show it: a device without its
 /// colon, so `ux0:` reads `ux0`, and the root of the combined tree as All.
 fn display_name(tree: &Tree, id: NodeId) -> String {
     match tree.name(id) {
         "" if tree.parent(id).is_none() => "All".to_string(),
-        name => name.trim_end_matches(':').to_string(),
+        name if is_device(tree, id) => name.trim_end_matches(':').to_string(),
+        name => name.to_string(),
     }
 }
 
@@ -60,6 +71,8 @@ pub enum Button {
     Start,
     /// SELECT: move focus between the main area and the sidebar.
     Select,
+    /// □: mark or unmark for deletion.
+    Mark,
 }
 
 /// What the frontend does for the app, chosen in the Start menu.
@@ -70,6 +83,8 @@ pub enum Action {
     Device(usize),
     Rescan,
     Export,
+    /// A toast went up; start its timer.
+    Toast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +121,8 @@ pub enum Mode {
     Map,
     /// The biggest files and folders below the open folder.
     Largest,
+    /// Everything marked for deletion, biggest first.
+    Marked,
 }
 
 /// The Largest list keeps this many rows, as the mockup does.
@@ -114,6 +131,8 @@ const ROW_H: i32 = 48;
 /// The list's own header bar under the app header.
 const LIST_BAR_H: i32 = 40;
 const LIST_TOP: i32 = MAIN.y + LIST_BAR_H;
+/// The Marked view's closing Delete row.
+const DELETE_ROW_H: i32 = 56;
 /// Whole rows that fit between the list's bar and the footer.
 const VISIBLE_ROWS: usize = ((MAIN.h - LIST_BAR_H) / ROW_H) as usize;
 
@@ -185,10 +204,24 @@ pub struct App {
     details_of: Option<NodeId>,
     /// Where the open overlay was drawn; everything else dims.
     panel: Option<Rect>,
+    /// Paths marked for deletion. Paths, not node ids, so marks hold
+    /// across device tabs, All and rescans.
+    marks: std::collections::BTreeSet<String>,
     /// Requests for the frontend, taken with [`App::take_actions`].
     actions: Vec<Action>,
     /// The last status the footer showed, kept for redraws.
     status: Status,
+    timings: Vec<(&'static str, f64)>,
+    /// Each folder's colour class and the category totals for the tree the
+    /// key names, and the keys the layout and list rows were made for.
+    classes: Classes,
+    tree_key: Option<u64>,
+    layout_key: Option<(u64, NodeId)>,
+    rows_key: Option<(u64, NodeId, Mode, usize)>,
+    /// Time spent in text drawing and in rule lookups since the last
+    /// compose began, for the stage timings.
+    text_ms: f64,
+    classify_ms: f64,
 }
 
 impl App {
@@ -221,8 +254,16 @@ impl App {
             menu: None,
             details_of: None,
             panel: None,
+            marks: Default::default(),
             actions: Vec::new(),
             status: Status::default(),
+            timings: Vec::new(),
+            classes: Classes::new(&Tree::new("", 0), Metric::Allocated),
+            tree_key: None,
+            layout_key: None,
+            rows_key: None,
+            text_ms: 0.0,
+            classify_ms: 0.0,
         }
     }
 
@@ -235,6 +276,7 @@ impl App {
         self.layout = Layout::default();
         self.rows.clear();
         (self.row, self.scroll) = (0, 0);
+        (self.tree_key, self.layout_key, self.rows_key) = (None, None, None);
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -264,23 +306,71 @@ impl App {
     /// Lays out the current view again and redraws the screen buffer. The
     /// scanner calls for this a few times a second while it runs.
     pub fn relayout(&mut self, tree: &Tree, status: Status) {
-        self.layout = Layout::new(tree, self.view, MAP, &self.options);
+        // The tree changes only during a scan or after a device switch;
+        // the colour classes, the totals and the layout are kept until it
+        // or the open folder changes, so most inputs only redraw.
+        let key = tree_key(tree);
+        if self.tree_key != Some(key) {
+            let t = std::time::Instant::now();
+            self.classes = Classes::new(tree, self.options.metric);
+            self.totals = self.classes.totals;
+            self.tree_key = Some(key);
+            self.timing("colour classes", t);
+        }
+        if self.layout_key != Some((key, self.view)) {
+            let t = std::time::Instant::now();
+            self.layout = Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes));
+            self.layout_key = Some((key, self.view));
+            self.timing("layout", t);
+        }
         self.selected = self
             .selected_node
             .and_then(|n| self.layout.selectable().find(|&i| self.layout.tiles[i].kind == TileKind::Node(n)))
             .or_else(|| self.layout.selectable().next());
         self.remember_selection();
-        self.totals = category_totals(tree, self.options.metric);
-        if self.mode == Mode::Largest {
+        let rows_key = (key, self.view, self.mode, self.marks.len());
+        if self.mode != Mode::Map && (self.rows.is_empty() || self.rows_key != Some(rows_key)) {
+            self.rows_key = Some(rows_key);
             // Keep the selected row across a rescan's relayouts; after a
             // view change, select what the map had selected or the folder
             // just left.
             let keep = self.rows.get(self.row).copied().or(self.selected_node);
-            self.rows = largest(tree, self.view, self.options.metric);
-            self.row = keep.and_then(|n| self.rows.iter().position(|&r| r == n)).unwrap_or(0);
+            let on_delete_row = self.mode == Mode::Marked && self.row == self.rows.len() && !self.rows.is_empty();
+            let t = std::time::Instant::now();
+            self.rows = match self.mode {
+                Mode::Largest => largest(tree, self.view, self.options.metric),
+                _ => self.marked_rows(tree),
+            };
+            self.timing("list rows", t);
+            self.row = match keep.and_then(|n| self.rows.iter().position(|&r| r == n)) {
+                Some(i) if !on_delete_row => i,
+                _ if on_delete_row => self.rows.len(),
+                _ => 0,
+            };
+            self.row = self.row.min(self.last_row());
             self.scroll_to_row();
         }
+        let t = std::time::Instant::now();
         self.compose(tree, status);
+        self.timing("compose", t);
+    }
+
+    /// Adds the time since `start` to the running total for `name`.
+    fn timing(&mut self, name: &'static str, start: std::time::Instant) {
+        self.record(name, start.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    fn record(&mut self, name: &'static str, ms: f64) {
+        match self.timings.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 = ms,
+            None => self.timings.push((name, ms)),
+        }
+    }
+
+    /// What each stage cost the last time it ran, for the slow-frame log
+    /// and the host bench.
+    pub fn timings(&self) -> Vec<(&'static str, f64)> {
+        self.timings.clone()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -311,12 +401,19 @@ impl App {
             _ => {}
         }
         if button == Button::View {
-            self.mode = if self.mode == Mode::Map { Mode::Largest } else { Mode::Map };
+            self.mode = match self.mode {
+                Mode::Map => Mode::Largest,
+                Mode::Largest => Mode::Marked,
+                Mode::Marked => Mode::Map,
+            };
             self.rows.clear();
             (self.row, self.scroll) = (0, 0);
             return true;
         }
-        if self.mode == Mode::Largest {
+        if button == Button::Mark {
+            return self.toggle_mark(tree);
+        }
+        if self.mode != Mode::Map {
             return self.press_list(button, tree);
         }
         let dir = match button {
@@ -326,7 +423,7 @@ impl App {
             Button::Right => Direction::Right,
             Button::Open => return self.open(tree),
             Button::Back => return self.back(tree),
-            Button::View | Button::Start | Button::Select => return false,
+            Button::View | Button::Start | Button::Select | Button::Mark => return false,
         };
         let Some(from) = self.selected else { return false };
         if let Some((tile, cursor)) = self.layout.step(&self.hit, SCREEN_W, from, self.cursor, dir) {
@@ -341,16 +438,25 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        // An open panel takes every tap: outside it closes the panel, as
+        // the mockup's backdrop does; inside does nothing yet.
+        if let Some(panel) = self.panel {
+            if panel.contains(x, y) {
+                return false;
+            }
+            self.close_overlay();
+            return true;
+        }
         if let Some(cat) = legend_row_at(x, y) {
             self.solo(cat);
             return true;
         }
-        if self.mode == Mode::Largest {
+        if self.mode != Mode::Map {
             if x >= MAIN.w || y < LIST_TOP {
                 return false;
             }
             let row = self.scroll + ((y - LIST_TOP) / ROW_H) as usize;
-            if row >= self.rows.len() || row >= self.scroll + VISIBLE_ROWS {
+            if row > self.last_row() || self.rows.is_empty() || row >= self.scroll + VISIBLE_ROWS {
                 return false;
             }
             if row == self.row {
@@ -375,12 +481,13 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// The selection outline: 2 px, inset by 2 px.
     pub fn selection_rect(&self) -> Option<Rect> {
-        if self.mode == Mode::Largest {
-            if self.row >= self.rows.len() {
+        if self.mode != Mode::Map {
+            if self.rows.is_empty() || self.row > self.last_row() {
                 return None;
             }
             let y = LIST_TOP + (self.row - self.scroll) as i32 * ROW_H;
-            return Some(Rect::new(2, y + 2, MAIN.w - 4, ROW_H - 4));
+            let h = if self.row == self.rows.len() { DELETE_ROW_H } else { ROW_H };
+            return Some(Rect::new(2, y + 2, MAIN.w - 4, h - 4));
         }
         let r = self.layout.tiles.get(self.selected?)?.rect;
         Some(Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4)).filter(|r| r.w > 4 && r.h > 4)
@@ -432,19 +539,20 @@ impl App {
                 TileKind::Node(id) => tree.path(id),
                 TileKind::SmallFiles { count, .. } => format!("{count} small files"),
             }),
-            Mode::Largest => self.rows.get(self.row).map(|&id| tree.path(id)),
+            Mode::Largest | Mode::Marked => self.rows.get(self.row).map(|&id| tree.path(id)),
         };
         let menu = self.menu.map_or("closed".to_string(), |m| {
             let item = self.menu_items().get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
             selected.unwrap_or_default(),
             self.target().map_or("none", |id| if tree.node(id).is_dir() { "dir" } else { "file" }),
+            self.marks.len(),
             self.focus,
             Category::ALL[self.legend_row].name(),
             self.highlight.map_or("none", |c| c.name()),
@@ -467,6 +575,12 @@ impl App {
         self.panel.is_some() || self.toast.is_some()
     }
 
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Whether a modal panel (the Start menu or Details) is open.
+    pub fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
     fn close_overlay(&mut self) {
         self.menu = None;
         self.details_of = None;
@@ -477,7 +591,7 @@ impl App {
     fn target(&self) -> Option<NodeId> {
         let kind = match self.mode {
             Mode::Map => self.layout.tiles.get(self.selected?)?.kind,
-            Mode::Largest => TileKind::Node(*self.rows.get(self.row)?),
+            Mode::Largest | Mode::Marked => TileKind::Node(*self.rows.get(self.row)?),
         };
         match kind {
             TileKind::Node(id) => Some(id),
@@ -512,7 +626,7 @@ impl App {
         }
         let n = tree.node(id);
         let path = tree.path(id);
-        let c = self.rules.classify(&Subject::new(&path, n.is_dir()));
+        let c = self.classify(&path, n.is_dir());
         let (cat, sub) = Classification::unpack(n.class);
         let mut rows: Vec<(&str, String)> = vec![
             ("Path", path.clone()),
@@ -657,7 +771,7 @@ impl App {
         self.fill(panel, palette::BORDER);
         self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
         let header = match self.details(tree) {
-            Some(d) => format!("{} · {}", d.name, d.size.split(" · ").next().unwrap_or("")) + &format!(" · {}", d.category),
+            Some(d) => format!("{} · {}", d.name, d.size.split(" (").next().unwrap_or("")) + &format!(" · {}", d.category),
             None => "Menu".to_string(),
         };
         let (x, w) = (panel.x + 1 + 20, panel.w - 2 - 40);
@@ -714,17 +828,23 @@ impl App {
     /// D-pad and buttons in the Largest list. × opens a folder on the map;
     /// ○ goes up a level and stays in the list.
     fn press_list(&mut self, button: Button, tree: &Tree) -> bool {
-        let last = self.rows.len().saturating_sub(1);
         let row = match button {
             Button::Up => self.row.saturating_sub(1),
-            Button::Down => (self.row + 1).min(last),
+            Button::Down => (self.row + 1).min(self.last_row()),
             Button::Open => return self.open_row(tree),
+            // ○ in Marked goes back to the map, as in the mockup.
+            Button::Back if self.mode == Mode::Marked => {
+                self.mode = Mode::Map;
+                self.rows.clear();
+                (self.row, self.scroll) = (0, 0);
+                return true;
+            }
             Button::Back => {
                 self.rows.clear();
                 (self.row, self.scroll) = (0, 0);
                 return self.back(tree);
             }
-            Button::Left | Button::Right | Button::View | Button::Start | Button::Select => return false,
+            _ => return false,
         };
         if row != self.row {
             self.row = row;
@@ -735,8 +855,92 @@ impl App {
         false
     }
 
+    /// The last selectable row: the Marked view has a Delete row after its
+    /// items.
+    fn last_row(&self) -> usize {
+        match self.mode {
+            Mode::Marked if !self.rows.is_empty() => self.rows.len(),
+            _ => self.rows.len().saturating_sub(1),
+        }
+    }
+
+    /// The marked paths that exist in `tree`, biggest first.
+    fn marked_rows(&self, tree: &Tree) -> Vec<NodeId> {
+        let mut rows: Vec<NodeId> = self.marks.iter().filter_map(|p| find_path(tree, p)).collect();
+        rows.sort_by(|&a, &b| tree.node(b).measure(self.options.metric).cmp(&tree.node(a).measure(self.options.metric)));
+        rows
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// The depth-1 tiles that are marked, for the frontend's 2 px yellow
+    /// border.
+    pub fn marked_rects(&self, tree: &Tree) -> Vec<Rect> {
+        if self.mode != Mode::Map || self.marks.is_empty() {
+            return Vec::new();
+        }
+        self.layout
+            .selectable()
+            .filter_map(|i| match self.layout.tiles[i].kind {
+                TileKind::Node(id) if self.marks.contains(&tree.path(id)) => Some(self.layout.tiles[i].rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// □ on the selection, following the mockup's `toggleMark`: unmark a
+    /// marked item; refuse locked and uninstall-only items and say why;
+    /// refuse an item whose folder is marked; and drop the marks inside a
+    /// folder when the folder is marked.
+    fn toggle_mark(&mut self, tree: &Tree) -> bool {
+        if self.mode == Mode::Map
+            && matches!(self.selected.and_then(|i| self.layout.tiles.get(i)).map(|t| t.kind), Some(TileKind::SmallFiles { .. }))
+        {
+            self.say("Go into the folder to mark small files one by one.");
+            return true;
+        }
+        let Some(id) = self.target() else { return false };
+        if tree.node(id).kind == NodeKind::Unscanned || is_device(tree, id) || tree.parent(id).is_none() {
+            return false;
+        }
+        let path = tree.path(id);
+        if self.marks.remove(&path) {
+            return true;
+        }
+        let c = self.classify(&path, tree.node(id).is_dir());
+        match c.protection {
+            Protection::Never => {
+                self.show_details(id, tree);
+                return false;
+            }
+            Protection::Managed => {
+                self.say("Uninstall only. Use Uninstall so LiveArea stays in sync.");
+                return true;
+            }
+            _ => {}
+        }
+        let inside = |outer: &str, inner: &str| {
+            inner.len() > outer.len() && inner.starts_with(outer) && (outer.ends_with(':') || inner.as_bytes()[outer.len()] == b'/')
+        };
+        if self.marks.iter().any(|m| inside(m, &path)) {
+            self.say("Its folder is already marked.");
+            return true;
+        }
+        self.marks.retain(|m| !inside(&path, m));
+        self.marks.insert(path);
+        true
+    }
+
+    /// Shows a toast; the frontend clears it after a few seconds.
+    fn say(&mut self, message: &str) {
+        self.toast = Some(message.to_string());
+        self.actions.push(Action::Toast);
+    }
+
     /// × on a row: a folder opens on the map, a file opens its details.
     fn open_row(&mut self, tree: &Tree) -> bool {
+        if self.mode == Mode::Marked && self.row == self.rows.len() {
+            return false;
+        }
         let Some(&id) = self.rows.get(self.row) else { return false };
         let n = tree.node(id);
         if n.kind == NodeKind::File {
@@ -758,6 +962,10 @@ impl App {
         } else if self.row >= self.scroll + VISIBLE_ROWS {
             self.scroll = self.row + 1 - VISIBLE_ROWS;
         }
+        // The Delete row is taller, so it needs one row's room more.
+        if self.mode == Mode::Marked && self.row == self.rows.len() {
+            self.scroll = self.scroll.max(self.rows.len().saturating_sub(VISIBLE_ROWS - 1));
+        }
     }
 
     fn remember_selection(&mut self) {
@@ -775,10 +983,13 @@ impl App {
     /// into the P8 buffer, laid out as the mockup's `Screen.svelte`.
     fn compose(&mut self, tree: &Tree, status: Status) {
         self.status = status;
+        (self.text_ms, self.classify_ms) = (0.0, 0.0);
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
         if self.mode == Mode::Map {
+            let t = std::time::Instant::now();
             self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
+            self.timing("rasterize", t);
         }
 
         self.fill(Rect::new(0, HEADER_H - 1, SCREEN_W as i32, 1), palette::BORDER);
@@ -786,18 +997,25 @@ impl App {
         self.fill(Rect::new(SIDEBAR.x, SIDEBAR.y, 1, SIDEBAR.h), palette::BORDER);
         self.fill(Rect::new(SIDEBAR.x + 1, DETAILS.bottom() - 1, SIDEBAR.w - 1, 1), palette::BORDER);
 
+        let t = std::time::Instant::now();
         self.draw_header(tree);
         match self.mode {
             Mode::Map => self.draw_title(tree),
-            Mode::Largest => self.draw_list(tree),
+            Mode::Largest | Mode::Marked => self.draw_list(tree),
         }
+        self.timing("header and title", t);
+        let t = std::time::Instant::now();
         self.draw_details(tree);
+        self.timing("details", t);
         self.draw_legend();
         self.draw_footer(status);
         self.draw_toast();
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
+        self.record("text drawing", text_ms);
+        self.record("rule lookups", classify_ms);
         self.dirty = true;
     }
 
@@ -820,7 +1038,17 @@ impl App {
     }
 
     fn text_on(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8, ground: u8) -> i32 {
-        font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x, y, colour, ground }, s, style)
+        let t = std::time::Instant::now();
+        let end = font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x, y, colour, ground }, s, style);
+        self.text_ms += t.elapsed().as_secs_f64() * 1000.0;
+        end
+    }
+
+    fn classify(&mut self, path: &str, is_dir: bool) -> Classification {
+        let t = std::time::Instant::now();
+        let c = self.rules.classify(&Subject::new(path, is_dir));
+        self.classify_ms += t.elapsed().as_secs_f64() * 1000.0;
+        c
     }
 
     fn width(&mut self, s: &str, style: Style) -> i32 {
@@ -931,13 +1159,13 @@ impl App {
         self.dirty = true;
     }
 
-    fn details(&self, tree: &Tree) -> Option<Details> {
+    fn details(&mut self, tree: &Tree) -> Option<Details> {
         let kind = match self.mode {
             Mode::Map => self.layout.tiles.get(self.selected?)?.kind,
-            Mode::Largest => TileKind::Node(*self.rows.get(self.row)?),
+            Mode::Largest | Mode::Marked => TileKind::Node(*self.rows.get(self.row)?),
         };
         let whole = tree.node(self.view).measure(self.options.metric);
-        let share = |bytes: u64| format!("{} · {}", format::size(bytes), format::percent(bytes, whole));
+        let share = |bytes: u64| format!("{} ({})", format::size(bytes), format::percent(bytes, whole));
         Some(match kind {
             TileKind::SmallFiles { count, bytes, .. } => Details {
                 name: format!("{count} small {}", if count == 1 { "file" } else { "files" }),
@@ -954,11 +1182,11 @@ impl App {
             TileKind::Node(id) => {
                 let n = tree.node(id);
                 let path = tree.path(id);
-                let c = self.rules.classify(&Subject::new(&path, n.is_dir()));
+                let c = self.classify(&path, n.is_dir());
                 let (cat, sub) = Classification::unpack(n.class);
                 // A device's own folder has no category of its own.
                 let category = match sub {
-                    _ if tree.name(id).ends_with(':') => "Storage device".to_string(),
+                    _ if is_device(tree, id) => "Storage device".to_string(),
                     Some(s) => format!("{} › {}", cat.name(), cat.subtype_name(s)),
                     None => cat.name().to_string(),
                 };
@@ -982,21 +1210,41 @@ impl App {
         }
     }
 
-    /// The Largest list in the main area: a bar naming the folder, then
-    /// one 48 px row per item with its swatch, name, parent path and size.
+    /// The Largest or Marked list in the main area: a bar naming it, then
+    /// one 48 px row per item with its swatch, name, detail line and size.
+    /// Marked ends with a row to delete them all.
     fn draw_list(&mut self, tree: &Tree) {
         self.fill(Rect::new(MAIN.x, MAIN.y, MAIN.w, MAIN.h), palette::BG);
         self.fill(Rect::new(MAIN.x, LIST_TOP - 1, MAIN.w, 1), palette::BORDER);
         let y = self.baseline(MAIN.y + (LIST_BAR_H - 1 - 22) / 2, 22.5, META);
-        let caption = "Files and folders by size";
-        let caption_x = MAIN.w - MARGIN - self.width(caption, META);
-        self.text(caption_x, y, caption, META, palette::FG_MUTED);
-        let title = format!("Largest in {}", display_name(tree, self.view));
+        let marked = self.mode == Mode::Marked;
+        let total = self.rows.iter().fold(0u64, |a, &id| a.saturating_add(tree.node(id).measure(self.options.metric)));
+        let count = format!("{} {}", self.rows.len(), if self.rows.len() == 1 { "item" } else { "items" });
+        let (title, caption) = if marked {
+            ("Marked in Folders".to_string(), format!("{count} · {}", format::size(total)))
+        } else {
+            (format!("Largest in {}", display_name(tree, self.view)), "Files and folders by size".to_string())
+        };
+        let caption_x = MAIN.w - MARGIN - self.width(&caption, META);
+        self.text(caption_x, y, &caption, META, palette::FG_MUTED);
         let title = self.truncate(&title, META.bold(), caption_x - 16 - MARGIN);
         self.text(MARGIN, y, &title, META.bold(), palette::FG);
         if self.rows.is_empty() {
-            let y = self.baseline(LIST_TOP + 16, 22.5, META);
-            self.text(MARGIN, y, "Nothing here yet.", META, palette::FG_MUTED);
+            if marked {
+                let y = self.baseline(LIST_TOP + 24, 24.75, BODY);
+                self.text(MARGIN, y, "Nothing marked.", BODY, palette::FG);
+                let help = "Press □ on a tile or a row to queue it for deletion. Locked items explain why they can't be marked.";
+                let spans = [Span { text: help.into(), style: META }];
+                let lines = text::wrap(self.font.as_mut(), &spans, 520);
+                for (i, line) in lines.iter().enumerate() {
+                    let y = self.baseline(LIST_TOP + 24 + 25 + 8 + i as i32 * 23, 22.5, META);
+                    let line: String = line.iter().map(|s| s.text.as_str()).collect();
+                    self.text(MARGIN, y, &line, META, palette::FG_MUTED);
+                }
+            } else {
+                let y = self.baseline(LIST_TOP + 16, 22.5, META);
+                self.text(MARGIN, y, "Nothing here yet.", META, palette::FG_MUTED);
+            }
             self.dirty = true;
             return;
         }
@@ -1007,7 +1255,7 @@ impl App {
             let ground = if i == self.row { palette::HOVER } else { palette::BG };
             self.fill(Rect::new(MAIN.x, top, MAIN.w, ROW_H), ground);
             let n = tree.node(id);
-            let class = if n.is_dir() { layout::dominant_class(tree, id, self.options.metric) } else { n.class };
+            let class = self.classes.class(id);
             self.fill(Rect::new(MARGIN, top + (ROW_H - 12) / 2, 12, 12), palette::index_for(class));
 
             let ink = if self.is_dimmed(class) { palette::FG_MUTED } else { palette::FG };
@@ -1022,10 +1270,31 @@ impl App {
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
             self.text_on(x, name_y, &name, META, ink, ground);
-            let parent = tree.parent(id).map(|p| tree.path(p)).unwrap_or_default();
-            let parent = self.truncate(&parent, SMALL, max);
+            // Largest shows the parent folder; Marked the full path and,
+            // for a Caution item, its warning.
+            let detail = if marked {
+                let path = tree.path(id);
+                let c = self.classify(&path, n.is_dir());
+                match self.note(&c) {
+                    Some(("Caution.", text)) => format!("{path} · {text}"),
+                    _ => path,
+                }
+            } else {
+                tree.parent(id).map(|p| tree.path(p)).unwrap_or_default()
+            };
+            let detail = self.truncate(&detail, SMALL, max);
             let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
-            self.text_on(x, detail_y, &parent, SMALL, palette::FG_MUTED, ground);
+            self.text_on(x, detail_y, &detail, SMALL, palette::FG_MUTED, ground);
+        }
+        let delete_top = LIST_TOP + (self.rows.len() as i32 - self.scroll as i32) * ROW_H;
+        if marked && self.scroll <= self.rows.len() && delete_top + DELETE_ROW_H <= MAIN.bottom() {
+            let ground = if self.row == self.rows.len() { palette::HOVER } else { palette::BG };
+            self.fill(Rect::new(MAIN.x, delete_top, MAIN.w, DELETE_ROW_H), ground);
+            let y = self.baseline(delete_top, DELETE_ROW_H as f32, BODY.bold());
+            self.text_on(MARGIN, y, &format!("Delete {count}…"), BODY.bold(), palette::FG, ground);
+            let size = format::size(total);
+            let size_x = MAIN.w - MARGIN - self.width(&size, BODY.bold());
+            self.text_on(size_x, y, &size, BODY.bold(), palette::FG, ground);
         }
         self.dirty = true;
     }
@@ -1059,14 +1328,14 @@ impl App {
     fn draw_footer(&mut self, status: Status) {
         let y = self.baseline(MAIN.bottom() + 1 + (FOOTER_H - 1 - 22) / 2, 22.5, META);
         let mut x = MARGIN;
-        let hints: &[(&str, &str)] = if self.focus == Focus::Sidebar {
-            &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")]
-        } else {
-            &[("×", "Open"), ("○", "Up"), ("△", "View"), ("START", "Menu")]
+        let hints: &[(&str, &str)] = match (self.focus, self.mode) {
+            (Focus::Sidebar, _) => &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")],
+            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("START", "Menu")],
+            _ => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("START", "Menu")],
         };
         for &(glyph, label) in hints {
-            // The system's Latin face has neither ○ nor △; draw them the size
-            // of a capital.
+            // The system's Latin face has no ○, △ or □; draw them the size of
+            // a capital.
             x = match glyph {
                 "○" => {
                     self.ring(x + 5, y - 6, 5);
@@ -1075,6 +1344,13 @@ impl App {
                 "△" => {
                     self.triangle(x, y, 11);
                     x + 12
+                }
+                "□" => {
+                    self.fill(Rect::new(x, y - 10, 10, 1), palette::FG);
+                    self.fill(Rect::new(x, y - 1, 10, 1), palette::FG);
+                    self.fill(Rect::new(x, y - 10, 1, 10), palette::FG);
+                    self.fill(Rect::new(x + 9, y - 10, 1, 10), palette::FG);
+                    x + 11
                 }
                 _ => self.text(x, y, glyph, META.bold(), palette::FG),
             };
@@ -1177,37 +1453,58 @@ fn legend_row_at(x: i32, y: i32) -> Option<Category> {
     Category::ALL.get(((y - top) / 36) as usize).copied()
 }
 
+/// The node at `path`, such as `ux0:app/PCSE00001`, in `tree`, which is
+/// one device's or the combined tree for All.
+fn find_path(tree: &Tree, path: &str) -> Option<NodeId> {
+    let (device, rest) = path.split_once(':')?;
+    let device = format!("{device}:");
+    let mut at = tree.root();
+    if tree.name(at) != device {
+        at = tree.children(at).find(|&c| tree.name(c) == device)?;
+    }
+    for part in rest.split('/').filter(|p| !p.is_empty()) {
+        at = tree.children(at).find(|&c| tree.name(c) == part)?;
+    }
+    Some(at)
+}
+
 /// The biggest files and folders below `view`, without `view` itself or
 /// the unscanned block, at most [`LARGEST_ROWS`] of them, biggest first.
+/// A folder is never smaller than anything inside it, so once the list is
+/// full, a folder no bigger than its smallest entry is skipped with
+/// everything below it.
 fn largest(tree: &Tree, view: NodeId, metric: Metric) -> Vec<NodeId> {
-    let mut all = Vec::new();
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    // The smallest kept entry is on top; ties keep the lower id.
+    let mut kept: BinaryHeap<(Reverse<u64>, NodeId)> = BinaryHeap::with_capacity(LARGEST_ROWS + 1);
     let mut stack: Vec<NodeId> = tree.children(view).collect();
     while let Some(id) = stack.pop() {
         let n = tree.node(id);
-        if n.kind == NodeKind::Unscanned || n.measure(metric) == 0 {
+        let size = n.measure(metric);
+        if n.kind == NodeKind::Unscanned || size == 0 {
             continue;
         }
-        all.push((n.measure(metric), id));
+        if kept.len() == LARGEST_ROWS && kept.peek().is_some_and(|&(Reverse(min), _)| size <= min) {
+            continue;
+        }
+        kept.push((Reverse(size), id));
+        if kept.len() > LARGEST_ROWS {
+            kept.pop();
+        }
         stack.extend(tree.children(id));
     }
-    let by_size = |a: &(u64, NodeId), b: &(u64, NodeId)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
-    if all.len() > LARGEST_ROWS {
-        all.select_nth_unstable_by(LARGEST_ROWS, by_size);
-        all.truncate(LARGEST_ROWS);
-    }
-    all.sort_unstable_by(by_size);
-    all.into_iter().map(|(_, id)| id).collect()
+    let mut rows: Vec<(u64, NodeId)> = kept.into_iter().map(|(Reverse(s), id)| (s, id)).collect();
+    rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    rows.into_iter().map(|(_, id)| id).collect()
 }
 
-/// Bytes per category over every file in the tree.
-fn category_totals(tree: &Tree, metric: Metric) -> [u64; 7] {
-    let mut totals = [0u64; 7];
-    for id in 0..tree.len() as NodeId {
-        let n = tree.node(id);
-        if n.kind == NodeKind::File {
-            let (cat, _) = Classification::unpack(n.class);
-            totals[cat as usize] += n.measure(metric);
-        }
-    }
-    totals
+/// Changes whenever the tree does: its size, its totals or which device
+/// it is. A scan adds nodes, a rescan or a device switch swaps the tree.
+fn tree_key(tree: &Tree) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let root = tree.node(tree.root());
+    (tree.len(), root.size, root.allocated, root.files, tree.name(tree.root())).hash(&mut h);
+    h.finish()
 }
