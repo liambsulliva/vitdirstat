@@ -14,3 +14,7 @@ repository = "https://github.com/liambsulliva/vitdirstat"
 panic = "unwind"
 lto = true
 opt-level = 2
+
+# rars builds for the Vita only with the patch in vendor/rars (see its VITDIRSTAT.md).
+[patch.crates-io]
+rars = { path = "vendor/rars" }

@@ -1,0 +1,378 @@
+//! The file operation screens driven by buttons, as a person would, with
+//! real files in a temporary folder standing in for the card.
+
+use std::path::PathBuf;
+
+use vitdirstat_core::fileop::{Access, Choice, Fs, FsError, Hooks, Job, Op, Progress, Run};
+use vitdirstat_core::{Rules, Tree};
+
+use super::{Action, App, Button, Request, Status, Usage, find_path};
+use crate::card::HostCard;
+use crate::font::NoFont;
+
+struct Card {
+    dir: PathBuf,
+    // The USB lock tests claim ux0 for the whole process; while one runs,
+    // every file operation here would be refused, so they take turns.
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Made-up files on ux0 and an empty uma0, and the scan tree of ux0.
+fn setup(name: &str) -> (Card, Tree, App) {
+    let serial = crate::usb::lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("vitdirstat-ops-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: &[(&str, usize)] = &[
+        ("data/gamex/level0/a.bin", 3000),
+        ("data/gamex/level0/b.bin", 2000),
+        ("data/gamex/c.dat", 500),
+        ("video/clip.mp4", 900),
+        ("tai/config.txt", 40),
+    ];
+    let mut tree = Tree::new("ux0:", 512);
+    for (path, size) in files {
+        let real = dir.join("ux0").join(path);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, vec![b'x'; *size]).unwrap();
+        let mut at = tree.root();
+        let parts: Vec<&str> = path.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            let found = tree.children(at).find(|&c| tree.name(c) == *part);
+            at = match found {
+                Some(c) => c,
+                None if i + 1 == parts.len() => tree.add_file(at, part, *size as u64),
+                None => tree.add_dir(at, part),
+            };
+        }
+    }
+    std::fs::create_dir_all(dir.join("uma0")).unwrap();
+    tree.sort_children(vitdirstat_core::Metric::Allocated);
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
+    app.set_card(Box::new(HostCard::new(&dir, &["ux0", "uma0"])));
+    app.relayout(&tree, status());
+    (Card { dir, _serial: serial }, tree, app)
+}
+
+fn status() -> Status {
+    Status { usage: Usage { total: 1 << 30, free: 1 << 29 }, progress: None, scanned_at: 0, utc_offset: 0 }
+}
+
+fn select(app: &mut App, tree: &Tree, path: &str) {
+    let id = find_path(tree, path).unwrap();
+    app.view = tree.parent(id).unwrap();
+    app.selected_node = Some(id);
+    app.relayout(tree, status());
+    assert!(app.trace(tree).contains(&format!("selected={path:?}")), "{}", app.trace(tree));
+}
+
+fn press(app: &mut App, tree: &Tree, buttons: &[Button]) {
+    for &b in buttons {
+        if app.press(b, tree) {
+            app.relayout(tree, status());
+        }
+    }
+}
+
+fn field<'a>(trace: &'a str, key: &str) -> &'a str {
+    let at = trace.find(&format!(" {key}=")).map(|i| i + key.len() + 2).or_else(|| trace.starts_with(&format!("{key}=")).then_some(key.len() + 1)).unwrap();
+    let rest = &trace[at..];
+    if let Some(quoted) = rest.strip_prefix('"') {
+        &quoted[..quoted.find('"').unwrap()]
+    } else {
+        rest.split(' ').next().unwrap()
+    }
+}
+
+/// Moves the menu to `item` with ↓ and returns.
+fn menu_to(app: &mut App, tree: &Tree, item: &str) {
+    press(app, tree, &[Button::Start]);
+    for _ in 0..20 {
+        let t = app.trace(tree);
+        if field(&t, "menu").starts_with(&format!("{item}:")) {
+            return;
+        }
+        press(app, tree, &[Button::Down]);
+    }
+    panic!("no {item} in the menu: {}", app.trace(tree));
+}
+
+struct Quiet;
+
+impl Hooks for Quiet {
+    fn save(&mut self, _: Option<&[u8]>) -> Result<(), FsError> {
+        Ok(())
+    }
+    fn progress(&mut self, _: &Progress) {}
+    fn keep_going(&mut self) -> bool {
+        true
+    }
+}
+
+/// Runs the job the app asked for, on the real files, as the worker does.
+fn run_requested(app: &mut App, card: &Card) -> Job {
+    let mut job = app
+        .take_requests()
+        .into_iter()
+        .find_map(|r| if let Request::Start(j) = r { Some(j) } else { None })
+        .expect("no job requested");
+    let rules = Rules::builtin();
+    let access = Access::new(&rules, job.expert);
+    let mut fs = HostCard::new(&card.dir, &["ux0", "uma0"]);
+    assert_eq!(job.run(&mut fs, &access, &mut Quiet, None), Run::Finished);
+    job
+}
+
+#[test]
+fn start_menu_lists_file_operations() {
+    let (_card, tree, mut app) = setup("menu");
+    select(&mut app, &tree, "ux0:data/gamex");
+    press(&mut app, &tree, &[Button::Start]);
+    let items: Vec<String> = app.menu_items(&tree).iter().map(|i| format!("{i:?}")).collect();
+    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Ftp", "Settings"]);
+    // → jumps to the right column, → again picks the next device there.
+    press(&mut app, &tree, &[Button::Right]);
+    assert_eq!(field(&app.trace(&tree), "menu"), "Device:ux0");
+    press(&mut app, &tree, &[Button::Right]);
+    assert_eq!(field(&app.trace(&tree), "menu"), "Device:uma0");
+    press(&mut app, &tree, &[Button::Left, Button::Down, Button::Left]);
+    assert_eq!(field(&app.trace(&tree), "menu"), "Mark:ux0");
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "menu"), "closed");
+
+    // A locked item: Move, Rename and Delete stay listed, greyed.
+    select(&mut app, &tree, "ux0:tai");
+    let (context, _) = app.menu_rows(&tree);
+    let delete = context.iter().find(|r| r.item == super::menu::MenuItem::Delete).unwrap();
+    assert!(delete.disabled);
+    assert!(delete.note.as_ref().unwrap().starts_with("Locked."));
+}
+
+#[test]
+fn copy_to_another_device_through_the_picker() {
+    let (card, tree, mut app) = setup("copy");
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Copy");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Dest:Copy:ux0:data:0");
+    // The picker starts in the item's folder; → goes to uma0's root.
+    press(&mut app, &tree, &[Button::Right]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Dest:Copy:uma0::0");
+    // New folder here, through the keyboard.
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Name:Pick:0:-"));
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Keyboard { text, .. } if text == "New folder")));
+    app.keyboard_done(Some("Backups".into()));
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Dest:Copy:uma0:Backups:1");
+    press(&mut app, &tree, &[Button::View]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Progress:0");
+    let job = run_requested(&mut app, &card);
+    assert!(card.dir.join("uma0/Backups/gamex/level0/a.bin").exists());
+    assert!(card.dir.join("ux0/data/gamex/level0/a.bin").exists());
+    app.job_done(job.op, job.summary());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Summary:Copied gamex");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+}
+
+#[test]
+fn picker_refuses_what_cant_work() {
+    let (_card, tree, mut app) = setup("refuse");
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Move");
+    press(&mut app, &tree, &[Button::Open, Button::View]);
+    assert_eq!(field(&app.trace(&tree), "toast"), "It is already here.");
+    assert!(field(&app.trace(&tree), "ops").starts_with("Dest:Move:ux0:data"));
+    // Into its own folder.
+    press(&mut app, &tree, &[Button::Down]);
+    assert!(field(&app.trace(&tree), "ops").ends_with(":1"));
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Dest:Move:ux0:data:1"), "a source folder can't be opened");
+    // Up to the root, then ○ closes from there.
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Dest:Move:ux0::1");
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+}
+
+#[test]
+fn delete_needs_the_full_hold() {
+    let (card, tree, mut app) = setup("delete");
+    app.ops.settings.hold_ms = 1000;
+    select(&mut app, &tree, "ux0:video/clip.mp4");
+    press(&mut app, &tree, &[Button::Mark]);
+    assert_eq!(field(&app.trace(&tree), "marked"), "1");
+    select(&mut app, &tree, "ux0:data/gamex/c.dat");
+    menu_to(&mut app, &tree, "Delete");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:2");
+    // A short press and let go does nothing.
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(!app.tick(&tree));
+    assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:2:held");
+    app.release(Button::Open);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(!app.tick(&tree));
+    assert!(app.take_requests().is_empty());
+    // Holding the whole second deletes.
+    press(&mut app, &tree, &[Button::Open]);
+    std::thread::sleep(std::time::Duration::from_millis(1050));
+    assert!(app.tick(&tree));
+    let job = run_requested(&mut app, &card);
+    assert_eq!(job.op, Op::Delete);
+    assert!(!card.dir.join("ux0/video/clip.mp4").exists());
+    assert!(!card.dir.join("ux0/data/gamex/c.dat").exists());
+    assert!(card.dir.join("ux0/data/gamex/level0/a.bin").exists());
+    app.job_done(job.op, job.summary());
+    assert_eq!(field(&app.trace(&tree), "marked"), "0");
+}
+
+#[test]
+fn rename_and_new_folder_through_the_keyboard() {
+    let (card, tree, mut app) = setup("rename");
+    select(&mut app, &tree, "ux0:video/clip.mp4");
+    press(&mut app, &tree, &[Button::Mark]);
+    menu_to(&mut app, &tree, "Rename");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Name:Rename:0:-:clip.mp4");
+    // Unchanged, the name can't be used yet.
+    press(&mut app, &tree, &[Button::Down, Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "toast"), "Type a new name first.");
+    press(&mut app, &tree, &[Button::Up, Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Name:Rename:0:kb:clip.mp4");
+    // Buttons wait while the keyboard is up.
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Name:Rename:0:kb:clip.mp4");
+    app.keyboard_done(Some("bad:name".into()));
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(field(&app.trace(&tree), "toast").contains("can't contain"));
+    press(&mut app, &tree, &[Button::Up, Button::Open]);
+    app.keyboard_done(None);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Name:Rename:0:-:bad:name");
+    press(&mut app, &tree, &[Button::Open]);
+    app.keyboard_done(Some("Holiday clip.mp4".into()));
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert!(card.dir.join("ux0/video/Holiday clip.mp4").exists());
+    assert!(!card.dir.join("ux0/video/clip.mp4").exists());
+    assert!(app.marks.contains("ux0:video/Holiday clip.mp4"), "the mark follows the rename");
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Rescan(d) if d == &["ux0"])));
+    assert!(app.take_actions().contains(&Action::Ops));
+
+    // A case-only rename works on a card that ignores case.
+    app.marks.clear();
+    let tree2 = tree.clone();
+    select(&mut app, &tree2, "ux0:data/gamex");
+    menu_to(&mut app, &tree2, "Rename");
+    press(&mut app, &tree2, &[Button::Open, Button::Open]);
+    app.keyboard_done(Some("GameX".into()));
+    press(&mut app, &tree2, &[Button::Open]);
+    let names: Vec<String> = std::fs::read_dir(card.dir.join("ux0/data")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["GameX"]);
+
+    // New folder in the open folder.
+    menu_to(&mut app, &tree2, "NewFolder");
+    press(&mut app, &tree2, &[Button::Open, Button::Open]);
+    app.keyboard_done(Some("Saves".into()));
+    press(&mut app, &tree2, &[Button::Open]);
+    assert!(card.dir.join("ux0/data/Saves").is_dir());
+    assert_eq!(field(&app.trace(&tree2), "toast"), "Made ux0:data/Saves.");
+}
+
+#[test]
+fn expert_mode_unlocks_after_a_long_hold() {
+    let (_card, tree, mut app) = setup("expert");
+    select(&mut app, &tree, "ux0:tai");
+    press(&mut app, &tree, &[Button::Mark]);
+    assert_eq!(field(&app.trace(&tree), "marked"), "0");
+    assert_eq!(field(&app.trace(&tree), "details"), "ux0:tai");
+    press(&mut app, &tree, &[Button::Back]);
+    // Settings' Expert mode row asks first.
+    menu_to(&mut app, &tree, "Settings");
+    press(&mut app, &tree, &[Button::Open]);
+    for _ in 0..20 {
+        if field(&app.trace(&tree), "settings").starts_with("expert_mode:") {
+            break;
+        }
+        press(&mut app, &tree, &[Button::Down]);
+    }
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:off");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
+    // × on Keep it off closes it.
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "expert"), "false");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
+    press(&mut app, &tree, &[Button::Down, Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Expert:1:held");
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    assert!(!app.tick(&tree), "1.5 s isn't long enough for Expert mode");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(app.tick(&tree));
+    assert_eq!(field(&app.trace(&tree), "expert"), "true");
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:on");
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "settings"), "closed");
+    // ux0:tai now takes a mark, with a caution line.
+    press(&mut app, &tree, &[Button::Mark]);
+    assert_eq!(field(&app.trace(&tree), "marked"), "1");
+}
+
+#[test]
+fn progress_conflict_and_recovery_answer_the_worker() {
+    let (_card, tree, mut app) = setup("progress");
+    let job = Job::new(1, Op::Copy, Some("uma0:".into()), &["ux0:video/clip.mp4".to_string()], 0);
+    let mut view = super::JobView::new(&job);
+    app.update_job(view.clone());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Progress:0");
+    view.conflict = Some(super::ConflictView {
+        item: 0,
+        name: "clip.mp4".into(),
+        dest: "uma0:".into(),
+        there: Default::default(),
+        this: Default::default(),
+        replace_block: Some("Locked.".into()),
+        both: "clip (2).mp4".into(),
+        left: 2,
+    });
+    app.update_job(view.clone());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Conflict:1:one");
+    // Replace is off, so ↑ stays on Keep both.
+    press(&mut app, &tree, &[Button::Up, Button::Mark, Button::Open]);
+    let reqs = app.take_requests();
+    assert!(matches!(reqs.as_slice(), [Request::Resolve(Choice::KeepBoth, true)]), "{reqs:?}");
+    view.conflict = None;
+    app.update_job(view.clone());
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Progress:0:stopping");
+    press(&mut app, &tree, &[Button::Back]);
+    let reqs = app.take_requests();
+    assert!(matches!(reqs.as_slice(), [Request::Cancel]), "one cancel only: {reqs:?}");
+
+    let mut job = Job::new(2, Op::Move, Some("uma0:".into()), &["ux0:video/clip.mp4".to_string()], 0);
+    job.settle(&mut HostCard::new(&_card.dir, &["ux0", "uma0"]));
+    app.open_recovery(job.recovery("1 Dec, 10:00"));
+    assert_eq!(field(&app.trace(&tree), "ops"), "Recovery:0");
+    press(&mut app, &tree, &[Button::Right, Button::Left, Button::Open]);
+    assert!(matches!(app.take_requests().as_slice(), [Request::Recover(true)]));
+}
+
+/// The host card refuses to rename onto an existing file, like the
+/// engine's tests expect of every card.
+#[test]
+fn host_card_never_replaces() {
+    let (card, _tree, _app) = setup("strict");
+    let mut fs = HostCard::new(&card.dir, &["ux0", "uma0"]);
+    assert_eq!(fs.rename("ux0:video/clip.mp4", "ux0:tai/config.txt"), Err(FsError::EXISTS));
+    assert!(fs.stat("ux0:nothing").unwrap_err().is_not_found());
+}

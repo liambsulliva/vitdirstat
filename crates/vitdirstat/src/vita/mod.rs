@@ -1,9 +1,15 @@
 //! The Vita frontend: a scanner thread feeding one tree per device, and an
 //! SDL2 loop that draws the treemap and handles buttons and touch.
 
+mod card;
+mod fileops;
 mod connect;
 mod font;
+mod ime;
 mod io;
+mod memory;
+mod viewer;
+mod produce;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -102,6 +108,9 @@ pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
     log_firmware();
+    memory::log_state("at start");
+    #[cfg(feature = "memprobe")]
+    memory::probe_dictionaries();
     let _ = std::fs::remove_file(OLD_CACHE);
     recover_reports();
 
@@ -125,6 +134,7 @@ pub fn run() {
         log!("no storage device answered; nothing to show");
         return;
     }
+    memory::log_state("with caches");
     start_scan(queue);
     if let Err(e) = frontend(&devices) {
         log!("frontend stopped: {e}");
@@ -384,6 +394,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut screen = textures
         .create_texture_streaming(PixelFormatEnum::ARGB8888, SCREEN_W as u32, SCREEN_H as u32)
         .map_err(|e| e.to_string())?;
+    memory::log_state("after SDL");
     // SAFETY: plain query; device 0 is the front panel, 1 the rear.
     let front = unsafe { sdl2::sys::SDL_GetTouchDevice(0) };
     let mut events = sdl.event_pump()?;
@@ -396,6 +407,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
     };
     let mut app = App::new(&lock(&devices[0].scan).tree, font);
+    let mut viewers = viewer::Io::default();
     app.set_tabs(app_labels(devices), 0);
     let mut conn = connect::Connections::new(&mut app, devices.iter().map(|d| d.name.to_string()).collect());
     // An index into `devices`, or `devices.len()` for All.
@@ -420,6 +432,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut fingers: Vec<i64> = Vec::new();
     let mut last_lift: Option<(Instant, i32, i32)> = None;
     let utc_offset = utc_offset();
+    let mut fileops = fileops::FileOps::start(&mut app, utc_offset);
     let tracing = std::fs::metadata(TRACE_FLAG).is_ok();
     let mut trace_pending = false;
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
@@ -444,6 +457,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
             if let Event::FingerUp { touch_id, finger_id, x, y, .. } = event {
                 if touch_id == front {
+                    app.release_hold();
                     fingers.retain(|&f| f != finger_id);
                     last_lift = Some((Instant::now(), (x * SCREEN_W as f32) as i32, (y * SCREEN_H as f32) as i32));
                 }
@@ -485,6 +499,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         }
                     }
                 }
+                // Letting go of × before a hold bar fills cancels it.
+                Event::ControllerButtonUp { button: Pad::A, .. } => {
+                    app.release(Button::Open);
+                    None
+                }
                 Event::ControllerButtonDown { button, .. } => {
                     if let Some(b) = map_button(button) {
                         needs_layout |= with_tree(devices, open, &combined, |tree| app.press(b, tree));
@@ -495,6 +514,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 // buttons; SDL's controller mapping has the PS TV's L1 and R1.
                 Event::JoyButtonDown { button_idx: VITA_L, .. } => Some((open + devices.len()) % (devices.len() + 1)),
                 Event::JoyButtonDown { button_idx: VITA_R, .. } => Some((open + 1) % (devices.len() + 1)),
+                Event::TextInput { text, .. } => {
+                    viewers.text(&text, &mut app, &video);
+                    None
+                }
                 _ => None,
             };
             let mut picked = picked;
@@ -512,6 +535,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    Action::View(request) => viewers.handle(request, &mut app, &video),
+                    Action::Ops => {}
                     Action::Settings(crate::settings::Event::Close) => {
                         if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
                             log!("can't save settings: {e}");
@@ -529,12 +554,24 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 }
             }
             // One tab change a frame, whatever reported it.
-            if let Some(t) = picked.filter(|&t| t != open && !tab_changed) {
+            // L and R don't switch tabs under an open viewer.
+            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && app.viewers.open.is_none()) {
                 tab_changed = true;
                 open = t;
                 combined = None;
                 (needs_layout, needs_reset, was_done) = (true, true, false);
             }
+        }
+
+        viewers.tick(&mut app, false);
+        let out = fileops.frame(&mut app);
+        needs_layout |= out.redraw;
+        if fileops::rescan_devices(devices, &out.rescan, open) {
+            (needs_layout, needs_reset, was_done) = (true, true, false);
+            combined = None;
+        }
+        if app.ops_open() && with_tree(devices, open, &combined, |tree| app.tick(tree)) {
+            needs_layout = true;
         }
 
         needs_layout |= conn.tick(&mut app);
@@ -618,7 +655,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         was_done = done;
         let laid_out = frame_start.elapsed();
 
-        let busy = !done || conn.keeps_awake() || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) || devices.iter().any(|d| !lock(&d.scan).done);
+        let busy = !done
+            || conn.keeps_awake()
+            || jobs.exporting.load(std::sync::atomic::Ordering::Acquire)
+            || fileops.is_busy()
+            || devices.iter().any(|d| !lock(&d.scan).done);
         if busy && last_power_tick.elapsed() >= Duration::from_secs(1) {
             // Keep the Vita awake through a scan, an export or FTP, but let the
             // screen dim as usual.
@@ -631,9 +672,13 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             last_power_sample = Some(Instant::now());
         }
         let bar = progress.map_or(0, |p| (p * SCREEN_W as f64).round() as u32);
-        let redraw = app.dirty || had_input || bar != last_bar;
+        // The system keyboard draws as SDL presents, so it needs every frame.
+        let redraw = app.dirty || had_input || bar != last_bar || fileops.keyboard_open();
         if app.dirty {
-            screen.with_lock(None, |buf, pitch| app.expand(buf, pitch))?;
+            screen.with_lock(None, |buf, pitch| {
+                app.expand(buf, pitch);
+                viewers.draw_image(&app, buf, pitch);
+            })?;
             app.dirty = false;
         }
         let work = frame_start.elapsed();

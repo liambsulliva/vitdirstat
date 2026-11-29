@@ -92,9 +92,10 @@ def tailnet_section(s, h, log):
         s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
         return
     s.check("the daemon reads as not running", state == "NotRunning", f"tailnet={state}")
-    open_row(s, h, "Tailnet", "Start FTP over Tailnet", menu="closed", connect="none", ftp="off",
-             toast="Open the Tailnet Daemon bubble first.")
+    open_row(s, h, "Tailnet", "Start FTP over Tailnet", menu=lambda v: v.startswith("Tailnet:"), connect="none",
+             ftp="off", toast="Open the Tailnet Daemon bubble first.")
     s.shot("tailnet-not-running")
+    s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
 
 def section(s, h, log):
@@ -182,6 +183,7 @@ def section(s, h, log):
     s.check("the Vita stays awake while FTP runs", log.wait_for(r"power: .*busy=true", 40), "no busy power line")
     if s.state.get("tailnet") not in (None, "absent"):
         open_row(s, h, "Tailnet", "Start FTP over Tailnet", connect="none", toast="FTP is running on Wi-Fi.")
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
     open_row(s, h, "Ftp", "Stop FTP server", connect="StopConfirm")
     s.step("× stops it", lambda: h.press("cross"), connect="none", ftp="off", toast=lambda v: v.startswith("FTP stopped."))
     s.shot("ftp-stopped")

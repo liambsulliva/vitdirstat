@@ -183,19 +183,24 @@ fn running(app: &App) -> Option<Via> {
     app.connect.ftp.as_ref().map(|f| f.via)
 }
 
-/// Why a row can't start now: a short state for the row's right edge and
-/// the line the toast says when it's pressed anyway.
-fn blocked(app: &App, item: MenuItem) -> Option<(&'static str, &'static str)> {
+/// The line under a row that can't run now, which the menu also says as a
+/// toast when the row is pressed anyway.
+pub(super) fn note(app: &App, item: MenuItem) -> Option<String> {
+    blocked(app, item).map(str::to_string)
+}
+
+/// Why a row can't start now, as the line under it says.
+fn blocked(app: &App, item: MenuItem) -> Option<&'static str> {
     match item {
-        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some(("Starting", "FTP is starting.")),
-        MenuItem::Ftp if running(app) == Some(Via::Tailnet) => Some(("On Tailnet", "FTP is running over Tailnet.")),
+        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some("FTP is starting."),
+        MenuItem::Ftp if running(app) == Some(Via::Tailnet) => Some("FTP is running over Tailnet."),
         MenuItem::Tailnet => match (running(app), app.connect.tailnet) {
             (Some(Via::Tailnet), _) => None,
-            (Some(Via::Wifi), _) => Some(("On Wi-Fi", "FTP is running on Wi-Fi.")),
-            (_, Some(Tailnet::NotRunning) | None) => Some(("Not running", "Open the Tailnet Daemon bubble first.")),
-            (_, Some(Tailnet::Offline)) => Some(("Offline", "Tailnet offline.")),
+            (Some(Via::Wifi), _) => Some("FTP is running on Wi-Fi."),
+            (_, Some(Tailnet::NotRunning) | None) => Some("Open the Tailnet Daemon bubble first."),
+            (_, Some(Tailnet::Offline)) => Some("Tailnet offline."),
             _ if ftp_settings(&app.settings).port < 1024 => {
-                Some(("Port 21", "Port 21 can't go over Tailnet. Pick another in Settings."))
+                Some("Port 21 can't go over Tailnet.")
             }
             _ => None,
         },
@@ -206,7 +211,7 @@ fn blocked(app: &App, item: MenuItem) -> Option<(&'static str, &'static str)> {
 /// × on a Connect or Settings row.
 pub(super) fn run(app: &mut App, item: MenuItem) {
     app.close_overlay();
-    if let Some((_, why)) = blocked(app, item) {
+    if let Some(why) = blocked(app, item) {
         app.say(why);
         return;
     }
@@ -307,9 +312,10 @@ pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, right: i32, t
     let sign_in = if ftp_settings(&app.settings).open { "Open, no PIN" } else { "PIN" };
     let (label, detail) = match item {
         MenuItem::Ftp if running(app) == Some(Via::Wifi) => ("Stop FTP server", ""),
-        MenuItem::Ftp => ("Start FTP server", block.map_or(if app.connect.wifi { sign_in } else { "Wi-Fi off" }, |b| b.0)),
+        // A blocked row says why on the line under it, so it needs no state.
+        MenuItem::Ftp => ("Start FTP server", if block.is_some() { "" } else if app.connect.wifi { sign_in } else { "Wi-Fi off" }),
         MenuItem::Tailnet if running(app) == Some(Via::Tailnet) => ("Stop FTP over Tailnet", ""),
-        MenuItem::Tailnet => ("Start FTP over Tailnet", block.map_or(sign_in, |b| b.0)),
+        MenuItem::Tailnet => ("Start FTP over Tailnet", if block.is_some() { "" } else { sign_in }),
         _ => ("Settings", ""),
     };
     let colour = if block.is_some() { palette::FG_MUTED } else { palette::FG };
@@ -566,20 +572,10 @@ mod tests {
         app.take_actions().into_iter().filter_map(|a| if let Action::Connect(r) = a { Some(r) } else { None }).collect()
     }
 
-    /// START, then ↑ `ups` times from the first row, then ×.
-    fn pick(app: &mut App, tree: &Tree, ups: usize) {
-        app.press(Button::Start, tree);
-        for _ in 0..ups {
-            app.press(Button::Up, tree);
-        }
-        app.press(Button::Open, tree);
-        app.relayout(tree, app.status);
-    }
-
     #[test]
     fn start_asks_the_frontend_and_failure_shows_in_the_dialog() {
         let (mut app, tree) = app();
-        pick(&mut app, &tree, 2);
+        pick_item(&mut app, &tree, MenuItem::Ftp);
         assert_eq!(requests(&mut app), vec![Request::StartFtp]);
         app.connect.failure = Some("Connect to Wi-Fi first".into());
         app.connect.show_dialog();
@@ -625,28 +621,38 @@ mod tests {
         let (mut app, tree) = app();
         running(&mut app, &tree);
         app.press(Button::Back, &tree);
-        pick(&mut app, &tree, 2);
+        pick_item(&mut app, &tree, MenuItem::Ftp);
         assert_eq!(app.connect.overlay, Some(Overlay::StopConfirm));
         assert!(requests(&mut app).is_empty());
         app.press(Button::Back, &tree);
         assert!(!app.connect.is_open() && app.connect.ftp.is_some());
-        pick(&mut app, &tree, 2);
+        pick_item(&mut app, &tree, MenuItem::Ftp);
         app.press(Button::Open, &tree);
         assert_eq!(requests(&mut app), vec![Request::StopFtp]);
     }
 
-    /// START, then ↑ to the row `item`, then ×. Rows wrap, so ↑ from the
-    /// first row reaches Settings, then Tailnet, then FTP.
+    /// START, then ↑ until the menu is on `item`, then ×.
     fn pick_item(app: &mut App, tree: &Tree, item: MenuItem) {
-        let items = app.menu_items();
-        let ups = items.len() - items.iter().position(|&i| i == item).unwrap();
-        pick(app, tree, ups);
+        // A greyed row leaves the menu open after it says why.
+        if app.trace(tree).contains("menu=closed") {
+            app.press(Button::Start, tree);
+        }
+        let want = format!("menu={item:?}:");
+        for _ in 0..30 {
+            if app.trace(tree).contains(&want) {
+                break;
+            }
+            app.press(Button::Up, tree);
+        }
+        assert!(app.trace(tree).contains(&want), "no {item:?} row");
+        app.press(Button::Open, tree);
+        app.relayout(tree, app.status);
     }
 
     #[test]
     fn tailnet_row_shows_only_with_the_daemon_and_greys_with_a_reason() {
         let (mut app, tree) = app();
-        assert!(!app.menu_items().contains(&MenuItem::Tailnet));
+        assert!(!app.menu_items(&tree).contains(&MenuItem::Tailnet));
         app.connect.tailnet = Some(Tailnet::NotRunning);
         pick_item(&mut app, &tree, MenuItem::Tailnet);
         assert_eq!(app.toast.as_deref(), Some("Open the Tailnet Daemon bubble first."));
@@ -688,7 +694,7 @@ mod tests {
     #[test]
     fn settings_row_opens_the_settings_screen_with_the_ftp_rows() {
         let (mut app, tree) = app();
-        pick(&mut app, &tree, 1);
+        pick_item(&mut app, &tree, MenuItem::Settings);
         assert!(app.settings.is_open);
         assert_eq!(ftp_settings(&app.settings), FtpSettings { port: 2121, open: false, ur0: Ur0Access::Hidden });
         app.settings.set("ftp_port", "2122");
@@ -716,7 +722,7 @@ mod tests {
         app.relayout(&tree, app.status);
         assert!(app.trace(&tree).contains("ftp=starting"));
         app.press(Button::Back, &tree);
-        pick(&mut app, &tree, 2);
+        pick_item(&mut app, &tree, MenuItem::Ftp);
         assert_eq!(app.toast.as_deref(), Some("FTP is starting."));
         assert!(requests(&mut app).is_empty());
     }
