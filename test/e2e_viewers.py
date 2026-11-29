@@ -142,8 +142,12 @@ def sweep_map(s, h, log, target, width=10, rows=10):
         moves = [direction] * width
         seen = run_and_read(s, h, log, moves)
         if target in seen:
-            for m in reversed(moves[seen.index(target) + 1:]):
-                h.press(INVERSE[m])
+            # A press at the edge doesn't move, so step back one at a time
+            # until the target is selected again.
+            for _ in range(len(moves)):
+                if s.state.get("selected") == target:
+                    break
+                h.press(INVERSE[direction])
                 state(s, h, log)
             return s.state.get("selected") == target
         before = s.state.get("selected")
@@ -167,13 +171,16 @@ def goto(s, h, log, path):
     for i, part in enumerate(parts):
         prefix = f"{prefix}{part}" if prefix.endswith(":") else f"{prefix}/{part}"
         last = i == len(parts) - 1
-        if last and select_in_largest(s, h, log, prefix):
+        # A file is easiest from its folder's Largest list; a folder is a
+        # tile on the map.
+        is_file = last and "." in part
+        if is_file and select_in_largest(s, h, log, prefix):
             return True
         if s.state.get("mode") != "Map":
             h.press("triangle")
             h.press("triangle")
             state(s, h, log, 2)
-        if not sweep_map(s, h, log, prefix):
+        if not sweep_map(s, h, log, prefix) and not (last and not is_file and select_in_largest(s, h, log, prefix)):
             return False
         if not last:
             h.press("cross")
