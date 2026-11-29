@@ -135,7 +135,7 @@ Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bl
 
 ## Categories and colours
 
-The categories use liambsullivan.com's section colours, in the site's dark and light values. Subtypes are lighter and darker steps of their category's colour, 12% per step.
+The categories use liambsullivan.com's section colours, in the site's dark and light values. Subtypes are lighter and darker steps of their category's colour.
 
 | Category | Site token | Dark | Light | Subtypes |
 |---|---|---|---|---|

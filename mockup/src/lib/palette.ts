@@ -62,7 +62,7 @@ function mix(hex: string, target: number, amount: number): string {
 
 export function step(hex: string, n: number): string {
 	if (n === 0) return hex;
-	return n > 0 ? mix(hex, 255, 0.12 * n) : mix(hex, 0, 0.12 * -n);
+	return n > 0 ? mix(hex, 255, 0.2 * n) : mix(hex, 0, 0.18 * -n);
 }
 
 export function luminance(hex: string): number {
