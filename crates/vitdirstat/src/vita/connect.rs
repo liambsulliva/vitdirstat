@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vitasdk_sys::{
@@ -30,8 +30,6 @@ pub struct Connections {
     server: Option<Server>,
     devices: Vec<String>,
     rules: Arc<Rules>,
-    /// The device USB mode holds; the FTP server reads it on every command.
-    usb: Arc<Mutex<Option<String>>>,
     net_ready: bool,
     last_wifi: Option<Instant>,
 }
@@ -44,7 +42,6 @@ impl Connections {
             server: None,
             devices,
             rules: Arc::new(Rules::builtin()),
-            usb: Arc::new(Mutex::new(None)),
             net_ready: init_net(),
             last_wifi: None,
         }
@@ -87,7 +84,7 @@ impl Connections {
         let s = ui::ftp_settings(&app.settings);
         let pin = (!s.open).then(|| ftp::make_pin(random_u32));
         let cfg = ftp::Config { port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
-        match Server::start(cfg, Arc::new(VitaFs), Arc::clone(&self.rules), Arc::clone(&self.usb)) {
+        match Server::start(cfg, Arc::new(VitaFs), Arc::clone(&self.rules)) {
             Ok(server) => {
                 app.connect.ftp = Some(FtpShown { address: ftp::address(ip, server.port()), pin, stats: server.stats() });
                 self.server = Some(server);

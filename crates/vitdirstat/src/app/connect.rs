@@ -57,8 +57,6 @@ pub struct Connect {
     pub wifi: bool,
     /// Why the last start failed, shown in the dialog instead.
     pub failure: Option<String>,
-    /// The device USB mode holds, which FTP can't reach.
-    pub usb: Option<String>,
     pub(super) overlay: Option<Overlay>,
     /// Where the footer item was drawn, for touch.
     footer: Option<Rect>,
@@ -323,7 +321,7 @@ pub(super) fn hints(app: &mut App, inside: Rect, hints: &[(&str, &str)]) {
 fn draw_dialog(app: &mut App) {
     let failure = app.connect.failure.clone();
     let shown = app.connect.ftp.as_ref().map(|f| (f.address.clone(), f.pin.clone()));
-    let usb = app.connect.usb.clone().filter(|_| shown.is_some());
+    let usb = crate::usb::lock::device().filter(|_| shown.is_some());
     let Some((address, pin)) = shown else {
         let message = failure.unwrap_or_else(|| "Connect to Wi-Fi first".into());
         let inside = panel(app, DIALOG_W, 2 + PAD_Y + 28 + PAD_Y + HINTS_H);

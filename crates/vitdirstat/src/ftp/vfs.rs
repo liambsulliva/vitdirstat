@@ -6,6 +6,8 @@
 use vitdirstat_core::Rules;
 use vitdirstat_core::rules::{Protection, Subject};
 
+use crate::usb::lock;
+
 /// How ur0 shows over FTP. It's never writable.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ur0Access {
@@ -77,7 +79,6 @@ pub(crate) fn device_of(real: &str) -> &str {
 pub(crate) struct Policy<'a> {
     pub(crate) devices: &'a [String],
     pub(crate) ur0: Ur0Access,
-    pub(crate) usb: Option<String>,
     pub(crate) rules: &'a Rules,
 }
 
@@ -94,9 +95,7 @@ impl Policy<'_> {
         if dev == "ur0:" && self.ur0 == Ur0Access::Hidden {
             return Err(Denied::NotFound);
         }
-        if self.usb.as_deref().is_some_and(|u| u == dev) {
-            return Err(Denied::Usb(dev.trim_end_matches(':').to_string()));
-        }
+        lock::check(dev).map_err(|b| Denied::Usb(b.device))?;
         Ok(())
     }
 
@@ -156,34 +155,40 @@ mod tests {
         assert_eq!(device_of("uma0:a/b"), "uma0:");
     }
 
-    fn policy(rules: &Rules, ur0: Ur0Access, usb: Option<&str>) -> Vec<Result<(), Denied>> {
+    fn policy(rules: &Rules, ur0: Ur0Access) -> Vec<Result<(), Denied>> {
         let devices = vec!["ux0:".to_string(), "uma0:".to_string(), "ur0:".to_string()];
-        let p = Policy { devices: &devices, ur0, usb: usb.map(String::from), rules };
+        let p = Policy { devices: &devices, ur0, rules };
         vec![p.read("ur0:temp"), p.write("ur0:temp/a"), p.read("ux0:data"), p.change("ux0:tai/config.txt", false)]
     }
 
     #[test]
     fn ur0_is_hidden_then_read_only() {
+        let _serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let rules = Rules::builtin();
-        let r = policy(&rules, Ur0Access::Hidden, None);
+        let r = policy(&rules, Ur0Access::Hidden);
         assert_eq!(r[0], Err(Denied::NotFound));
-        let r = policy(&rules, Ur0Access::ReadOnly, None);
+        let r = policy(&rules, Ur0Access::ReadOnly);
         assert_eq!(r[0], Ok(()));
         assert_eq!(r[1], Err(Denied::ReadOnly("ur0".into())));
     }
 
     #[test]
     fn locked_items_cannot_change() {
+        let _serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let rules = Rules::builtin();
-        assert_eq!(policy(&rules, Ur0Access::Hidden, None)[3], Err(Denied::Locked));
+        assert_eq!(policy(&rules, Ur0Access::Hidden)[3], Err(Denied::Locked));
     }
 
     #[test]
     fn usb_device_is_out_of_reach() {
+        let _serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let rules = Rules::builtin();
         let devices = vec!["ux0:".to_string(), "uma0:".to_string()];
-        let p = Policy { devices: &devices, ur0: Ur0Access::Hidden, usb: Some("ux0:".into()), rules: &rules };
+        let p = Policy { devices: &devices, ur0: Ur0Access::Hidden, rules: &rules };
+        let claim = lock::claim("ux0").unwrap();
         assert_eq!(p.read("ux0:data"), Err(Denied::Usb("ux0".into())));
         assert_eq!(p.listed(), vec!["uma0:".to_string()]);
+        drop(claim);
+        assert_eq!(p.read("ux0:data"), Ok(()));
     }
 }
