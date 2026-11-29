@@ -318,7 +318,7 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 - USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence.
 - USB is read-write or nothing; there is no read-only stage. Before connecting, the app stops scans, closes every file it holds, closes other apps and unmounts the device; while connected, the screen is a full-screen lock; on disconnect or a pulled cable it remounts and rescans.
-- Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV.
+- Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV. The check reads the real version (`_vshSblGetSystemSwVersion`): HENkaku setups often report a spoofed, newer one through `sceKernelGetSystemSwVersion`. The app logs both at startup.
 - USB ships only after a hardware test that pulls the cable mid-copy and finds the card still mounts and reads cleanly, run with the owner's OK. If it can't be made safe, USB moves to the backlog rather than shipping read-only.
 
 ## Export

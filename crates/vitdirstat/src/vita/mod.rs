@@ -100,6 +100,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
+    log_firmware();
     let _ = std::fs::remove_file(OLD_CACHE);
     recover_reports();
 
@@ -144,6 +145,28 @@ fn recover_reports() {
         log!("recovering {base} after an interrupted export");
         store::recover(&mut store::Disk, &base);
     }
+}
+
+/// The firmware version, as the system reports it and as the boot
+/// partition holds it. HENkaku can spoof the first; USB support depends on
+/// the real one.
+fn log_firmware() {
+    use vitasdk_sys::{SceKernelFwInfo, SceKernelSystemSwVersion, _vshSblGetSystemSwVersion, sceKernelGetSystemSwVersion};
+    // SAFETY: both are plain data the calls fill in; `size` says how big.
+    let mut reported: SceKernelSystemSwVersion = unsafe { std::mem::zeroed() };
+    reported.size = std::mem::size_of::<SceKernelSystemSwVersion>() as u32;
+    let mut real: SceKernelFwInfo = unsafe { std::mem::zeroed() };
+    real.size = std::mem::size_of::<SceKernelFwInfo>() as u32;
+    // SAFETY: each call writes only into the struct it's given.
+    let (a, b) = unsafe { (sceKernelGetSystemSwVersion(&mut reported), _vshSblGetSystemSwVersion(&mut real)) };
+    let text = |s: &[core::ffi::c_char]| s.iter().take_while(|&&c| c != 0).map(|&c| c as u8 as char).collect::<String>();
+    log!(
+        "firmware: reported {} ({:#010x}, {a:#x}), real {} ({:#010x}, {b:#x})",
+        text(&reported.versionString),
+        reported.version,
+        text(&real.versionString),
+        real.version
+    );
 }
 
 /// The device's space and cluster size, or `None` when it isn't mounted.
