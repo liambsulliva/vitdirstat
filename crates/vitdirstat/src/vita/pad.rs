@@ -13,8 +13,14 @@ use vitasdk_sys::{SceCtrlData, sceCtrlPeekBufferPositive2};
 use crate::input::{Edge, Sampler};
 use crate::log::log;
 
-/// About a quarter of the shortest press a person makes.
-const EVERY: Duration = Duration::from_millis(4);
+/// About a quarter of the shortest press a person makes, while buttons
+/// are in use.
+const BUSY_EVERY: Duration = Duration::from_millis(4);
+/// After [`QUIET_AFTER`] with no change and nothing held: one sample a
+/// frame, which still sees two samples of a 35 ms tap and lets the CPU
+/// sleep between them.
+const IDLE_EVERY: Duration = Duration::from_millis(16);
+const QUIET_AFTER: Duration = Duration::from_secs(2);
 
 pub struct PadReader {
     edges: Arc<Mutex<Vec<Edge>>>,
@@ -27,6 +33,7 @@ impl PadReader {
         let spawned = thread::Builder::new().name("pad".into()).stack_size(16 * 1024).spawn(move || {
             let mut sampler = Sampler::default();
             let mut found = Vec::new();
+            let mut last_change = std::time::Instant::now();
             loop {
                 let mut data = MaybeUninit::<SceCtrlData>::zeroed();
                 // SAFETY: data is a writable SceCtrlData; one sample of port 0, the
@@ -39,10 +46,12 @@ impl PadReader {
                     let at = unsafe { sdl2::sys::SDL_GetTicks() };
                     sampler.sample(buttons, at, &mut found);
                     if !found.is_empty() {
+                        last_change = std::time::Instant::now();
                         out.lock().unwrap_or_else(|e| e.into_inner()).append(&mut found);
                     }
                 }
-                thread::sleep(EVERY);
+                let busy = sampler.held() != 0 || last_change.elapsed() < QUIET_AFTER;
+                thread::sleep(if busy { BUSY_EVERY } else { IDLE_EVERY });
             }
         });
         if let Err(e) = spawned {
