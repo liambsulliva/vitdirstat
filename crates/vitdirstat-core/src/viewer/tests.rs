@@ -32,6 +32,10 @@ fn kind_for_picks_by_content_then_name() {
     assert_eq!(kind_for("eboot.bin", b"SCE\0\x03\0\0\0"), Kind::Hex);
     assert_eq!(kinds_for("notes.txt", b"hi"), vec![Kind::Text, Kind::Hex]);
     assert_eq!(kinds_for("eboot.bin", b"SCE\0"), vec![Kind::Hex]);
+    assert_eq!(kind_for_name("data.cpk"), Kind::Hex);
+    assert_eq!(kind_for_name("notes.TXT"), Kind::Text);
+    assert_eq!(kind_for_name("shot.png"), Kind::Image);
+    assert_eq!(kind_for_name("param.sfo"), Kind::Sfo);
 }
 
 // Text.

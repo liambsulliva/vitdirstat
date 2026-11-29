@@ -82,6 +82,21 @@ def fileops_section(s, h, log, seed):
     s.check("the app runs file operations in dry run", dry, "no dry run line; the destructive steps are skipped")
     before = listing()
 
+    print("back to the map at ux0's root")
+    # An earlier section may have left a list view, a folder or another
+    # tab open; this one starts from the map at ux0's root.
+    s.step("○ settles whatever is open", lambda: h.press("circle"), menu="closed")
+    for _ in range(3):
+        if s.state.get("mode") == "Map":
+            break
+        s.step("△ steps toward the map", lambda: h.press("triangle"))
+    s.step("tapping the ux0 tab opens it", lambda: h.tap(730, 24), tab="ux0")
+    for _ in range(10):
+        if s.state.get("view") == "ux0:":
+            break
+        s.step("○ goes up a level", lambda: h.press("circle"), tab="ux0")
+    s.check("the map is at ux0's root", s.state.get("mode") == "Map" and s.state.get("view") == "ux0:", f"mode={s.state.get('mode')} view={s.state.get('view')}")
+
     print("Start menu with file operations")
     s.step("↑ settles on a tile", lambda: h.press("up"), ops="none", mode="Map")
     s.step("START opens the two-column menu on Details", lambda: h.press("start"), menu="Details:ux0", ops="none")

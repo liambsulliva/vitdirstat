@@ -9,8 +9,12 @@ mod card;
 mod font;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod ftp;
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+mod input;
 mod log;
 mod settings;
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+mod tailnet;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod store;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]

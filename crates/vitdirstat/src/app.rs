@@ -322,6 +322,13 @@ impl App {
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Colour classes worked out off the frame for `tree`, such as the
+    /// All tab's, so laying it out doesn't work them out again.
+    pub fn prime_classes(&mut self, tree: &Tree, classes: Classes) {
+        remember(&mut self.class_cache, tree_key(tree), classes);
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// The device tabs, such as `ux0`, `uma0` and `All`, and the open one.
     pub fn set_tabs(&mut self, labels: Vec<String>, open: usize) {
         self.tabs = labels;
@@ -429,7 +436,7 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
-        if self.viewers.open.is_some() {
+        if self.viewers.is_open() {
             return viewer::press(self, button);
         }
         if self.ops_open() {
@@ -506,7 +513,7 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
-        if self.viewers.open.is_some() {
+        if self.viewers.is_open() {
             return viewer::tap(self, x, y);
         }
         if self.ops_open() {
@@ -666,7 +673,7 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.open.is_some()
+        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.is_open()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]

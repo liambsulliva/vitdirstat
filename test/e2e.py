@@ -45,6 +45,7 @@ REPORTS = "ux0:data/VitDirStat/reports"
 VPK = "target/armv7-sony-vita-newlibeabihf/release/vitdirstat.vpk"
 LAG_LIMIT_MS = 250
 STRESS = "uma0:VitDirStat-stress"
+LAUNCH = re.compile(r"VitDirStat \S+ starting$")
 FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
 
 # Screen positions, in the app's 960×544 pixels (app.rs).
@@ -100,7 +101,8 @@ class Log:
         vita("get", LOG, local)
         with open(local, encoding="utf-8", errors="replace") as f:
             text = f.read().splitlines()
-        start = max((i for i, l in enumerate(text) if "starting" in l), default=0)
+        # Only the launch line itself; trace values such as "ftp=starting" must not count.
+        start = max((i for i, l in enumerate(text) if LAUNCH.search(l)), default=0)
         return text[start:]
 
     def wait_for(self, pattern, timeout):
@@ -175,6 +177,20 @@ class Suite:
     def shot(self, name):
         path = os.path.join(self.out, f"{name}.png")
         vita("screenshot", "--system", path, check=False)
+
+
+def press_to_row(h, log, item, limit=20):
+    """START, then ↓ until the menu is on `item` (such as "Export"), read
+    from the app's state line rather than counted, since the Start menu's
+    rows change with what's installed and running. True when it got there."""
+    h.press("start")
+    for _ in range(limit):
+        state = log.next_state(1)
+        if state.get("menu", "").startswith(f"{item}:"):
+            return True
+        h.press("down")
+    log.next_state(1)
+    return False
 
 
 def relaunch(h, log):
@@ -270,9 +286,10 @@ def crash_section(s, h, log, seed):
     print("crash during export")
     rng = random.Random(seed ^ 0xC4A5)
     for round_ in range(4):
-        # START, → to Device in the right column, ↓↓ to Export report, ×.
-        for b in ("start", "right", "down", "down", "cross"):
-            h.press(b)
+        if not press_to_row(h, log, "Export"):
+            s.fail(f"round {round_ + 1}: the menu has Export report", "not found")
+            return
+        h.press("cross")
         time.sleep(rng.uniform(0.2, 6.0))
         vita("cmd", f"quit {TITLE}", check=False)
         vita("launch", TITLE)
@@ -411,6 +428,9 @@ def main():
     ap.add_argument("--vpk", default=VPK)
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "vitdirstat-e2e"))
     ap.add_argument("--usb", action="store_true", help="run the USB mode suite (test/e2e_usb.py) against a usb-stub build")
+    # Off by default: it uploads a folder to uma0 and deletes it afterwards, and
+    # deletes on the Vita need Liam's OK.
+    ap.add_argument("--stress", action="store_true", help="also run the stress section, which uploads and then deletes uma0:VitDirStat-stress")
     args = ap.parse_args()
     if args.usb:
         import e2e_usb
@@ -486,8 +506,12 @@ def main():
     s.step("START, →, → points the Device row at the next device",
            lambda: [h.press("start"), h.press("right"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
     s.step("× switches to it", lambda: h.press("cross"), menu="closed", tab=lambda v: v != "ux0")
-    export = lambda: [h.press("start"), h.press("right"), h.press("down"), h.press("down"), h.press("cross")]
-    s.step("START, →↓↓, × starts an export", export, menu="closed")
+    s.step("START opens the menu", lambda: h.press("start"), menu=lambda v: v != "closed")
+    for _ in range(20):
+        if s.state.get("menu", "").startswith("Export:"):
+            break
+        s.step("↓ toward Export report", lambda: h.press("down"), menu=lambda v: v != "closed")
+    s.step("× on Export report starts an export", lambda: h.press("cross"), menu="closed")
     # The export runs on its own thread, so its toast comes frames later.
     s.check("the export finishes", log.wait_for(r"exported .*\.md and \.csv", 60), "no 'exported' line in the log")
     s.shot("export-toast")
@@ -536,13 +560,16 @@ def main():
 
     import e2e_viewers
     e2e_viewers.section(s, h, log)
+    import e2e_archives
+    e2e_archives.section(s, h, log)
     from e2e_fileops import fileops_section
     fileops_section(s, h, log, args.seed)
     import e2e_ftp
     e2e_ftp.section(s, h, log)
     spam_section(s, h, log, args.seed)
     crash_section(s, h, log, args.seed)
-    stress_section(s, h, log)
+    if args.stress:
+        stress_section(s, h, log)
 
     listing = vita("ls", REPORTS, check=False)
     today = re.findall(r"(\d{4}-\d{2}-\d{2})\.md", listing)

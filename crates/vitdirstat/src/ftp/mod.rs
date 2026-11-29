@@ -5,7 +5,7 @@
 //! binds a userspace WireGuard stack and reads whole files into memory;
 //! this one binds plain sockets, streams every transfer in fixed chunks,
 //! and adds the app's rules: the PIN, the protection levels, ur0's access
-//! setting and the device that USB mode holds.
+//! setting and the device that USB mode has (`crate::usb::lock`).
 //!
 //! The server runs on its own threads and touches files only through
 //! [`FtpFs`], so the host tests drive it against a temporary folder.
@@ -17,7 +17,7 @@ mod vfs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -58,6 +58,9 @@ pub trait FtpFs: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// `UNSPECIFIED` for Wi-Fi; `LOCALHOST` for Tailnet, where the daemon's
+    /// forward is the only way in.
+    pub bind: Ipv4Addr,
     pub port: u16,
     /// The password, with any username; `None` is open mode.
     pub pin: Option<String>,
@@ -80,8 +83,6 @@ pub(crate) struct Ctx {
     pub(crate) cfg: Config,
     pub(crate) fs: Arc<dyn FtpFs>,
     pub(crate) rules: Arc<Rules>,
-    /// The device USB mode holds; FTP can't see it.
-    pub(crate) usb: Arc<Mutex<Option<String>>>,
     pub(crate) stats: Arc<Stats>,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) next_passive: AtomicU16,
@@ -101,16 +102,14 @@ impl Server {
         cfg: Config,
         fs: Arc<dyn FtpFs>,
         rules: Arc<Rules>,
-        usb: Arc<Mutex<Option<String>>>,
     ) -> io::Result<Server> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, cfg.port))?;
+        let listener = TcpListener::bind((cfg.bind, cfg.port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let ctx = Arc::new(Ctx {
             cfg,
             fs,
             rules,
-            usb,
             stats: Arc::new(Stats::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
             next_passive: AtomicU16::new(PASSIVE_PORTS.0),
@@ -211,11 +210,6 @@ pub fn make_pin(mut random: impl FnMut() -> u32) -> String {
             return format!("{:06}", n % 1_000_000);
         }
     }
-}
-
-/// The address the dialog and footer show.
-pub fn address(ip: Ipv4Addr, port: u16) -> String {
-    format!("ftp://{ip}:{port}")
 }
 
 /// [`FtpFs`] on `std::fs`, with each device mapped to a folder. The host

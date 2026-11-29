@@ -1,15 +1,18 @@
 //! The Vita frontend: a scanner thread feeding one tree per device, and an
 //! SDL2 loop that draws the treemap and handles buttons and touch.
 
+mod all_tree;
 mod card;
 mod fileops;
 mod connect;
 mod font;
 mod ime;
 mod io;
+mod pad;
 mod memory;
-mod viewer;
+mod install;
 mod produce;
+mod viewer;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -54,10 +57,6 @@ const TOUCH_BOUNCE: Duration = Duration::from_millis(80);
 /// missed between two looks at the buttons.
 const IDLE_POLL: Duration = Duration::from_millis(16);
 const POWER_SAMPLE_EVERY: Duration = Duration::from_secs(30);
-/// SDL's joystick indices for the handheld's L and R triggers
-/// (SCE_CTRL_LTRIGGER and SCE_CTRL_RTRIGGER).
-const VITA_L: u8 = 12;
-const VITA_R: u8 = 13;
 /// How long a toast stays up.
 const TOAST_FOR: Duration = Duration::from_secs(4);
 /// The spec asks for two to four treemap updates a second during a scan.
@@ -412,6 +411,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     // SAFETY: plain query; device 0 is the front panel, 1 the rear.
     let front = unsafe { sdl2::sys::SDL_GetTouchDevice(0) };
     let mut events = sdl.event_pump()?;
+    let pad = pad::PadReader::start();
 
     let font: Box<dyn crate::font::Font> = match font::Pvf::open() {
         Ok(f) => Box::new(f),
@@ -431,6 +431,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
     let mut combined: Option<Combined> = None;
+    let all_tree = all_tree::AllTree::default();
     let mut needs_layout = true;
     let mut needs_reset = false;
     let mut last_layout = Instant::now();
@@ -456,11 +457,17 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
 
     'frame: loop {
+        // Viewer reads the last frame's input asked for, after its trace
+        // line, so the press that asked stays quick.
+        viewers.run_pending(&mut app, &video);
         let frame_start = Instant::now();
         let mut had_input = false;
         let mut tab_changed = false;
-        for event in events.poll_iter() {
-            let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::JoyButtonDown { .. } | Event::FingerDown { .. });
+        // Buttons come from the pad thread's samples, which keep presses
+        // shorter than a frame; SDL's own button events would miss them.
+        let presses = pad.take();
+        for event in presses.into_iter().chain(events.poll_iter().filter(|e| !pad::is_sdl_button(e))) {
+            let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::FingerDown { .. });
             if is_input {
                 // An input that sat in SDL's queue through a stall would act
                 // late, after the person has probably pressed again; drop it.
@@ -528,10 +535,6 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     }
                     None
                 }
-                // The handheld's L and R come through only as raw joystick
-                // buttons; SDL's controller mapping has the PS TV's L1 and R1.
-                Event::JoyButtonDown { button_idx: VITA_L, .. } => Some((open + devices.len()) % (devices.len() + 1)),
-                Event::JoyButtonDown { button_idx: VITA_R, .. } => Some((open + 1) % (devices.len() + 1)),
                 Event::TextInput { text, .. } => {
                     viewers.text(&text, &mut app, &video);
                     None
@@ -567,7 +570,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         settings_waiting = true;
                         needs_layout = true;
                     }
-                    Action::View(request) => viewers.handle(request, &mut app, &video),
+                    Action::View(request) => viewers.defer(request),
                     Action::Ops => {}
                     Action::Settings(crate::settings::Event::Close) => {
                         if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
@@ -587,7 +590,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
             // One tab change a frame, whatever reported it.
             // L and R don't switch tabs under an open viewer.
-            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && app.viewers.open.is_none()) {
+            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && !app.viewers.is_open()) {
                 tab_changed = true;
                 open = t;
                 combined = None;
@@ -642,6 +645,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let mut scans: Vec<MutexGuard<Scan>> = shown.iter().map(|d| lock(&d.scan)).collect();
         if scans.iter_mut().any(|s| std::mem::take(&mut s.reclassified)) {
             app.forget_classes();
+            all_tree.forget();
             combined = None;
             needs_layout = true;
         }
@@ -675,8 +679,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             } else {
                 // Rebuild the combined tree while scans run, carrying the
                 // view and selection over to the new ids.
-                if combined.is_none() || !done {
-                    let trees: Vec<&Tree> = scans.iter().map(|s| &s.tree).collect();
+                let trees: Vec<&Tree> = scans.iter().map(|s| &s.tree).collect();
+                let prebuilt = if combined.is_none() && done { all_tree.take(&trees) } else { None };
+                if let Some(ready) = prebuilt {
+                    app.prime_classes(&ready.combined.tree, ready.classes);
+                    combined = Some(ready.combined);
+                } else if combined.is_none() || !done {
                     let (tree, offsets) = Tree::combine(&trees);
                     let next = Combined { tree, offsets };
                     if let Some(old) = &combined {
@@ -699,6 +707,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             last_layout = Instant::now();
         }
         drop(scans);
+        if open < devices.len() {
+            all_tree.poke(devices);
+        }
         was_done = done;
         let laid_out = frame_start.elapsed();
 
@@ -808,19 +819,22 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
         Ok(h) => h,
         Err(blocked) => return jobs.say(blocked.to_string()),
     };
-    let copies = {
-        let scans: Vec<MutexGuard<Scan>> = devices.iter().map(|d| lock(&d.scan)).collect();
-        if scans.iter().any(|s| !s.done) {
-            jobs.say("Wait for the scan to finish, then export.".into());
-            return;
-        }
-        scans.iter().map(|s| (s.tree.clone(), s.usage)).collect::<Vec<_>>()
-    };
+    if devices.iter().any(|d| !lock(&d.scan).done) {
+        jobs.say("Wait for the scan to finish, then export.".into());
+        return;
+    }
     if jobs.exporting.swap(true, Ordering::AcqRel) {
         return;
     }
     let jobs = Arc::clone(jobs);
+    let devices: Vec<Arc<Device>> = devices.to_vec();
+    // The trees are copied on the export's thread, one device at a time:
+    // copying them all on the frame that pressed × took over 300 ms.
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
+        let copies: Vec<(Tree, Usage)> = devices.iter().map(|d| {
+            let s = lock(&d.scan);
+            (s.tree.clone(), s.usage)
+        }).collect();
         let message = write_report(&copies, utc_offset);
         drop(held);
         jobs.exporting.store(false, Ordering::Release);
@@ -945,7 +959,6 @@ fn is_acted_on(event: &Event, front: i64) -> bool {
         Event::ControllerButtonDown { button, .. } => {
             map_button(*button).is_some() || matches!(button, Pad::LeftShoulder | Pad::RightShoulder)
         }
-        Event::JoyButtonDown { button_idx, .. } => matches!(*button_idx, VITA_L | VITA_R),
         Event::FingerDown { touch_id, .. } => *touch_id == front,
         _ => false,
     }

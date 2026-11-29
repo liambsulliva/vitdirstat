@@ -189,6 +189,21 @@ fn audio_thread(mut player: audio::Player, state: Arc<AudioState>) {
     }
 }
 
+/// Unpacked bytes of an archive, from its index.
+fn measure(path: &str) -> Result<u64, String> {
+    use vitdirstat_core::archive;
+    let mut f = VitaFile::open(path).map_err(|e| e.to_string())?;
+    let head = f.read_at(0, HEAD).map_err(|e| e.to_string())?;
+    let name = path.rsplit(['/', ':']).next().unwrap_or(path);
+    let format = archive::detect(name, &head).ok_or("This isn't an archive VitDirStat can open.")?;
+    let listing = archive::list(format, VitaFile::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if listing.encrypted {
+        return Err(archive::Error::Encrypted.to_string());
+    }
+    archive::fits(&listing.memory, memory::heap_free())?;
+    Ok(listing.total_size())
+}
+
 /// The open viewer's file, picture or player.
 #[derive(Default)]
 pub struct Io {
@@ -202,6 +217,9 @@ pub struct Io {
     last_tick: Option<Instant>,
     /// The on-screen keyboard is up for a search.
     pub typing: bool,
+    /// Requests from this frame's input, run at the start of the next one,
+    /// so the press itself only draws "Opening…" and stays quick.
+    pending: Vec<Request>,
 }
 
 const HEAD: usize = 512;
@@ -210,6 +228,17 @@ const MAX_SFO: u64 = 64 << 10;
 const MAX_IMAGE_FILE: u64 = 48 << 20;
 
 impl Io {
+    pub fn defer(&mut self, request: Request) {
+        self.pending.push(request);
+    }
+
+    /// Runs the requests the last frame's input made.
+    pub fn run_pending(&mut self, app: &mut App, video: &sdl2::VideoSubsystem) {
+        for request in std::mem::take(&mut self.pending) {
+            self.handle(request, app, video);
+        }
+    }
+
     pub fn handle(&mut self, request: Request, app: &mut App, video: &sdl2::VideoSubsystem) {
         match request {
             Request::Open { path, size, kind } => {
@@ -237,6 +266,16 @@ impl Io {
                     }
                     Err(e) => ui::set_content(app, Content::Failed(e.to_string())),
                 }
+            }
+            Request::Measure { path } => {
+                let started = Instant::now();
+                let result = measure(&path);
+                log!("archive: read the index of {path} in {} ms", started.elapsed().as_millis());
+                ui::set_unpacked(app, result);
+            }
+            Request::InstallInfo { path, size } => {
+                let result = super::install::info(&path, size);
+                ui::set_install_info(app, result);
             }
             Request::Search => {
                 self.typing = true;
