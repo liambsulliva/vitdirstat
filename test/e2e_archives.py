@@ -125,6 +125,9 @@ def main():
     if not args.skip_install:
         vita("install", args.vpk)
     vita("launch", e2e.TITLE)
+    # Until the new run writes its first line, the log still ends with the
+    # last run's "frontend up".
+    time.sleep(8)
     log = e2e.Log()
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come up")
