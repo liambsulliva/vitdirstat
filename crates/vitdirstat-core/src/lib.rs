@@ -9,6 +9,7 @@ pub mod layout;
 pub mod owner;
 pub mod palette;
 pub mod pattern;
+pub mod report;
 pub mod rules;
 pub mod sfo;
 pub mod snapshot;

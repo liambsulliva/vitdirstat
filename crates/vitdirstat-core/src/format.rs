@@ -44,7 +44,20 @@ pub fn date(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
-    // Howard Hinnant's days-to-civil algorithm.
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (_, month, day) = civil(secs);
+    format!("{day} {}", MONTHS[month as usize - 1])
+}
+
+/// The date as `2026-11-28`, for file names.
+pub fn iso_date(secs: u64) -> String {
+    let (year, month, day) = civil(secs);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Year, month and day for `secs` since the Unix epoch, by Howard
+/// Hinnant's days-to-civil algorithm.
+fn civil(secs: u64) -> (i64, i64, i64) {
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -53,8 +66,7 @@ pub fn date(secs: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{day} {}", MONTHS[month as usize - 1])
+    (yoe + era * 400 + (month <= 2) as i64, month, day)
 }
 
 #[cfg(test)]
@@ -98,5 +110,8 @@ mod tests {
         assert_eq!(date(1_795_919_393), "29 Nov");
         assert_eq!(date(951_782_400), "29 Feb");
         assert_eq!(date(1_767_225_599), "31 Dec");
+        assert_eq!(iso_date(1_795_919_393), "2026-11-29");
+        assert_eq!(iso_date(951_782_400), "2000-02-29");
+        assert_eq!(iso_date(1_767_225_599), "2025-12-31");
     }
 }

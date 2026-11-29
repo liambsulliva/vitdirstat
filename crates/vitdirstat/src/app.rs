@@ -33,11 +33,13 @@ struct Details {
     note: Option<(&'static str, String)>,
 }
 
-/// A node's name as the header and title show it: the device without its
-/// colon, so `ux0:` reads `ux0`.
+/// A node's name as the header and title show it: a device without its
+/// colon, so `ux0:` reads `ux0`, and the root of the combined tree as All.
 fn display_name(tree: &Tree, id: NodeId) -> String {
-    let name = tree.name(id);
-    if tree.parent(id).is_none() { name.trim_end_matches(':').to_string() } else { name.to_string() }
+    match tree.name(id) {
+        "" if tree.parent(id).is_none() => "All".to_string(),
+        name => name.trim_end_matches(':').to_string(),
+    }
 }
 
 // The host runner draws one frame and takes no input.
@@ -123,6 +125,14 @@ pub struct App {
     rows: Vec<NodeId>,
     row: usize,
     scroll: usize,
+    /// Device tab labels over the sidebar, the open one, and where each
+    /// was drawn, for touch.
+    tabs: Vec<String>,
+    tab: usize,
+    tab_rects: Vec<Rect>,
+    /// A short message over the bottom of the map, such as where a report
+    /// was saved.
+    pub toast: Option<String>,
 }
 
 impl App {
@@ -145,6 +155,10 @@ impl App {
             rows: Vec::new(),
             row: 0,
             scroll: 0,
+            tabs: vec![display_name(tree, tree.root())],
+            tab: 0,
+            tab_rects: Vec::new(),
+            toast: None,
         }
     }
 
@@ -157,6 +171,30 @@ impl App {
         self.layout = Layout::default();
         self.rows.clear();
         (self.row, self.scroll) = (0, 0);
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// The device tabs, such as `ux0`, `uma0` and `All`, and the open one.
+    pub fn set_tabs(&mut self, labels: Vec<String>, open: usize) {
+        self.tabs = labels;
+        self.tab = open;
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// The device tab under a touch, if any.
+    pub fn tab_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.tab_rects.iter().position(|r| r.contains(x, y))
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Moves every remembered node to its id in a rebuilt tree, as the All
+    /// view's combined tree is rebuilt while a scan runs.
+    pub fn remap(&mut self, f: impl Fn(NodeId) -> NodeId) {
+        self.view = f(self.view);
+        self.selected_node = self.selected_node.map(&f);
+        for r in &mut self.rows {
+            *r = f(*r);
+        }
     }
 
     /// Lays out the current view again and redraws the screen buffer. The
@@ -356,7 +394,22 @@ impl App {
         self.draw_details(tree);
         self.draw_legend();
         self.draw_footer(status);
+        self.draw_toast();
         self.dirty = true;
+    }
+
+    /// The toast as the mockup's `Screen.svelte` draws it: a bordered card
+    /// 24 px from the left and 52 px from the bottom.
+    fn draw_toast(&mut self) {
+        let Some(message) = self.toast.clone() else { return };
+        let message = self.truncate(&message, META, 640 - 34);
+        let w = self.width(&message, META) + 34;
+        let h = 12 + 23 + 12 + 2;
+        let card = Rect::new(MARGIN, SCREEN_H as i32 - 52 - h, w, h);
+        self.fill(card, palette::BORDER);
+        self.fill(Rect::new(card.x + 1, card.y + 1, w - 2, h - 2), palette::CARD);
+        let y = self.baseline(card.y + 1 + 12, 22.5, META);
+        self.text_on(card.x + 17, y, &message, META, palette::FG, palette::CARD);
     }
 
     fn text(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
@@ -403,14 +456,23 @@ impl App {
             }
         }
 
-        let device = META.bold();
-        let label = display_name(tree, tree.root());
-        let w = (self.width(&label, device) + 16).max(44);
-        let tab = Rect::new(SIDEBAR.x + 1 + 8, 0, w, HEADER_H - 1);
-        let tx = tab.x + (w - self.width(&label, device)) / 2;
-        let ty = self.baseline((HEADER_H - 1 - 22) / 2, 22.5, device);
-        self.text(tx, ty, &label, device, palette::FG);
-        self.fill(Rect::new(tab.x, tab.bottom() - 2, w, 2), palette::FG);
+        let ty = self.baseline((HEADER_H - 1 - 22) / 2, 22.5, META);
+        let mut x = SIDEBAR.x + 1 + 8;
+        self.tab_rects.clear();
+        for i in 0..self.tabs.len() {
+            let label = self.tabs[i].clone();
+            let open = i == self.tab;
+            let style = if open { META.bold() } else { META };
+            let w = (self.width(&label, style) + 16).max(44);
+            let tab = Rect::new(x, 0, w, HEADER_H - 1);
+            let tx = tab.x + (w - self.width(&label, style)) / 2;
+            self.text(tx, ty, &label, style, if open { palette::FG } else { palette::FG_MUTED });
+            if open {
+                self.fill(Rect::new(tab.x, tab.bottom() - 2, w, 2), palette::FG);
+            }
+            self.tab_rects.push(tab);
+            x += w;
+        }
     }
 
     /// Above the map: the device label or the open folder's name, then its
@@ -491,11 +553,14 @@ impl App {
                 let path = tree.path(id);
                 let c = self.rules.classify(&Subject::new(&path, n.is_dir()));
                 let (cat, sub) = Classification::unpack(n.class);
+                // A device's own folder has no category of its own.
                 let category = match sub {
+                    _ if tree.name(id).ends_with(':') => "Storage device".to_string(),
                     Some(s) => format!("{} › {}", cat.name(), cat.subtype_name(s)),
                     None => cat.name().to_string(),
                 };
-                Details { name: tree.name(id).to_string(), size: share(n.measure(self.options.metric)), category, note: self.note(&c) }
+                let name = display_name(tree, id);
+                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&c) }
             }
         })
     }

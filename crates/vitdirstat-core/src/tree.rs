@@ -211,6 +211,46 @@ impl Tree {
         }
     }
 
+    /// Copies `devices` under one new root with an empty name, for the "All"
+    /// view. Paths below it still start at the device, such as `ux0:app`.
+    /// Node `id` of device `d` becomes `offsets[d] + id`.
+    pub fn combine(devices: &[&Tree]) -> (Tree, Vec<NodeId>) {
+        let mut all = Tree::new("", 0);
+        let mut offsets = Vec::with_capacity(devices.len());
+        for d in devices {
+            let offset = all.nodes.len() as NodeId;
+            let names = all.names.len() as u32;
+            offsets.push(offset);
+            all.names.push_str(&d.names);
+            let shift = |id: NodeId| if id == NO_NODE { NO_NODE } else { id + offset };
+            for n in &d.nodes {
+                all.nodes.push(Node {
+                    parent: shift(n.parent),
+                    first_child: shift(n.first_child),
+                    next_sibling: shift(n.next_sibling),
+                    name_offset: n.name_offset + names,
+                    ..n.clone()
+                });
+            }
+            let root = &mut all.nodes[offset as usize];
+            root.parent = 0;
+            let top = &mut all.nodes[0];
+            top.size += d.nodes[0].size;
+            top.allocated += d.nodes[0].allocated;
+            top.files += d.nodes[0].files;
+        }
+        // Link the device roots in order, so the view lists them as given.
+        for pair in offsets.windows(2) {
+            all.nodes[pair[0] as usize].next_sibling = pair[1];
+        }
+        if let Some(&last) = offsets.last() {
+            all.nodes[last as usize].next_sibling = NO_NODE;
+        }
+        all.nodes[0].first_child = offsets.first().copied().unwrap_or(NO_NODE);
+        all.nodes[0].flags = flags::SCANNED;
+        (all, offsets)
+    }
+
     fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, flags: u8) -> NodeId {
         let id = self.nodes.len() as NodeId;
         let name_len = name.len().min(u16::MAX as usize);
@@ -370,5 +410,27 @@ mod tests {
         let f = t.add_file(t.root(), &name, 1);
         assert!(t.name(f).len() <= u16::MAX as usize);
         assert!(t.name(f).chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn combine_puts_devices_under_one_root() {
+        let mut ux0 = Tree::new("ux0:", 4096);
+        let app = ux0.add_dir(ux0.root(), "app");
+        let eboot = ux0.add_file(app, "eboot.bin", 5000);
+        let mut uma0 = Tree::new("uma0:", 32768);
+        let film = uma0.add_file(uma0.root(), "film.mp4", 70_000);
+        let (all, offsets) = Tree::combine(&[&ux0, &uma0]);
+        assert_eq!(all.len(), 1 + ux0.len() + uma0.len());
+        assert_eq!(all.children(all.root()).collect::<Vec<_>>(), offsets);
+        assert_eq!(all.path(offsets[0] + eboot), "ux0:app/eboot.bin");
+        assert_eq!(all.path(offsets[1] + film), "uma0:film.mp4");
+        assert_eq!(all.parent(offsets[1]), Some(all.root()));
+        let root = all.node(all.root());
+        assert_eq!(root.size, ux0.node(0).size + uma0.node(0).size);
+        assert_eq!(root.allocated, ux0.node(0).allocated + uma0.node(0).allocated);
+        assert_eq!(root.files, 2);
+        assert_eq!(all.node(offsets[1] + film).allocated, 98_304);
+        let (empty, none) = Tree::combine(&[]);
+        assert!(empty.is_empty() && none.is_empty());
     }
 }
