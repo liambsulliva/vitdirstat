@@ -6,4 +6,4 @@
 - VPK: `~/.dotagents/bin/mac-run 'export PATH=$HOME/.cargo/bin:$PATH && cargo vita build vpk --release -p vitdirstat'`. The PATH export matters because Homebrew's cargo comes first in mac-run's shell and ignores `rust-toolchain.toml`. The NAS builds only when the Mac is unavailable.
 - Mockup: `cd mockup && npm ci && npm run dev`; checks with `npm run check && npm run build`.
 - Never use `std::fs` metadata for file sizes on the Vita; it truncates sizes of 2 GiB and up. Use `sceIoDread`.
-- Look: flat fills, 1px hairlines, square corners, no gradients or glow.
+- Look: flat interface, square corners, no glow. Treemap tiles use GrandPerspective-style shading and have no borders or labels (see docs/spec.md).
