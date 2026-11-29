@@ -299,7 +299,11 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 ### Archives and installs
 
 - RAR comes from the `rars` crate, patched to read without memory mapping (the Vita's C library has none), with the fix sent upstream. If the patch grows beyond small changes, RAR waits and zip, 7z and tar ship without it.
-- Solid 7z and RAR archives need their whole dictionary in memory. The limit is still open: rather than a fixed cap, the likely rule is to check free memory just before unpacking and refuse only when the dictionary won't fit alongside the scan tree.
+- Solid 7z and RAR archives need their whole dictionary in memory. There is no fixed cap: large archives must unpack whenever the Vita can hold them.
+  - Before unpacking, the app reads the dictionary size from the archive's header and measures the free heap at that moment. It refuses only when the dictionary plus working buffers won't fit, and says how much it needs and how much is free.
+  - The dictionary is allocated fallibly (`try_reserve`), so a miss is an error message, never an abort.
+  - For a big extract, the app drops the in-memory scan tree first and reloads it from the cache afterwards, which frees what the tree holds.
+  - The newlib heap is set as large as the app's memory budget (`ATTRIBUTE2=12`) safely allows alongside SDL's graphics memory; the largest dictionary that unpacks is measured on hardware.
 - Installs check `param.sfo`, build `head.bin` when it's missing and promote with `scePromoterUtilityPromotePkgWithRif`. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
 
 ### FTP
