@@ -55,12 +55,12 @@ impl Category {
 
     pub fn subtype_name(self, index: u8) -> &'static str {
         let names: &[&str] = match self {
-            Category::Games => &["Vita retail", "Homebrew game", "PSP", "PS1", "ROM", "Port", "PSM"],
-            Category::Apps => &["Homebrew app", "Emulator", "Adrenaline bubble", "Plugin", "Theme", "Unowned data"],
-            Category::Media => &["Video", "Music", "Pictures"],
-            Category::Saves => &["Vita save", "PSP save", "Savestate"],
-            Category::System => &["Licence", "Plugins", "Database", "System files"],
-            Category::Cruft => &["Temp", "Crash dump", "Partial download", "Installer", "Orphan"],
+            Category::Games => &["Vita retail", "Homebrew games", "PSP", "PS1", "ROMs", "Ports", "PSM"],
+            Category::Apps => &["Homebrew apps", "Emulators", "Adrenaline bubbles", "Plugins", "Themes", "Unowned data"],
+            Category::Media => &["Videos", "Music", "Pictures"],
+            Category::Saves => &["Vita saves", "PSP saves", "Savestates"],
+            Category::System => &["Licences", "Plugins", "Databases", "System files"],
+            Category::Cruft => &["Temp", "Crash dumps", "Partial downloads", "Installers", "Orphans"],
             Category::Other => &[],
         };
         names.get(index as usize).copied().unwrap_or("")

@@ -64,7 +64,7 @@ The screen is 960×544.
 ├──────────────────────────────────────────┼───────────────────┤
 │                                          │ gtasa             │
 │                                          │ 2.41 GB · 9.8%    │
-│            treemap ~700×440              │ Games › Port      │
+│            treemap ~700×440              │ Games › Ports     │
 │                                          │ ───────────────── │
 │                                          │ ■ Games   41.2 GB │
 │                                          │ ■ Apps     6.1 GB │
@@ -140,12 +140,12 @@ The categories use liambsullivan.com's section colours, in the site's dark and l
 
 | Category | Site token | Dark | Light | Subtypes |
 |---|---|---|---|---|
-| Games | engineering | #81d7a5 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
-| Apps | career | #7baeff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
-| Media | design | #e99af7 | #c800e0 | video, music, pictures |
-| Saves | photography | #f5cf77 | #957000 | Vita save, PSP save, savestate |
-| System | walnut | #cea580 | #5c3a21 | licence, plugins, database, system files |
-| Cruft | writing | #ffa581 | #e8360a | temp, crash dump, partial download, installer, orphan |
+| Games | engineering | #81d7a5 | #007a37 | Vita retail, homebrew games, PSP, PS1, ROMs, ports, PSM |
+| Apps | career | #7baeff | #1f4fff | homebrew apps, emulators, Adrenaline bubbles, plugins, themes, unowned data |
+| Media | design | #e99af7 | #c800e0 | videos, music, pictures |
+| Saves | photography | #f5cf77 | #957000 | Vita saves, PSP saves, savestates |
+| System | walnut | #cea580 | #5c3a21 | licences, plugins, databases, system files |
+| Cruft | writing | #ffa581 | #e8360a | temp, crash dumps, partial downloads, installers, orphans |
 | Other | rail grey | #8a8a8a | #5a5a5a | |
 
 PNC orange from the site is unused, because it sits too close to the writing red-orange. The site's #ff8400 brand orange belongs to liambsullivan.com and doesn't appear in the app.
@@ -222,7 +222,7 @@ The PSTV gets the same button map without touch.
 ### Start menu
 
 ```
-┌ gtasa · 2.41 GB · Games › Port ──────┐
+┌ gtasa · 2.41 GB · Games › Ports ─────┐
 │ Details                              │
 │ Mark for deletion                    │
 │ Delete…  /  Uninstall…               │

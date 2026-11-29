@@ -21,11 +21,11 @@ export const CATEGORIES: Category[] = [
 		light: '#007a37',
 		subtypes: [
 			{ id: 'vita', name: 'Vita retail' },
-			{ id: 'hbgame', name: 'Homebrew game' },
+			{ id: 'hbgame', name: 'Homebrew games' },
 			{ id: 'psp', name: 'PSP' },
 			{ id: 'ps1', name: 'PS1' },
-			{ id: 'rom', name: 'ROM' },
-			{ id: 'port', name: 'Port' },
+			{ id: 'rom', name: 'ROMs' },
+			{ id: 'port', name: 'Ports' },
 			{ id: 'psm', name: 'PSM' }
 		]
 	},
@@ -35,11 +35,11 @@ export const CATEGORIES: Category[] = [
 		dark: '#7baeff',
 		light: '#1f4fff',
 		subtypes: [
-			{ id: 'hbapp', name: 'Homebrew app' },
-			{ id: 'emulator', name: 'Emulator' },
-			{ id: 'bubble', name: 'Adrenaline bubble' },
-			{ id: 'plugin', name: 'Plugin' },
-			{ id: 'theme', name: 'Theme' },
+			{ id: 'hbapp', name: 'Homebrew apps' },
+			{ id: 'emulator', name: 'Emulators' },
+			{ id: 'bubble', name: 'Adrenaline bubbles' },
+			{ id: 'plugin', name: 'Plugins' },
+			{ id: 'theme', name: 'Themes' },
 			{ id: 'unowned', name: 'Unowned data' }
 		]
 	},
@@ -49,7 +49,7 @@ export const CATEGORIES: Category[] = [
 		dark: '#e99af7',
 		light: '#c800e0',
 		subtypes: [
-			{ id: 'video', name: 'Video' },
+			{ id: 'video', name: 'Videos' },
 			{ id: 'music', name: 'Music' },
 			{ id: 'pictures', name: 'Pictures' }
 		]
@@ -60,9 +60,9 @@ export const CATEGORIES: Category[] = [
 		dark: '#f5cf77',
 		light: '#957000',
 		subtypes: [
-			{ id: 'vita', name: 'Vita save' },
-			{ id: 'psp', name: 'PSP save' },
-			{ id: 'state', name: 'Savestate' }
+			{ id: 'vita', name: 'Vita saves' },
+			{ id: 'psp', name: 'PSP saves' },
+			{ id: 'state', name: 'Savestates' }
 		]
 	},
 	{
@@ -71,9 +71,9 @@ export const CATEGORIES: Category[] = [
 		dark: '#cea580',
 		light: '#5c3a21',
 		subtypes: [
-			{ id: 'licence', name: 'Licence' },
+			{ id: 'licence', name: 'Licences' },
 			{ id: 'plugins', name: 'Plugins' },
-			{ id: 'database', name: 'Database' },
+			{ id: 'database', name: 'Databases' },
 			{ id: 'files', name: 'System files' }
 		]
 	},
@@ -84,10 +84,10 @@ export const CATEGORIES: Category[] = [
 		light: '#e8360a',
 		subtypes: [
 			{ id: 'temp', name: 'Temp' },
-			{ id: 'dump', name: 'Crash dump' },
-			{ id: 'partial', name: 'Partial download' },
-			{ id: 'installer', name: 'Installer' },
-			{ id: 'orphan', name: 'Orphan' }
+			{ id: 'dump', name: 'Crash dumps' },
+			{ id: 'partial', name: 'Partial downloads' },
+			{ id: 'installer', name: 'Installers' },
+			{ id: 'orphan', name: 'Orphans' }
 		]
 	},
 	{ id: 'other', name: 'Other', dark: '#8a8a8a', light: '#5a5a5a', subtypes: [] }
