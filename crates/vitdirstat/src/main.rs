@@ -7,6 +7,8 @@
 mod app;
 mod card;
 mod font;
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+mod ftp;
 mod log;
 mod settings;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]

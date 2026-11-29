@@ -3,11 +3,13 @@
 
 mod card;
 mod fileops;
+mod connect;
 mod font;
 mod ime;
 mod io;
 mod memory;
 mod viewer;
+mod produce;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -407,6 +409,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut app = App::new(&lock(&devices[0].scan).tree, font);
     let mut viewers = viewer::Io::default();
     app.set_tabs(app_labels(devices), 0);
+    let mut conn = connect::Connections::new(&mut app, devices.iter().map(|d| d.name.to_string()).collect());
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
     let mut combined: Option<Combined> = None;
@@ -534,6 +537,20 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     }
                     Action::View(request) => viewers.handle(request, &mut app, &video),
                     Action::Ops => {}
+                    Action::Settings(crate::settings::Event::Close) => {
+                        if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
+                            log!("can't save settings: {e}");
+                            lock(&jobs.messages).push("Couldn't save the settings.".into());
+                        }
+                        needs_layout = true;
+                    }
+                    Action::Settings(_) => needs_layout = true,
+                    Action::Connect(request) => {
+                        if let Some(message) = conn.handle(request, &mut app) {
+                            lock(&jobs.messages).push(message);
+                        }
+                        needs_layout = true;
+                    }
                 }
             }
             // One tab change a frame, whatever reported it.
@@ -557,6 +574,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             needs_layout = true;
         }
 
+        needs_layout |= conn.tick(&mut app);
         // Messages from background work and failed saves, one at a time.
         let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
         for d in devices {
@@ -638,11 +656,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let laid_out = frame_start.elapsed();
 
         let busy = !done
+            || conn.keeps_awake()
             || jobs.exporting.load(std::sync::atomic::Ordering::Acquire)
             || fileops.is_busy()
             || devices.iter().any(|d| !lock(&d.scan).done);
         if busy && last_power_tick.elapsed() >= Duration::from_secs(1) {
-            // Keep the Vita awake through a scan or an export, but let the
+            // Keep the Vita awake through a scan, an export or FTP, but let the
             // screen dim as usual.
             // SAFETY: a plain request with no pointers.
             unsafe { vitasdk_sys::sceKernelPowerTick(vitasdk_sys::SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND) };

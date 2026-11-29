@@ -284,7 +284,17 @@ impl Job {
             make_dest: false,
             expert: false,
             started_at,
-            items: sources.iter().map(|s| Item::new(s)).collect(),
+            items: sources
+                .iter()
+                .map(|s| {
+                    let mut item = Item::new(s);
+                    // Extract unpacks into a folder named after the archive.
+                    if op == Op::Extract {
+                        item.name = super::names::stem(file_name(s)).to_string();
+                    }
+                    item
+                })
+                .collect(),
             for_all: None,
             stopped: false,
             halted: None,
@@ -457,7 +467,7 @@ impl Job {
     /// Works through the items until they all end, a conflict needs an
     /// answer, the person stops it or the job halts. Run it again after
     /// [`Job::resolve`]. `producer` fills staging for extract and install.
-    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut dyn Producer>) -> Run {
+    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut (dyn Producer + '_)>) -> Run {
         self.prepare(fs, access, hooks);
         if self.halted.is_some() {
             return Run::Halted;

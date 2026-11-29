@@ -534,6 +534,8 @@ def main():
     e2e_viewers.section(s, h, log)
     from e2e_fileops import fileops_section
     fileops_section(s, h, log, args.seed)
+    import e2e_ftp
+    e2e_ftp.section(s, h, log)
     spam_section(s, h, log, args.seed)
     crash_section(s, h, log, args.seed)
     stress_section(s, h, log)

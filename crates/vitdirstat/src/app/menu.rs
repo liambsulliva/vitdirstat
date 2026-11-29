@@ -14,7 +14,7 @@ use super::{Action, App, is_device};
 const MENU_W: i32 = 760;
 const RIGHT_W: i32 = 320;
 const HEADER_H: i32 = 48;
-const ROW_H: i32 = 40;
+pub(super) const ROW_H: i32 = 40;
 /// A row with a note under its label.
 const NOTE_ROW_H: i32 = 60;
 const MAX_H: i32 = 496;
@@ -31,6 +31,8 @@ pub(super) enum MenuItem {
     Device,
     Rescan,
     Export,
+    /// Start or stop the FTP server (app/connect.rs).
+    Ftp,
     Settings,
     /// Viewer, archive and install rows (app/files.rs).
     Files(super::files::Item),
@@ -93,7 +95,7 @@ impl App {
             let is_dir = tree.node(id).is_dir();
             let is_real = !is_device(tree, id) && tree.parent(id).is_some();
             let change = self.access().change(&path, is_dir);
-            let unlocked = self.ops.settings.expert && self.access_without_expert().change(&path, is_dir).is_err();
+            let unlocked = self.expert() && self.access_without_expert().change(&path, is_dir).is_err();
             let note = |r: &Result<_, Denied>| match r {
                 Err(d) => Some(d.sentence()),
                 Ok(_) if unlocked => Some(expert_note.clone()),
@@ -141,7 +143,8 @@ impl App {
         rescan.disabled = scanning;
         let mut export = Row::new(MenuItem::Export, "Export report");
         export.disabled = scanning;
-        let global = vec![Row::new(MenuItem::Device, "Device"), rescan, export, Row::new(MenuItem::Settings, "Settings")];
+        let mut global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
+        global.extend(super::connect::menu_items().into_iter().map(|item| Row::new(item, "")));
         (context, global)
     }
 
@@ -251,10 +254,10 @@ impl App {
             }
             MenuItem::Delete => self.open_delete(tree),
             MenuItem::Files(item) => self.run_file_item(item, tree),
+            item @ (MenuItem::Ftp | MenuItem::Settings) => super::connect::run(self, item),
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
             MenuItem::Rescan => self.actions.push(Action::Rescan),
             MenuItem::Export => self.actions.push(Action::Export),
-            MenuItem::Settings => self.open_settings(),
         }
         true
     }
@@ -263,7 +266,8 @@ impl App {
         let Some(menu) = self.menu else { return };
         let (context, global) = self.menu_rows(tree);
         let left_h: i32 = context.iter().map(Row::height).sum::<i32>().max(ROW_H);
-        let right_h: i32 = global.iter().map(Row::height).sum();
+        let global_items: Vec<MenuItem> = global.iter().map(|r| r.item).collect();
+        let right_h: i32 = global.iter().map(Row::height).sum::<i32>() + super::connect::menu_gap_height(&global_items);
         let h = (2 + HEADER_H + left_h.max(right_h)).min(MAX_H);
         let panel = Rect::new((super::SCREEN_W as i32 - MENU_W) / 2, (super::SCREEN_H as i32 - h) / 2, MENU_W, h);
         self.panel = Some(panel);
@@ -316,7 +320,10 @@ impl App {
             top += row.height();
         }
         let mut top = body;
+        let column = Rect::new(split, panel.y, panel.right() - split, panel.h);
         for (i, row) in global.iter().enumerate() {
+            // The Connect group gets its heading and Settings its line.
+            top = super::connect::menu_gap(self, &global_items, i, column, top);
             let r = Rect::new(split + 1, top, panel.right() - 1 - split - 1, row.height());
             let index = context.len() + i;
             self.draw_menu_row(r, row, index == menu.index, menu.device);
@@ -350,6 +357,10 @@ impl App {
                 self.menu_hits.devices.push((Rect::new(tx - 4, r.y, end - tx + 8, ROW_H), d));
                 tx = end + 16;
             }
+            return;
+        }
+        if matches!(row.item, MenuItem::Ftp | MenuItem::Settings) {
+            super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
             return;
         }
         let label = self.truncate(&row.label, BODY, r.w - 40);

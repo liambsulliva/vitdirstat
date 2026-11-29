@@ -36,10 +36,18 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// `name` without its extension; `.tar.gz` counts as one.
+/// Two-part endings that count as one extension.
+const TAR_ENDINGS: [&str; 4] = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"];
+
+/// `name` without its extension; `.tar.gz`, `.tar.bz2`, `.tar.xz` and
+/// `.tar.zst` count as one.
 pub fn stem(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
-    let dot = if lower.ends_with(".tar.gz") && name.len() > 7 { Some(name.len() - 7) } else { name.rfind('.') };
+    let tar = TAR_ENDINGS.iter().find(|e| lower.ends_with(*e) && name.len() > e.len());
+    let dot = match tar {
+        Some(e) => Some(name.len() - e.len()),
+        None => name.rfind('.'),
+    };
     match dot {
         Some(d) if d > 0 => &name[..d],
         _ => name,
@@ -87,5 +95,10 @@ mod tests {
         assert_eq!(keep_both_name("pack.tar.gz", &["pack.tar.gz"]), "pack (2).tar.gz");
         assert_eq!(keep_both_name(".hidden", &[".hidden"]), ".hidden (2)");
         assert_eq!(stem("a.b.c"), "a.b");
+        for name in ["pack.tar.gz", "pack.tar.bz2", "pack.TAR.XZ", "pack.tar.zst", "pack.tgz", "pack.tbz2", "pack.zip"] {
+            assert_eq!(stem(name), "pack", "{name}");
+        }
+        assert_eq!(stem(".tar.gz"), ".tar");
+        assert_eq!(keep_both_name("pack.tar.bz2", &["pack.tar.bz2"]), "pack (2).tar.bz2");
     }
 }

@@ -12,6 +12,9 @@ use crate::font::NoFont;
 
 struct Card {
     dir: PathBuf,
+    // The USB lock tests claim ux0 for the whole process; while one runs,
+    // every file operation here would be refused, so they take turns.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Card {
@@ -22,6 +25,7 @@ impl Drop for Card {
 
 /// Made-up files on ux0 and an empty uma0, and the scan tree of ux0.
 fn setup(name: &str) -> (Card, Tree, App) {
+    let serial = crate::usb::lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("vitdirstat-ops-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files: &[(&str, usize)] = &[
@@ -53,7 +57,7 @@ fn setup(name: &str) -> (Card, Tree, App) {
     app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
     app.set_card(Box::new(HostCard::new(&dir, &["ux0", "uma0"])));
     app.relayout(&tree, status());
-    (Card { dir }, tree, app)
+    (Card { dir, _serial: serial }, tree, app)
 }
 
 fn status() -> Status {
@@ -131,7 +135,7 @@ fn start_menu_lists_file_operations() {
     select(&mut app, &tree, "ux0:data/gamex");
     press(&mut app, &tree, &[Button::Start]);
     let items: Vec<String> = app.menu_items(&tree).iter().map(|i| format!("{i:?}")).collect();
-    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Settings"]);
+    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Ftp", "Settings"]);
     // → jumps to the right column, → again picks the next device there.
     press(&mut app, &tree, &[Button::Right]);
     assert_eq!(field(&app.trace(&tree), "menu"), "Device:ux0");
@@ -291,26 +295,34 @@ fn expert_mode_unlocks_after_a_long_hold() {
     assert_eq!(field(&app.trace(&tree), "marked"), "0");
     assert_eq!(field(&app.trace(&tree), "details"), "ux0:tai");
     press(&mut app, &tree, &[Button::Back]);
+    // Settings' Expert mode row asks first.
     menu_to(&mut app, &tree, "Settings");
     press(&mut app, &tree, &[Button::Open]);
-    assert_eq!(field(&app.trace(&tree), "ops"), "Settings:0:hold=1500:expert=false");
-    press(&mut app, &tree, &[Button::Right]);
-    assert_eq!(field(&app.trace(&tree), "ops"), "Settings:0:hold=2000:expert=false");
-    assert!(app.take_requests().iter().any(|r| matches!(r, Request::SaveSettings)));
-    press(&mut app, &tree, &[Button::Left, Button::Down, Button::Open]);
+    for _ in 0..20 {
+        if field(&app.trace(&tree), "settings").starts_with("expert_mode:") {
+            break;
+        }
+        press(&mut app, &tree, &[Button::Down]);
+    }
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:off");
+    press(&mut app, &tree, &[Button::Open]);
     assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
     // × on Keep it off closes it.
     press(&mut app, &tree, &[Button::Open]);
-    assert_eq!(field(&app.trace(&tree), "ops"), "Settings:1:hold=1500:expert=false");
-    press(&mut app, &tree, &[Button::Open, Button::Down, Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "expert"), "false");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
+    press(&mut app, &tree, &[Button::Down, Button::Open]);
     assert_eq!(field(&app.trace(&tree), "ops"), "Expert:1:held");
     std::thread::sleep(std::time::Duration::from_millis(1600));
     assert!(!app.tick(&tree), "1.5 s isn't long enough for Expert mode");
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(app.tick(&tree));
     assert_eq!(field(&app.trace(&tree), "expert"), "true");
-    press(&mut app, &tree, &[Button::Back]);
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:on");
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "settings"), "closed");
     // ux0:tai now takes a mark, with a caution line.
     press(&mut app, &tree, &[Button::Mark]);
     assert_eq!(field(&app.trace(&tree), "marked"), "1");
