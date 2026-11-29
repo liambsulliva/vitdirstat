@@ -531,6 +531,8 @@ def main():
 
     import e2e_viewers
     e2e_viewers.section(s, h, log)
+    import e2e_archives
+    e2e_archives.section(s, h, log)
     from e2e_fileops import fileops_section
     fileops_section(s, h, log, args.seed)
     spam_section(s, h, log, args.seed)
