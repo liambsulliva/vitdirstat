@@ -306,6 +306,7 @@ impl Layout {
 /// bytes per category over the whole tree, from one pass over the nodes.
 /// The arena stores every parent before its children, so a backward pass
 /// finishes each folder's totals before adding them to its parent's.
+#[derive(Clone)]
 pub struct Classes {
     by_node: Vec<u8>,
     /// Bytes per category over every file in the tree.

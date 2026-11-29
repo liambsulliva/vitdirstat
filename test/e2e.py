@@ -371,6 +371,21 @@ def stress_section(s, h, log):
         s.fail("uma0 rescans with the stress folder", "no scan done")
         return
     time.sleep(2)
+    try:
+        stress_steps(s, h, log)
+    finally:
+        remove_stress()
+    relaunch(h, log)
+    s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
+    s.step("a rescan drops the removed folder", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
+    log.wait_for(r"uma0: scan done", 120)
+    s.step("L comes back to ux0", lambda: h.press("l"), tab="ux0")
+
+
+def stress_steps(s, h, log):
+    """Opens each stress folder and its Largest list; only frames from here
+    on count against the slow-frame check."""
+    started = len(log.lines())
     for _ in range(4):
         if s.state.get("selected", "").endswith("VitDirStat-stress"):
             break
@@ -384,14 +399,8 @@ def stress_section(s, h, log):
         s.step("△ △ back to its map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
         s.step("○ goes back up", lambda: h.press("circle"), view="uma0:VitDirStat-stress")
         s.step("→ moves to the other folder", lambda: h.press("right"), view="uma0:VitDirStat-stress")
-    slow = [l for l in log.lines() if "slow frame" in l]
+    slow = [l[:120] for l in log.lines()[started:] if "slow frame" in l]
     s.check("no slow frames while loading", not slow, "; ".join(slow[:3]))
-    remove_stress()
-    relaunch(h, log)
-    s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
-    s.step("a rescan drops the removed folder", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
-    log.wait_for(r"uma0: scan done", 120)
-    s.step("L comes back to ux0", lambda: h.press("l"), tab="ux0")
 
 
 def main():
@@ -472,7 +481,9 @@ def main():
            lambda: [h.press("start"), h.press("down"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
     s.step("× switches to it", lambda: h.press("cross"), menu="closed", tab=lambda v: v != "ux0")
     export = lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("down"), h.press("cross")]
-    s.step("START, ↓↓↓, × exports the report", export, toast=lambda v: v.startswith("Saved " + REPORTS))
+    s.step("START, ↓↓↓, × starts an export", export, menu="closed")
+    # The export runs on its own thread, so its toast comes frames later.
+    s.check("the export finishes", log.wait_for(r"exported .*\.md and \.csv", 60), "no 'exported' line in the log")
     s.shot("export-toast")
     s.step("START, ↓, ← to ux0, × switches back",
            lambda: [h.press("start"), h.press("down"), h.press("left"), h.press("cross")], tab="ux0", menu="closed")

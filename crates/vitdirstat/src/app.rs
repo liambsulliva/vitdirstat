@@ -217,6 +217,10 @@ pub struct App {
     classes: Classes,
     tree_key: Option<u64>,
     layout_key: Option<(u64, NodeId)>,
+    /// The last few trees' colour classes and views' layouts, newest last,
+    /// so switching device tabs or going back up is quick.
+    class_cache: Vec<(u64, Classes)>,
+    layout_cache: Vec<((u64, NodeId), Layout)>,
     rows_key: Option<(u64, NodeId, Mode, usize)>,
     /// Time spent in text drawing and in rule lookups since the last
     /// compose began, for the stage timings.
@@ -261,6 +265,8 @@ impl App {
             classes: Classes::new(&Tree::new("", 0), Metric::Allocated),
             tree_key: None,
             layout_key: None,
+            class_cache: Vec::new(),
+            layout_cache: Vec::new(),
             rows_key: None,
             text_ms: 0.0,
             classify_ms: 0.0,
@@ -312,15 +318,25 @@ impl App {
         let key = tree_key(tree);
         if self.tree_key != Some(key) {
             let t = std::time::Instant::now();
-            self.classes = Classes::new(tree, self.options.metric);
+            // Switching back to a device reuses what was worked out for it.
+            self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
+                Some(i) => self.class_cache.remove(i).1,
+                None => Classes::new(tree, self.options.metric),
+            };
+            remember(&mut self.class_cache, key, self.classes.clone());
             self.totals = self.classes.totals;
             self.tree_key = Some(key);
             self.timing("colour classes", t);
         }
         if self.layout_key != Some((key, self.view)) {
             let t = std::time::Instant::now();
-            self.layout = Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes));
-            self.layout_key = Some((key, self.view));
+            let lkey = (key, self.view);
+            self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey) {
+                Some(i) => self.layout_cache.remove(i).1,
+                None => Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes)),
+            };
+            remember(&mut self.layout_cache, lkey, self.layout.clone());
+            self.layout_key = Some(lkey);
             self.timing("layout", t);
         }
         self.selected = self
@@ -1497,6 +1513,18 @@ fn largest(tree: &Tree, view: NodeId, metric: Metric) -> Vec<NodeId> {
     let mut rows: Vec<(u64, NodeId)> = kept.into_iter().map(|(Reverse(s), id)| (s, id)).collect();
     rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     rows.into_iter().map(|(_, id)| id).collect()
+}
+
+/// How many trees' colour classes and views' layouts are kept.
+const CACHED: usize = 4;
+
+/// Puts `value` last in `cache`, dropping the oldest past [`CACHED`].
+fn remember<K: PartialEq, V>(cache: &mut Vec<(K, V)>, key: K, value: V) {
+    cache.retain(|(k, _)| *k != key);
+    cache.push((key, value));
+    if cache.len() > CACHED {
+        cache.remove(0);
+    }
 }
 
 /// Changes whenever the tree does: its size, its totals or which device
