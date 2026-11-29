@@ -313,7 +313,7 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 - While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" with one line on how many clients disconnect and how many transfers stop. × stops it; ○ keeps it running. The toast after a stop says to rescan when files changed.
 - With Wi-Fi off, the dialog reads "Connect to Wi-Fi first" and nothing starts. If the port is taken, it reads "Port 2121 is busy". In open mode the dialog shows a warning box in place of the PIN.
 - A random 6-digit PIN from `sceKernelGetRandomNumber`, new each session, is the password, with any username. Each wrong PIN waits a second, and the fifth on one connection drops it. Open mode (no PIN, like VitaShell) is a setting.
-- Settings has three rows under Connections: FTP sign-in (PIN or open), FTP port (2121, 2122 or 21; 1337 stays free for VitaCompanion) and ur0 over FTP (Hidden by default, or Read-only). They're saved in `settings.toml` and apply the next time FTP starts.
+- Settings has three rows under Connections: FTP sign-in (PIN or open), FTP port (2121, 2122 or 21; 1337 stays free for VitaCompanion) and ur0 over FTP (Hidden by default, or Read-only). They apply the next time FTP starts.
 - The root lists the devices as `ux0:`, `uma0:` and so on; a client path is `/ux0:/data/...`. ur0 is left out unless Settings shows it, and then refuses every write. A device the computer has over USB isn't listed, and every command on it answers "ux0 is connected over USB."
 - The protection rules apply: a Never item can't be deleted, renamed or uploaded over, and a device's root can't be removed. New files may still go into a locked folder, such as a plugin into `ux0:tai`.
 - Uploads go to `<name>.<n>.vdst-upload` next to the target and are renamed on success; a dropped upload or a stop removes the partial file. Every transfer streams in 64 KiB chunks, so it holds at most 64 KiB of the file in memory. Listings read sizes through `sceIoDread`.
@@ -361,6 +361,12 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 "Export report" writes the current scan to `ux0:data/VitDirStat/reports/<date>.md` (readable summary) and `<date>.csv` (path, size, category, subtype, owner).
 
 ## Settings
+
+The Settings screen fills the screen, as in the mockup: a title bar that names `ux0:data/VitDirStat/settings.toml`, rows under section headings, and a bar of button hints. ↑ and ↓ move, ← and → change the value, × steps it forward and ○ closes. A tap selects a row; a second tap, or a tap on its value, changes it.
+
+- Each feature registers its own rows (`settings.rs`, `Settings::register`): a key, a section, a label, an optional hint, and choices with the default first. A row can ask its owner to confirm a change first, as Expert mode does.
+- The file holds one `key = "value"` line per setting. Lines the app doesn't know stay as they are, and a value that isn't one of the row's choices reads as the default.
+- Closing the screen saves through the crash-safe store, and only when something changed.
 
 - Theme: dark (default) or light.
 - Size metric: space on disk (default) or logical bytes.

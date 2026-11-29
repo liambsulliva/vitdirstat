@@ -12,7 +12,8 @@ use std::sync::atomic::Ordering;
 use vitdirstat_core::text::{BODY, HEADING, META, SMALL, Style};
 use vitdirstat_core::{Rect, palette};
 
-use super::settings::{self, FtpSettings};
+use crate::ftp::{DEFAULT_PORT, Ur0Access};
+use crate::settings::{Choice, Row, Section, Settings};
 use super::{Action, App, Button, MENU_ROW_H, MenuItem};
 use crate::ftp::Stats;
 
@@ -34,7 +35,6 @@ const HINTS_H: i32 = 1 + 12 + 23 + 12;
 pub enum Request {
     StartFtp,
     StopFtp,
-    SaveSettings,
 }
 
 /// The running server as the dialog shows it.
@@ -48,7 +48,6 @@ pub struct FtpShown {
 pub(super) enum Overlay {
     Dialog,
     StopConfirm,
-    Settings,
 }
 
 #[derive(Default)]
@@ -60,9 +59,7 @@ pub struct Connect {
     pub failure: Option<String>,
     /// The device USB mode holds, which FTP can't reach.
     pub usb: Option<String>,
-    pub settings: FtpSettings,
     pub(super) overlay: Option<Overlay>,
-    pub(super) settings_row: usize,
     /// Where the footer item was drawn, for touch.
     footer: Option<Rect>,
 }
@@ -93,6 +90,55 @@ impl Connect {
     }
 }
 
+const SIGN_IN: Row = Row {
+    key: "ftp_sign_in",
+    section: Section::Connections,
+    label: "FTP sign-in",
+    hint: None,
+    choices: &[Choice::new("pin", "PIN"), Choice::new("open", "Open, no PIN").hint("Anyone on the network can change the card")],
+    confirm: false,
+};
+const PORT: Row = Row {
+    key: "ftp_port",
+    section: Section::Connections,
+    label: "FTP port",
+    hint: None,
+    // 1337 stays free for VitaCompanion.
+    choices: &[Choice::new("2121", "2121"), Choice::new("2122", "2122"), Choice::new("21", "21")],
+    confirm: false,
+};
+const UR0: Row = Row {
+    key: "ftp_ur0",
+    section: Section::Connections,
+    label: "ur0 over FTP",
+    hint: None,
+    choices: &[Choice::new("hidden", "Hidden"), Choice::new("read-only", "Read-only")],
+    confirm: false,
+};
+
+/// Adds the FTP rows to Settings.
+pub fn register(settings: &mut Settings) {
+    for row in [SIGN_IN, PORT, UR0] {
+        settings.register(row);
+    }
+}
+
+/// How the next FTP session runs, from Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FtpSettings {
+    pub port: u16,
+    pub open: bool,
+    pub ur0: Ur0Access,
+}
+
+pub fn ftp_settings(settings: &Settings) -> FtpSettings {
+    FtpSettings {
+        port: settings.get(PORT.key).parse().unwrap_or(DEFAULT_PORT),
+        open: settings.get(SIGN_IN.key) == "open",
+        ur0: if settings.get(UR0.key) == "read-only" { Ur0Access::ReadOnly } else { Ur0Access::Hidden },
+    }
+}
+
 /// The Connect rows, then Settings.
 pub(super) fn menu_items() -> [MenuItem; 2] {
     [MenuItem::Ftp, MenuItem::Settings]
@@ -107,10 +153,7 @@ pub(super) fn run(app: &mut App, item: MenuItem) {
             app.connect.failure = None;
             app.actions.push(Action::Connect(Request::StartFtp));
         }
-        MenuItem::Settings => {
-            app.connect.settings_row = 0;
-            app.connect.overlay = Some(Overlay::Settings);
-        }
+        MenuItem::Settings => app.settings.open(),
         _ => {}
     }
 }
@@ -139,35 +182,17 @@ pub(super) fn press(app: &mut App, button: Button) -> bool {
             }
             _ => false,
         },
-        Some(Overlay::Settings) => {
-            let rows = settings::ROWS;
-            match button {
-                Button::Up => app.connect.settings_row = (app.connect.settings_row + rows - 1) % rows,
-                Button::Down => app.connect.settings_row = (app.connect.settings_row + 1) % rows,
-                Button::Left => app.connect.settings.step(app.connect.settings_row, -1),
-                Button::Right | Button::Open => app.connect.settings.step(app.connect.settings_row, 1),
-                Button::Back | Button::Start => {
-                    app.connect.overlay = None;
-                    app.actions.push(Action::Connect(Request::SaveSettings));
-                }
-                _ => return false,
-            }
-            true
-        }
         None => false,
     }
 }
 
-/// A tap: the footer item opens the dialog; with a screen open, a tap
-/// outside closes it, and Settings stays open. `None` when this module
+/// A tap: the footer item opens the dialog; with a dialog open, a tap
+/// outside closes it. `None` when this module
 /// doesn't take the tap.
 pub(super) fn tap(app: &mut App, x: i32, y: i32) -> Option<bool> {
-    if let Some(overlay) = app.connect.overlay {
+    if app.connect.overlay.is_some() {
         if app.panel.is_some_and(|p| p.contains(x, y)) {
             return Some(false);
-        }
-        if overlay == Overlay::Settings {
-            app.actions.push(Action::Connect(Request::SaveSettings));
         }
         app.connect.overlay = None;
         app.connect.failure = None;
@@ -215,7 +240,7 @@ pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, right: i32, t
     let (label, detail) = match item {
         MenuItem::Ftp if app.connect.ftp.is_some() => ("Stop FTP server", String::new()),
         MenuItem::Ftp if !app.connect.wifi => ("Start FTP server", "Wi-Fi off".to_string()),
-        MenuItem::Ftp if app.connect.settings.open => ("Start FTP server", "Open, no PIN".to_string()),
+        MenuItem::Ftp if ftp_settings(&app.settings).open => ("Start FTP server", "Open, no PIN".to_string()),
         MenuItem::Ftp => ("Start FTP server", "PIN".to_string()),
         _ => ("Settings", String::new()),
     };
@@ -263,7 +288,6 @@ pub(super) fn draw(app: &mut App) {
     match app.connect.overlay {
         Some(Overlay::Dialog) => draw_dialog(app),
         Some(Overlay::StopConfirm) => draw_stop(app),
-        Some(Overlay::Settings) => settings::draw(app),
         None => {}
     }
 }
@@ -484,16 +508,15 @@ mod tests {
     }
 
     #[test]
-    fn settings_change_and_save_on_close() {
+    fn settings_row_opens_the_settings_screen_with_the_ftp_rows() {
         let (mut app, tree) = app();
         pick(&mut app, &tree, 1);
-        assert_eq!(app.connect.overlay, Some(Overlay::Settings));
-        app.press(Button::Down, &tree);
-        app.press(Button::Right, &tree);
-        assert_eq!(app.connect.settings.port, 2122);
-        app.press(Button::Back, &tree);
-        assert_eq!(requests(&mut app), vec![Request::SaveSettings]);
-        assert!(!app.connect.is_open());
+        assert!(app.settings.is_open);
+        assert_eq!(ftp_settings(&app.settings), FtpSettings { port: 2121, open: false, ur0: Ur0Access::Hidden });
+        app.settings.set("ftp_port", "2122");
+        app.settings.set("ftp_sign_in", "open");
+        assert_eq!(ftp_settings(&app.settings).port, 2122);
+        assert!(ftp_settings(&app.settings).open);
     }
 
     #[test]

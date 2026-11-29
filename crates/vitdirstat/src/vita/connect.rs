@@ -17,13 +17,11 @@ use vitdirstat_core::{DirSource, Rules};
 
 use super::io::VitaSource;
 use crate::app::App;
-use crate::app::connect::{FtpShown, Request};
-use crate::app::settings::FtpSettings;
+use crate::app::connect::{self as ui, FtpShown, Request};
 use crate::ftp::{self, FtpEntry, FtpFs, Server};
 use crate::log::log;
-use crate::store;
+use crate::{settings, store};
 
-const SETTINGS_PATH: &str = "ux0:data/VitDirStat/settings.toml";
 const WIFI_EVERY: Duration = Duration::from_secs(2);
 /// The network library's working memory.
 const NET_MEMORY: usize = 1024 * 1024;
@@ -35,24 +33,19 @@ pub struct Connections {
     /// The device USB mode holds; the FTP server reads it on every command.
     usb: Arc<Mutex<Option<String>>>,
     net_ready: bool,
-    /// The settings as the file has them.
-    saved: FtpSettings,
     last_wifi: Option<Instant>,
 }
 
 impl Connections {
     pub fn new(app: &mut App, devices: Vec<String>) -> Connections {
-        let text = std::fs::read_to_string(SETTINGS_PATH).unwrap_or_default();
-        let saved = FtpSettings::parse(&text);
-        crate::app::connect::warm_glyphs(app);
-        app.connect.settings = saved;
+        settings::load(&mut store::Disk, settings::PATH, &mut app.settings);
+        ui::warm_glyphs(app);
         Connections {
             server: None,
             devices,
             rules: Arc::new(Rules::builtin()),
             usb: Arc::new(Mutex::new(None)),
             net_ready: init_net(),
-            saved,
             last_wifi: None,
         }
     }
@@ -81,19 +74,6 @@ impl Connections {
                 None
             }
             Request::StopFtp => self.stop(app),
-            Request::SaveSettings => {
-                if app.connect.settings == self.saved {
-                    return None;
-                }
-                let text = std::fs::read_to_string(SETTINGS_PATH).unwrap_or_default();
-                let merged = app.connect.settings.merge(&text);
-                if let Err(e) = store::write(&mut store::Disk, SETTINGS_PATH, merged.as_bytes()) {
-                    log!("can't save settings: {e}");
-                    return Some("Couldn't save the settings.".into());
-                }
-                self.saved = app.connect.settings;
-                None
-            }
         }
     }
 
@@ -104,7 +84,7 @@ impl Connections {
             app.connect.failure = Some("Connect to Wi-Fi first".into());
             return;
         };
-        let s = app.connect.settings;
+        let s = ui::ftp_settings(&app.settings);
         let pin = (!s.open).then(|| ftp::make_pin(random_u32));
         let cfg = ftp::Config { port: s.port, pin: pin.clone(), devices: self.devices.clone(), ur0: s.ur0 };
         match Server::start(cfg, Arc::new(VitaFs), Arc::clone(&self.rules), Arc::clone(&self.usb)) {

@@ -89,6 +89,7 @@ pub enum Action {
     /// A toast went up; start its timer.
     Toast,
     Connect(connect::Request),
+    Settings(crate::settings::Event),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,12 +233,16 @@ pub struct App {
     /// compose began, for the stage timings.
     text_ms: f64,
     classify_ms: f64,
-    /// FTP and Settings.
+    /// FTP.
     pub connect: connect::Connect,
+    /// The settings and their screen; derefs to [`crate::settings::Settings`].
+    pub settings: settings::Screen,
 }
 
 impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
+        let mut settings = settings::Screen::default();
+        connect::register(&mut settings);
         App {
             layout: Layout::default(),
             pixels: vec![palette::BG; SCREEN_W * SCREEN_H],
@@ -279,6 +284,7 @@ impl App {
             text_ms: 0.0,
             classify_ms: 0.0,
             connect: Default::default(),
+            settings,
         }
     }
 
@@ -412,6 +418,9 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.settings.is_open {
+            return settings::press(self, button);
+        }
         if self.connect.is_open() {
             return connect::press(self, button);
         }
@@ -476,6 +485,9 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if self.settings.is_open {
+            return settings::tap(self, x, y);
+        }
         if let Some(redraw) = connect::tap(self, x, y) {
             return redraw;
         }
@@ -587,7 +599,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -601,6 +613,7 @@ impl App {
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
             self.connect.trace(),
+            self.settings.trace(),
         )
     }
 
@@ -1073,6 +1086,7 @@ impl App {
         self.draw_menu(tree);
         self.draw_details_panel(tree);
         connect::draw(self);
+        settings::draw(self);
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
         self.record("rule lookups", classify_ms);

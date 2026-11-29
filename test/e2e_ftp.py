@@ -2,7 +2,7 @@
 """End-to-end tests of the FTP server and its screens on a real PS Vita.
 
 Drives the Start menu, the FTP dialog, the stop confirm, the footer item
-and Settings with human-timed buttons and touches, and signs in from this
+and Settings (changing a value and changing it back, so nothing is saved) with human-timed buttons and touches, and signs in from this
 machine with the PIN the app shows. Only reads go over FTP: PWD, CWD,
 LIST, NLST, SIZE and RETR. Writes, deletes and renames are tested on the
 host (`cargo test -p vitdirstat ftp`), never on the card.
@@ -153,10 +153,12 @@ def section(s, h, log):
         s.check("nothing listens after the stop", True)
 
     print("Settings")
-    s.step("START ↑ × opens Settings", lambda: [h.press("start"), h.press("up"), h.press("cross")], connect="Settings")
+    s.step("START ↑ × opens Settings", lambda: [h.press("start"), h.press("up"), h.press("cross")],
+           settings=lambda v: v.startswith("ftp_sign_in:"))
     s.shot("settings")
-    s.step("↓ → changes the port, ← puts it back", lambda: [h.press("down"), h.press("right"), h.press("left")], connect="Settings")
-    s.step("○ closes Settings", lambda: h.press("circle"), connect="none")
+    s.step("↓ → changes the port", lambda: [h.press("down"), h.press("right")], settings="ftp_port:2122")
+    s.step("← puts it back", lambda: h.press("left"), settings="ftp_port:2121")
+    s.step("○ closes Settings", lambda: h.press("circle"), settings="closed", menu="closed")
     s.check("nothing on the card changed", listing() == before, "the app's data folder changed")
 
 

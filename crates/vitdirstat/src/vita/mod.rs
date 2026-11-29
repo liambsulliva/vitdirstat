@@ -512,6 +512,14 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    Action::Settings(crate::settings::Event::Close) => {
+                        if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
+                            log!("can't save settings: {e}");
+                            lock(&jobs.messages).push("Couldn't save the settings.".into());
+                        }
+                        needs_layout = true;
+                    }
+                    Action::Settings(_) => needs_layout = true,
                     Action::Connect(request) => {
                         if let Some(message) = conn.handle(request, &mut app) {
                             lock(&jobs.messages).push(message);

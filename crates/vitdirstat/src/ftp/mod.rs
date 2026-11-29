@@ -27,8 +27,6 @@ use crate::log::log;
 
 pub use vfs::Ur0Access;
 
-/// Port presets in Settings. 1337 stays free for VitaCompanion.
-pub const PORTS: [u16; 3] = [2121, 2122, 21];
 pub const DEFAULT_PORT: u16 = 2121;
 /// Data connections take the first free port from here.
 const PASSIVE_PORTS: (u16, u16) = (50100, 50119);
