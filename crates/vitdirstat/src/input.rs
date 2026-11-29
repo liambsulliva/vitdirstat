@@ -40,6 +40,11 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// The tracked buttons down at the last sample.
+    pub fn held(&self) -> u32 {
+        self.held
+    }
+
     /// The edges between the last sample and `buttons`, taken at `at`.
     pub fn sample(&mut self, buttons: u32, at: u32, out: &mut Vec<Edge>) {
         let changed = (self.held ^ buttons) & TRACKED.iter().fold(0, |m, b| m | b);
@@ -64,11 +69,15 @@ mod tests {
 
     /// A 4 ms sampler over a timeline of (time, buttons) changes.
     fn run(timeline: &[(u32, u32)], until: u32) -> Vec<Edge> {
+        run_every(timeline, until, 4)
+    }
+
+    fn run_every(timeline: &[(u32, u32)], until: u32, every: usize) -> Vec<Edge> {
         let mut s = Sampler::default();
         let mut out = Vec::new();
         let mut state = 0;
         let mut next = timeline.iter().peekable();
-        for t in (0..=until).step_by(4) {
+        for t in (0..=until).step_by(every) {
             while let Some(&&(at, b)) = next.peek() {
                 if at > t {
                     break;
@@ -87,6 +96,15 @@ mod tests {
         let edges = run(&[(10, CROSS), (45, 0)], 200);
         assert_eq!(edges.iter().filter(|e| e.down).count(), 1);
         assert_eq!(edges.len(), 2);
+    }
+
+    /// The idle rate the pad thread backs off to still sees a quick tap.
+    #[test]
+    fn a_tap_is_kept_at_the_idle_rate_too() {
+        for start in 0..16 {
+            let edges = run_every(&[(start, CROSS), (start + 35, 0)], 200, 16);
+            assert_eq!(edges.iter().filter(|e| e.down).count(), 1, "tap at {start} ms");
+        }
     }
 
     #[test]
