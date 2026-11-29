@@ -20,6 +20,7 @@ import hashlib
 import io
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -217,6 +218,13 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
+    # A `timeout` kill or a closed terminal sends SIGTERM or SIGHUP, which
+    # Python doesn't turn into an exception, so the finally below would be
+    # skipped and the flag left behind.
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
     found = flag_as_found()
     flag = os.path.join(tempfile.mkdtemp(), "trace")
     open(flag, "w").close()
