@@ -147,8 +147,10 @@ def run(s, h, log):
 
     print("background start")
     s.step("START, ↑↑, × starts USB mode again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
-    s.step("× right away leaves it starting in the background", lambda: h.press("cross"),
-           usbpanel="none", usb="connecting", usbfooter=lambda v: v != "none")
+    # The stub's steps take about 2.4 s, so a human × can land either side
+    # of the connect; either way the mode carries on behind the closed popup.
+    s.step("× right away leaves it running in the background", lambda: h.press("cross"),
+           usbpanel="none", usb=lambda v: v in ("connecting", "connected"), usbfooter=lambda v: v != "none")
     s.shot("usb-footer-starting")
     s.check("it connects in the background", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
     s.step("the footer reads USB ux0 once connected", lambda: h.press("left"), usb="connected", usbpanel="none")
@@ -163,8 +165,9 @@ def run(s, h, log):
            lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")], menu="closed", toast="")
     seen_before = len(usb_lines(log))
     s.step("START, ↑↑, × starts USB mode mid-scan", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
-    s.check("the first line is Stopping scan…", wait_usb(log, re.escape(f"{CONNECTING} | Stopping scan…"), 5),
-            f"saw {usb_lines(log)[seen_before:]}")
+    wait_usb(log, re.escape(CONNECTED) + "|" + re.escape(FAILED), 30)
+    since = usb_lines(log)[seen_before:]
+    s.check("the first line is Stopping scan…", since[:1] == [f"{CONNECTING} | Stopping scan…"], f"saw {since}")
     s.check("the scan stops for USB mode", log.wait_for(r"ux0: scan stopped for USB mode", 15), "no 'scan stopped' line")
     s.check("then it connects", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
     s.step("× closes the popup", lambda: h.press("cross"), usbpanel="none")
