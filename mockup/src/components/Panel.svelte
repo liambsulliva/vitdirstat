@@ -6,18 +6,22 @@
 		label: string;
 		width?: number;
 		isFull?: boolean;
+		/** False for screens that must not close on a stray tap, such as progress. */
+		isDismissable?: boolean;
 		children: Snippet;
 	}
 
-	let { label, width = 480, isFull = false, children }: PanelProps = $props();
+	let { label, width = 480, isFull = false, isDismissable = true, children }: PanelProps = $props();
 </script>
 
 <div class="absolute inset-0 z-40 {isFull ? 'bg-bg' : 'bg-bg/70'}" role="presentation">
-	<button
-		class="absolute inset-0 cursor-default"
-		aria-label="Close"
-		onclick={() => app.closeOverlay()}
-	></button>
+	{#if isDismissable}
+		<button
+			class="absolute inset-0 cursor-default"
+			aria-label="Close"
+			onclick={() => app.closeOverlay()}
+		></button>
+	{/if}
 	<div
 		class="absolute flex flex-col border-line bg-bg {isFull
 			? 'inset-0'

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Screen from './components/Screen.svelte';
+	import SimSwitches from './components/SimSwitches.svelte';
 	import { app } from './lib/app.svelte';
 	import { KEY_LEGEND, buttonFor } from './lib/keys';
 
@@ -62,6 +63,7 @@
 			Touch or mouse: tap to select, tap again to go in, long-press or right-click for the menu,
 			pinch or two-finger tap to go up.
 		</p>
+		<SimSwitches />
 		<p>
 			Zen Kaku Gothic New stands in for the Vita system font. Data: {app.model.isLocal
 				? 'local snapshot from data/local'

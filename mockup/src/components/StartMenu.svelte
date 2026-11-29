@@ -15,11 +15,22 @@
 	});
 	const header = $derived.by(() => {
 		const id = overlay.target;
-		if (id === NO_NODE) return 'Menu';
+		if (id === NO_NODE) return app.marks[app.tab].size > 0 ? 'Marked items' : 'Menu';
 		const d = app.data;
 		return `${d.tree.name[id]} · ${formatSize(d.sizes.value[id])} · ${app.label(d.cls.cat[id], d.cls.sub[id])}`;
 	});
 	const choices = $derived(app.deviceChoices());
+	const status = $derived.by(() => {
+		void app.version;
+		if (app.device === 'all') return 'All devices';
+		const dev = app.model.device(app.device);
+		return dev ? `${dev.device} · ${formatSize(dev.free)} free` : '';
+	});
+	let rows: HTMLElement[] = $state([]);
+
+	$effect(() => {
+		rows[overlay.index]?.scrollIntoView({ block: 'nearest' });
+	});
 
 	function handleItem(item: MenuItem, index: number) {
 		overlay.index = index;
@@ -29,7 +40,7 @@
 
 {#snippet row(item: MenuItem, index: number)}
 	{@const rowClass = `flex min-h-[40px] w-full px-5 py-2 text-left ${overlay.index === index ? 'bg-hover' : 'hover:bg-hover/50'}`}
-	<li>
+	<li bind:this={rows[index]}>
 		{#if item.id === 'device'}
 			<div class="{rowClass} items-center gap-4 text-body">
 				<span class="w-[72px]">Device</span>
@@ -53,7 +64,12 @@
 				aria-disabled={item.isDisabled}
 				onclick={() => handleItem(item, index)}
 			>
-				<span class="text-body {item.isDisabled ? 'text-muted' : ''}">{item.label}</span>
+				<span class="flex w-full items-baseline justify-between gap-4">
+					<span class="text-body {item.isDisabled ? 'text-muted' : ''}">{item.label}</span>
+					{#if item.detail}
+						<span class="truncate text-meta text-muted">{item.detail}</span>
+					{/if}
+				</span>
 				{#if item.note}
 					<span class="text-small leading-snug text-muted">{item.note}</span>
 				{/if}
@@ -62,16 +78,33 @@
 	</li>
 {/snippet}
 
-<Panel label="Start menu" width={460}>
-	<p class="truncate border-b border-line px-5 py-3 text-meta font-bold">{header}</p>
-	<ul class="no-scrollbar overflow-y-auto">
-		{#each items.context as item, i (item.id)}
-			{@render row(item, i)}
-		{/each}
-	</ul>
-	<ul class="border-t border-line">
-		{#each items.global as item, i (item.id)}
-			{@render row(item, items.context.length + i)}
-		{/each}
-	</ul>
+<Panel label="Start menu" width={760}>
+	<div class="grid min-h-0 flex-1 grid-cols-[1fr_320px] grid-rows-[minmax(0,1fr)]">
+		<div class="flex min-h-0 flex-col">
+			<p class="shrink-0 truncate border-b border-line px-5 py-3 text-meta font-bold">{header}</p>
+			<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+				{#each items.context as item, i (item.id)}
+					{@render row(item, i)}
+				{:else}
+					<li class="px-5 py-3 text-meta text-muted">Nothing selected.</li>
+				{/each}
+			</ul>
+		</div>
+		<div class="flex min-h-0 flex-col border-l border-line">
+			<p class="shrink-0 truncate border-b border-line px-5 py-3 text-meta text-muted">{status}</p>
+			<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+				{#each items.global as item, i (item.id)}
+					{@const previous = items.global[i - 1]}
+					{#if item.group && item.group !== previous?.group}
+						<li class="border-t border-line px-5 pt-3 pb-1 text-small text-muted">
+							{item.group}
+						</li>
+					{:else if !item.group && previous?.group}
+						<li class="border-t border-line" role="separator"></li>
+					{/if}
+					{@render row(item, items.context.length + i)}
+				{/each}
+			</ul>
+		</div>
+	</div>
 </Panel>

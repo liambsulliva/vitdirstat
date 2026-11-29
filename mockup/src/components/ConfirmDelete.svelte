@@ -20,7 +20,12 @@
 					name: app.tree().name[id],
 					path: src >= 0 ? app.model.tree.path(src) : app.tree().path(id),
 					size: app.data.live.value[id],
-					warning: note.level === 'caution' ? note.text : null
+					warning:
+						note.level === 'caution'
+							? { lead: 'Caution.', text: note.text }
+							: note.level === 'never'
+								? { lead: 'Expert mode.', text: note.text }
+								: null
 				};
 			})
 			.sort((a, b) => b.size - a.size)
@@ -46,7 +51,10 @@
 					<span class="truncate text-body font-medium">{row.name}</span>
 					<span class="truncate text-small text-muted">{row.path}</span>
 					{#if row.warning}
-						<span class="text-small"><span class="font-bold">Caution.</span> {row.warning}</span>
+						<span class="text-small">
+							<span class="font-bold">{row.warning.lead}</span>
+							{row.warning.text}
+						</span>
 					{/if}
 				</div>
 				<span class="shrink-0 text-meta tabular-nums">{formatSize(row.size)}</span>

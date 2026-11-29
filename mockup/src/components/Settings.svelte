@@ -70,6 +70,7 @@
 								{#if row.kind === 'category'}<span class="text-small text-muted">
 										Press × to rename
 									</span>{/if}
+								{#if row.hint}<span class="text-small text-muted">{row.hint}</span>{/if}
 								{#if row.kind === 'rule'}<span class="text-small text-muted">
 										{row.key.slice(5)}
 									</span>{/if}

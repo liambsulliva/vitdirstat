@@ -24,6 +24,29 @@ import {
 } from '../core';
 import { loadData } from './data';
 import { categoryLabel, noteSentence, protectionNote } from './explain';
+import {
+	FAIL_REASON,
+	OP_VERB,
+	archiveEntries,
+	installInfo,
+	installSteps,
+	isAppFolder,
+	isArchive,
+	isInstalledFolder,
+	isVpk,
+	keepBothName,
+	makePin,
+	nameError,
+	paramSfoOf,
+	sfoRows,
+	stagingPath,
+	stem,
+	type ConflictChoice,
+	type FileOp,
+	type InstallInfo,
+	type SimOutcome,
+	type TailnetState
+} from './fileops';
 import { Model } from './model';
 import type { Highlight, Theme } from './palette';
 import { moveCursor, tileCentre, type Cursor, type Direction, type Frame } from './render';
@@ -75,6 +98,10 @@ export interface MenuItem {
 	label: string;
 	isDisabled?: boolean;
 	note?: string;
+	/** Short value at the right edge, such as the device USB exposes. */
+	detail?: string;
+	/** Rows with a group get a small heading above the first of them. */
+	group?: string;
 }
 
 export interface UninstallRow {
@@ -87,6 +114,97 @@ export interface UninstallRow {
 	confidence: number | null;
 }
 
+export interface OpFile {
+	path: string;
+	bytes: number;
+}
+
+export interface OpItem {
+	/** Node in the Folders tree. */
+	src: NodeId;
+	/** Name at the destination; Keep both changes it. */
+	name: string;
+	bytes: number;
+	files: OpFile[];
+	/** What already has this name at the destination. */
+	conflict: NodeId;
+	isForcedConflict?: boolean;
+	isReplacing?: boolean;
+	isDone?: boolean;
+}
+
+export interface OpResult {
+	name: string;
+	detail: string;
+	bytes: number;
+}
+
+export interface SummarySection {
+	heading: string;
+	rows: OpResult[];
+}
+
+export interface Job {
+	op: FileOp;
+	title: string;
+	dest: string;
+	destDevice: string;
+	items: OpItem[];
+	item: number;
+	file: number;
+	/** Cost already spent on the current file. */
+	fileDone: number;
+	/** Files reached across all items, to place the simulated failure. */
+	cursor: number;
+	failAt: number;
+	doneBytes: number;
+	totalBytes: number;
+	doneFiles: number;
+	totalFiles: number;
+	/** Cost per 100 ms tick: bytes, or files when deleting. */
+	rate: number;
+	startedAt: number;
+	forAll: ConflictChoice | null;
+	isResolved: boolean;
+	isCancelled: boolean;
+	isRecovery: boolean;
+	install: InstallInfo | null;
+	done: OpResult[];
+	failed: OpResult[];
+	skipped: OpResult[];
+}
+
+export interface Recovery {
+	items: OpItem[];
+	dest: string;
+	destDevice: string;
+}
+
+export interface FtpClient {
+	address: string;
+	software: string;
+	at: number;
+}
+
+export interface FtpTransfer {
+	id: number;
+	path: string;
+	isUpload: boolean;
+	bytes: number;
+	done: number;
+}
+
+export interface FtpSession {
+	via: 'lan' | 'tailnet';
+	pin: string | null;
+	address: string;
+	clients: FtpClient[];
+	transfers: FtpTransfer[];
+	startedAt: number;
+}
+
+export type DestOp = 'copy' | 'move' | 'extract';
+
 export type Overlay =
 	| { kind: 'menu'; index: number; target: NodeId; device: number }
 	| { kind: 'reclassify'; index: number; target: NodeId }
@@ -95,7 +213,41 @@ export type Overlay =
 	| { kind: 'confirm'; ids: NodeId[] }
 	| { kind: 'uninstall'; titleKey: string; name: string; rows: UninstallRow[]; index: number }
 	| { kind: 'settings'; index: number; editing: number | null }
-	| { kind: 'report'; title: string; lines: string[] };
+	| { kind: 'report'; title: string; lines: string[] }
+	| {
+			kind: 'dest';
+			op: DestOp;
+			ids: NodeId[];
+			device: string;
+			folder: NodeId;
+			newFolder: string | null;
+			index: number;
+	  }
+	| {
+			kind: 'name';
+			mode: 'rename' | 'folder' | 'pick';
+			target: NodeId;
+			value: string;
+			index: number;
+			isKeyboardOpen: boolean;
+	  }
+	| { kind: 'extract'; target: NodeId }
+	| { kind: 'install'; target: NodeId; info: InstallInfo }
+	| { kind: 'sfo'; path: string; name: string; rows: [string, string][]; index: number }
+	| { kind: 'progress' }
+	| { kind: 'conflict'; index: number; isForAll: boolean }
+	| {
+			kind: 'summary';
+			title: string;
+			lead: string;
+			sections: SummarySection[];
+			recovery: Recovery | null;
+			index: number;
+	  }
+	| { kind: 'expert'; index: number }
+	| { kind: 'ftp'; via: 'lan' | 'tailnet' }
+	| { kind: 'usbconfirm' }
+	| { kind: 'usb' };
 
 export interface LegendRow {
 	cat: number;
@@ -116,10 +268,12 @@ export interface SettingRow {
 	isOn?: boolean;
 	isLocked?: boolean;
 	cat?: number;
+	hint?: string;
 }
 
 const VIEWS: View[] = ['map', 'largest', 'marked'];
 const HOLD_STEPS = [1000, 1500, 2000, 3000];
+const FTP_PORTS = [2121, 2122, 1337, 21];
 const PART_LABEL: Record<Part, string> = {
 	base: 'Base app',
 	update: 'Update',
@@ -136,6 +290,20 @@ class App {
 	metric = $state<SizeMetric>('disk');
 	isMotionOn = $state(true);
 	holdMs = $state(1500);
+	isExpertMode = $state(false);
+	ftpPort = $state(2121);
+	isFtpOpen = $state(false);
+	usbDevice = $state('ux0');
+	/** Mockup-only switches for states the Vita reports, set from below the frame. */
+	sim = $state({
+		isWifiOn: true,
+		isPstv: false,
+		tailnet: 'running' as TailnetState,
+		isTailnetClosedByUsb: false,
+		outcome: 'normal' as SimOutcome
+	});
+	job = $state<Job | null>(null);
+	ftp = $state<FtpSession | null>(null);
 	categoryNames = $state<string[]>(CATEGORIES.map((c) => c.name));
 	categoryOn = $state<boolean[]>(CATEGORIES.map(() => true));
 	ruleOff = new SvelteSet<string>();
@@ -166,6 +334,8 @@ class App {
 	private toastTimer: ReturnType<typeof setTimeout> | undefined;
 	private holdStart = 0;
 	private holdFrame = 0;
+	private jobTimer: ReturnType<typeof setInterval> | undefined;
+	private ftpTimer: ReturnType<typeof setInterval> | undefined;
 	private scanTimer: ReturnType<typeof setInterval> | undefined;
 	private scanState: {
 		devices: string[];
@@ -512,10 +682,44 @@ class App {
 		});
 	}
 
+	/** Protection note for a node of the Folders tree, whatever tab is showing. */
+	sourceNote(src: NodeId) {
+		return protectionNote(this.model.tree, this.model.cls, src, this.categoryNames);
+	}
+
 	// Marking and deleting
 
 	private canDelete(id: NodeId): boolean {
-		return this.data.cls.prot[id] <= PROTECTION_RANK.caution && !this.isFreed(id);
+		return this.protOf(id) <= PROTECTION_RANK.caution && !this.isFreed(id);
+	}
+
+	/** Device of a node in the current tab, through its source in Library. */
+	deviceOf(id: NodeId): string {
+		const src = this.source(id);
+		return src >= 0 ? this.model.tree.device[src] : '';
+	}
+
+	/** Protection after Expert mode, which turns Locked into Caution everywhere but ur0. */
+	protOf(id: NodeId): number {
+		const prot = this.data.cls.prot[id];
+		if (prot === PROTECTION_RANK.never && this.isExpertUnlocked(id)) return PROTECTION_RANK.caution;
+		return prot;
+	}
+
+	isExpertUnlocked(id: NodeId): boolean {
+		return (
+			this.isExpertMode &&
+			this.data.cls.prot[id] >= PROTECTION_RANK.managed &&
+			this.deviceOf(id) !== 'ur0'
+		);
+	}
+
+	/** Why moving, renaming or replacing this item is blocked, or null when it is allowed. */
+	writeBlock(id: NodeId): string | null {
+		const isLocked = this.data.cls.prot[id] >= PROTECTION_RANK.managed;
+		if (isLocked && !this.isExpertMode) return noteSentence(this.note(id));
+		if (this.deviceOf(id) === 'ur0') return 'ur0 is read-only, even in Expert mode.';
+		return null;
 	}
 
 	toggleMark(id: NodeId): void {
@@ -530,7 +734,7 @@ class App {
 			return;
 		}
 		if (this.isFreed(id)) return;
-		const prot = this.data.cls.prot[id];
+		const prot = this.protOf(id);
 		if (prot === PROTECTION_RANK.never) {
 			this.openOverlay({ kind: 'lock', target: id });
 			return;
@@ -605,23 +809,24 @@ class App {
 		this.openOverlay({ kind: 'confirm', ids: [...ids] });
 	}
 
-	private finishDelete(ids: NodeId[]): void {
+	/** Folders-tree nodes behind ids of the current tab; a Library title stands for its parts. */
+	sources(ids: NodeId[]): NodeId[] {
 		const tree = this.tree();
-		const srcIds: NodeId[] = [];
+		const out: NodeId[] = [];
 		for (const id of ids) {
 			tree.walk(id, (n) => {
 				const src = this.source(n);
 				if (src < 0) return;
-				srcIds.push(src);
+				out.push(src);
 				return false;
 			});
 		}
-		const freed = this.model.free(srcIds);
-		this.marks.folders.clear();
-		this.marks.library.clear();
-		this.overlays = [];
-		this.refresh();
-		this.say(`Freed ${formatSize(freed)}. The space shows hatched until the next rescan.`);
+		return out;
+	}
+
+	private finishDelete(ids: NodeId[]): void {
+		const srcs = this.sources(ids);
+		this.startJob('delete', this.opItems('delete', srcs, NO_NODE), '', '');
 	}
 
 	// Uninstall
@@ -725,7 +930,7 @@ class App {
 		if (this.holdFrame) return;
 		this.holdStart = performance.now();
 		const tick = () => {
-			this.hold = Math.min(1, (performance.now() - this.holdStart) / this.holdMs);
+			this.hold = Math.min(1, (performance.now() - this.holdStart) / this.holdDuration());
 			if (this.hold >= 1) {
 				this.holdFrame = 0;
 				this.hold = 0;
@@ -743,10 +948,744 @@ class App {
 		this.hold = 0;
 	}
 
+	/** Expert mode takes twice the usual hold, and never less than 3 seconds. */
+	holdDuration(): number {
+		return this.topOverlay()?.kind === 'expert' ? Math.max(3000, this.holdMs * 2) : this.holdMs;
+	}
+
 	private confirmHeld(): void {
 		const o = this.topOverlay();
 		if (o?.kind === 'confirm') this.finishDelete(o.ids);
 		else if (o?.kind === 'uninstall') this.finishUninstall(o);
+		else if (o?.kind === 'expert') {
+			this.isExpertMode = true;
+			this.closeOverlay();
+			this.say('Expert mode is on. Locked items now carry a caution line instead of a lock.');
+		}
+	}
+
+	// File operations
+
+	/** Sizes over the whole Folders tree, for the destination picker and the operations. */
+	modelSizes(): Sizes {
+		const hit = this.memo.get('model-sizes') as Sizes | undefined;
+		if (hit) return hit;
+		const m = this.model;
+		const sizes = computeSizes(m.tree, {
+			metric: 'logical',
+			cat: m.cls.cat,
+			include: (id) => m.deleted[id] === 0 && m.freed[id] === 0
+		});
+		this.memo.set('model-sizes', sizes);
+		return sizes;
+	}
+
+	/** A child of a folder by name, ignoring what this session deleted. */
+	liveChild(parent: NodeId, name: string): NodeId {
+		const m = this.model;
+		const lower = name.toLowerCase();
+		for (const c of m.tree.children[parent])
+			if (m.tree.name[c].toLowerCase() === lower && !m.deleted[c] && !m.freed[c]) return c;
+		return NO_NODE;
+	}
+
+	liveNames(parent: NodeId): string[] {
+		const m = this.model;
+		return m.tree.children[parent]
+			.filter((c) => !m.deleted[c] && !m.freed[c] && !(m.tree.flags[c] & FLAG_PLACEHOLDER))
+			.map((c) => m.tree.name[c]);
+	}
+
+	/** What Copy, Move and Delete act on: every marked item plus the selection. */
+	opTargets(id: NodeId): NodeId[] {
+		const ids = new Set(this.marks[this.tab]);
+		if (id !== NO_NODE) ids.add(id);
+		return [...ids];
+	}
+
+	private filesOf(src: NodeId): OpFile[] {
+		const m = this.model;
+		const files: OpFile[] = [];
+		m.tree.walk(src, (n) => {
+			if (m.deleted[n] || m.freed[n] || m.tree.flags[n] & FLAG_PLACEHOLDER) return false;
+			if (!m.tree.isDir[n]) files.push({ path: m.tree.path(n), bytes: m.tree.bytes[n] });
+		});
+		return files;
+	}
+
+	/** Bytes an archive unpacks to; the mockup guesses, the Vita app reads the archive's index. */
+	unpackedBytes(src: NodeId): number {
+		return Math.round(this.model.tree.bytes[src] * 1.4);
+	}
+
+	opItems(
+		op: FileOp,
+		srcs: NodeId[],
+		destFolder: NodeId,
+		newFolder: string | null = null
+	): OpItem[] {
+		const m = this.model;
+		const items = srcs.map((src): OpItem => {
+			const name = op === 'extract' ? stem(m.tree.name[src]) : m.tree.name[src];
+			const isNamed = destFolder !== NO_NODE && newFolder === null;
+			const files =
+				op === 'extract'
+					? archiveEntries(stagingPath(name), this.unpackedBytes(src))
+					: this.filesOf(src);
+			return {
+				src,
+				name,
+				bytes: files.reduce((sum, f) => sum + f.bytes, 0),
+				files,
+				conflict: isNamed && op !== 'delete' ? this.liveChild(destFolder, name) : NO_NODE
+			};
+		});
+		const first = items[0];
+		const canConflict = op === 'copy' || op === 'move' || op === 'extract';
+		if (this.sim.outcome === 'conflict' && canConflict && first && first.conflict === NO_NODE) {
+			first.conflict = first.src;
+			first.isForcedConflict = true;
+		}
+		return items;
+	}
+
+	openDest(op: DestOp, srcs: NodeId[]): void {
+		const m = this.model;
+		const first = srcs[0];
+		let device = m.tree.device[first];
+		let folder = m.tree.parent[first];
+		if (device === 'ur0') {
+			device = m.devices[0].device;
+			folder = m.devices[0].root;
+		}
+		this.openOverlay({ kind: 'dest', op, ids: srcs, device, folder, newFolder: null, index: 0 });
+	}
+
+	destFolders(o: Extract<Overlay, { kind: 'dest' }>): NodeId[] {
+		if (o.newFolder !== null) return [];
+		const m = this.model;
+		const tree = m.tree;
+		return tree.children[o.folder]
+			.filter(
+				(c) =>
+					tree.isDir[c] &&
+					!m.deleted[c] &&
+					!m.freed[c] &&
+					!(tree.flags[c] & (FLAG_PLACEHOLDER | FLAG_VIRTUAL))
+			)
+			.sort((a, b) => tree.name[a].localeCompare(tree.name[b], 'en', { sensitivity: 'base' }));
+	}
+
+	/** Where the picker puts things, as a Vita path. */
+	destPath(o: Extract<Overlay, { kind: 'dest' }>): string {
+		const base = this.model.tree.path(o.folder);
+		if (o.newFolder === null) return base;
+		return base.endsWith(':') ? base + o.newFolder : `${base}/${o.newFolder}`;
+	}
+
+	destNeed(o: Extract<Overlay, { kind: 'dest' }>): number {
+		const m = this.model;
+		if (o.op === 'extract') return o.ids.reduce((s, id) => s + this.unpackedBytes(id), 0);
+		const sizes = this.modelSizes();
+		return o.ids
+			.filter((id) => o.op === 'copy' || m.tree.device[id] !== o.device)
+			.reduce((s, id) => s + sizes.value[id], 0);
+	}
+
+	/** Why the picker can't use the folder it shows, or null. */
+	destBlock(o: Extract<Overlay, { kind: 'dest' }>): string | null {
+		const tree = this.model.tree;
+		const dev = this.model.device(o.device)!;
+		if (dev.isLocked) return 'ur0 is read-only, even in Expert mode.';
+		if (o.newFolder === null) {
+			if (o.ids.some((id) => tree.isAncestor(id, o.folder)))
+				return "A folder can't go inside itself.";
+			if (o.op === 'move' && o.ids.every((id) => tree.parent[id] === o.folder))
+				return o.ids.length > 1 ? 'They are already here.' : 'It is already here.';
+		}
+		const need = this.destNeed(o);
+		if (need > dev.free)
+			return `Not enough room. It needs ${formatSize(need)}, and ${o.device} has ${formatSize(dev.free)} free.`;
+		return null;
+	}
+
+	setDestDevice(o: Extract<Overlay, { kind: 'dest' }>, dir: 1 | -1): void {
+		const devices = this.model.devices;
+		const i = devices.findIndex((d) => d.device === o.device);
+		const next = devices[(i + dir + devices.length) % devices.length];
+		o.device = next.device;
+		o.folder = next.root;
+		o.newFolder = null;
+		o.index = 0;
+	}
+
+	destUp(o: Extract<Overlay, { kind: 'dest' }>): void {
+		if (o.newFolder !== null) {
+			o.newFolder = null;
+			o.index = 0;
+			return;
+		}
+		const root = this.model.device(o.device)!.root;
+		if (o.folder === root) return this.closeOverlay();
+		const from = o.folder;
+		o.folder = this.model.tree.parent[from];
+		o.index = this.destFolders(o).indexOf(from) + 1;
+	}
+
+	/** Row 0 is New folder here, then the subfolders, then the action. */
+	pickDest(o: Extract<Overlay, { kind: 'dest' }>, index: number): void {
+		o.index = index;
+		const folders = this.destFolders(o);
+		if (index === 0) {
+			if (this.model.device(o.device)!.isLocked) {
+				this.say('ur0 is read-only, even in Expert mode.');
+				return;
+			}
+			this.openOverlay({
+				kind: 'name',
+				mode: 'pick',
+				target: o.folder,
+				value: 'New folder',
+				index: 0,
+				isKeyboardOpen: false
+			});
+			return;
+		}
+		if (index <= folders.length) {
+			const id = folders[index - 1];
+			if (o.ids.includes(id)) return;
+			o.folder = id;
+			o.index = 0;
+			return;
+		}
+		this.runDest(o);
+	}
+
+	runDest(o: Extract<Overlay, { kind: 'dest' }>): void {
+		const block = this.destBlock(o);
+		if (block) {
+			this.say(block);
+			return;
+		}
+		const destFolder = o.newFolder === null ? o.folder : NO_NODE;
+		this.startJob(
+			o.op,
+			this.opItems(o.op, o.ids, destFolder, o.newFolder),
+			this.destPath(o),
+			o.device
+		);
+	}
+
+	runExtractHere(src: NodeId): void {
+		const tree = this.model.tree;
+		const parent = tree.parent[src];
+		const dev = this.model.device(tree.device[src]);
+		if (dev && this.unpackedBytes(src) > dev.free) {
+			this.say(`Not enough room on ${dev.device} to extract it.`);
+			return;
+		}
+		const items = this.opItems('extract', [src], parent);
+		this.startJob('extract', items, tree.path(parent), tree.device[src]);
+	}
+
+	openName(mode: 'rename' | 'folder', target: NodeId): void {
+		const value = mode === 'rename' ? this.model.tree.name[target] : 'New folder';
+		this.openOverlay({ kind: 'name', mode, target, value, index: 0, isKeyboardOpen: false });
+	}
+
+	/** Names a new name may not take: everything beside it, apart from the item being renamed. */
+	takenNames(o: Extract<Overlay, { kind: 'name' }>): string[] {
+		const tree = this.model.tree;
+		if (o.mode === 'rename') {
+			const parent = tree.parent[o.target];
+			return this.liveNames(parent).filter((n) => n !== tree.name[o.target]);
+		}
+		return this.liveNames(o.target);
+	}
+
+	nameProblem(o: Extract<Overlay, { kind: 'name' }>): string | null {
+		if (o.mode === 'rename' && o.value === this.model.tree.name[o.target])
+			return 'Type a new name first.';
+		return nameError(o.value, this.takenNames(o));
+	}
+
+	finishName(o: Extract<Overlay, { kind: 'name' }>): void {
+		const problem = this.nameProblem(o);
+		if (problem) {
+			this.say(problem);
+			return;
+		}
+		const tree = this.model.tree;
+		const name = o.value.trim();
+		this.closeOverlay();
+		if (o.mode === 'pick') {
+			const dest = this.topOverlay();
+			if (dest?.kind !== 'dest') return;
+			dest.newFolder = name;
+			dest.index = 1;
+			return;
+		}
+		if (o.mode === 'rename') this.say(`Renamed ${tree.name[o.target]} to ${name}.`);
+		else {
+			const base = tree.path(o.target);
+			this.say(`Made ${base.endsWith(':') ? base + name : `${base}/${name}`}.`);
+		}
+	}
+
+	openInstall(src: NodeId): void {
+		const info = installInfo(this.model.tree, this.model.titles, src, this.modelSizes().value[src]);
+		this.openOverlay({ kind: 'install', target: src, info });
+	}
+
+	runInstall(o: Extract<Overlay, { kind: 'install' }>): void {
+		if (o.info.installedBytes > (this.model.device('ux0')?.free ?? 0)) {
+			this.say('Not enough room on ux0 to install it.');
+			return;
+		}
+		const info = o.info;
+		const files = installSteps(info);
+		const item: OpItem = {
+			src: o.target,
+			name: info.title,
+			bytes: files.reduce((s, f) => s + f.bytes, 0),
+			files,
+			conflict: NO_NODE
+		};
+		this.startJob('install', [item], info.destination, 'ux0', info);
+	}
+
+	openSfo(src: NodeId): void {
+		const tree = this.model.tree;
+		const sfo = tree.isDir[src] ? paramSfoOf(tree, src) : src;
+		const folder = tree.parent[tree.parent[sfo]];
+		const owner = this.model.cls.owner[folder] ?? this.model.cls.owner[sfo];
+		const rows = sfoRows(tree, this.model.titles, owner, folder);
+		const name = rows.find(([k]) => k === 'TITLE')?.[1] ?? tree.name[folder];
+		this.openOverlay({ kind: 'sfo', path: tree.path(sfo), name, rows, index: 0 });
+	}
+
+	// Jobs: progress, conflicts and the finish summary
+
+	startJob(
+		op: FileOp,
+		items: OpItem[],
+		dest: string,
+		destDevice: string,
+		install: InstallInfo | null = null,
+		isRecovery = false
+	): void {
+		const totalBytes = items.reduce((s, i) => s + i.bytes, 0);
+		const totalFiles = items.reduce((s, i) => s + i.files.length, 0);
+		const cost = op === 'delete' ? totalFiles : totalBytes;
+		const scale = op === 'delete' ? totalFiles : totalBytes / 2 ** 20;
+		const seconds = Math.min(7, Math.max(2, 2 + Math.log2(Math.max(1, scale)) / 2.5));
+		const verb = OP_VERB[op];
+		const title =
+			op === 'install'
+				? `${verb.doing} ${items[0].name}`
+				: isRecovery
+					? 'Finishing the move'
+					: `${verb.doing} ${items.length === 1 ? items[0].name : formatCount(items.length, 'item', 'items')}`;
+		this.job = {
+			op,
+			title,
+			dest,
+			destDevice,
+			items,
+			item: 0,
+			file: 0,
+			fileDone: 0,
+			cursor: 0,
+			failAt: this.sim.outcome === 'failure' ? Math.floor(totalFiles * 0.6) : -1,
+			doneBytes: 0,
+			totalBytes,
+			doneFiles: 0,
+			totalFiles,
+			rate: Math.max(1, cost / (seconds * 10)),
+			startedAt: performance.now(),
+			forAll: null,
+			isResolved: false,
+			isCancelled: false,
+			isRecovery,
+			install,
+			done: [],
+			failed: [],
+			skipped: []
+		};
+		this.cancelHold();
+		this.overlays = [{ kind: 'progress' }];
+		clearInterval(this.jobTimer);
+		this.jobTimer = setInterval(() => this.jobTick(), 100);
+	}
+
+	/** The item the job is on, if it waits on a conflict. */
+	conflictItem(): OpItem | null {
+		const j = this.job;
+		return j ? (j.items[j.item] ?? null) : null;
+	}
+
+	/** Conflicts still ahead of the current one. */
+	conflictsLeft(): number {
+		const j = this.job;
+		if (!j) return 0;
+		return j.items.slice(j.item + 1).filter((i) => i.conflict !== NO_NODE).length;
+	}
+
+	/** Why Replace is off for the current conflict, or null. */
+	replaceBlock(item: OpItem): string | null {
+		const m = this.model;
+		if (item.conflict === item.src && !item.isForcedConflict) return 'It is the same item.';
+		if (m.cls.prot[item.conflict] >= PROTECTION_RANK.managed) {
+			if (!this.isExpertMode) return noteSentence(this.sourceNote(item.conflict));
+			if (m.tree.device[item.conflict] === 'ur0') return 'ur0 is read-only, even in Expert mode.';
+		}
+		return null;
+	}
+
+	resolveConflict(choice: ConflictChoice, isForAll: boolean): void {
+		const j = this.job;
+		const item = this.conflictItem();
+		if (!j || !item) return;
+		if (choice === 'replace' && this.replaceBlock(item)) return;
+		if (isForAll) j.forAll = choice;
+		if (this.topOverlay()?.kind === 'conflict') this.overlays.pop();
+		this.applyChoice(choice);
+	}
+
+	private applyChoice(choice: ConflictChoice): void {
+		const j = this.job!;
+		const item = j.items[j.item];
+		if (choice === 'replace' && this.replaceBlock(item)) choice = 'both';
+		if (choice === 'skip') {
+			j.skipped.push({
+				name: item.name,
+				detail: 'Skipped. The one already there stays.',
+				bytes: item.bytes
+			});
+			j.doneBytes += item.bytes;
+			j.doneFiles += item.files.length;
+			j.cursor += item.files.length;
+			this.nextItem();
+			return;
+		}
+		if (choice === 'both')
+			item.name = keepBothName(item.name, this.liveNames(this.model.tree.parent[item.conflict]));
+		else item.isReplacing = true;
+		j.isResolved = true;
+	}
+
+	private nextItem(): void {
+		const j = this.job!;
+		j.item++;
+		j.file = 0;
+		j.fileDone = 0;
+		j.isResolved = false;
+	}
+
+	private jobTick(): void {
+		const j = this.job;
+		if (!j) return;
+		if (this.topOverlay()?.kind === 'conflict') return;
+		if (j.isCancelled) return this.finishJob();
+		let budget = j.rate;
+		while (budget > 0 && j.item < j.items.length) {
+			const item = j.items[j.item];
+			const isFresh = j.file === 0 && j.fileDone === 0;
+			if (isFresh && !j.isResolved && item.conflict !== NO_NODE) {
+				if (j.forAll) {
+					this.applyChoice(j.forAll);
+					continue;
+				}
+				this.openOverlay({ kind: 'conflict', index: 1, isForAll: false });
+				return;
+			}
+			const f = item.files[j.file];
+			if (!f) {
+				const verb = OP_VERB[j.op].done;
+				const where = j.op === 'delete' ? this.model.tree.path(item.src) : j.dest;
+				j.done.push({
+					name: item.name,
+					detail: item.isReplacing
+						? `${verb} to ${where}, over the old one`
+						: j.op === 'delete'
+							? where
+							: `${verb} to ${where}`,
+					bytes: item.bytes
+				});
+				item.isDone = true;
+				this.nextItem();
+				continue;
+			}
+			if (j.cursor === j.failAt) {
+				const left = item.files.slice(j.file);
+				j.failed.push({
+					name: item.name,
+					detail: `${f.path}. ${FAIL_REASON[j.op]}`,
+					bytes: item.bytes
+				});
+				j.doneBytes += left.reduce((s, x) => s + x.bytes, 0) - j.fileDone;
+				j.doneFiles += left.length;
+				j.cursor += left.length;
+				this.nextItem();
+				continue;
+			}
+			const cost = j.op === 'delete' ? 1 : Math.max(1, f.bytes);
+			const take = Math.min(budget, cost - j.fileDone);
+			j.fileDone += take;
+			budget -= take;
+			if (j.op !== 'delete') j.doneBytes += Math.min(take, f.bytes);
+			if (j.fileDone >= cost) {
+				if (j.op === 'delete') j.doneBytes += f.bytes;
+				j.file++;
+				j.cursor++;
+				j.doneFiles++;
+				j.fileDone = 0;
+			}
+		}
+		if (j.item >= j.items.length) this.finishJob();
+	}
+
+	/** The file the job is working on, for the progress screen. */
+	jobFile(): string {
+		const j = this.job;
+		if (!j) return '';
+		return j.items[j.item]?.files[j.file]?.path ?? '';
+	}
+
+	cancelJob(): void {
+		if (this.job) this.job.isCancelled = true;
+	}
+
+	private finishJob(): void {
+		clearInterval(this.jobTimer);
+		const j = this.job;
+		if (!j) return;
+		const m = this.model;
+		const verb = OP_VERB[j.op];
+		if (j.isCancelled) {
+			const current = j.items[j.item];
+			if (current) {
+				const partial =
+					j.op === 'move'
+						? 'Stopped after the file in hand. What moved is at the destination; the rest stayed put.'
+						: j.op === 'delete'
+							? 'Stopped partway. Some files inside it are gone.'
+							: 'Stopped partway. The part already written was removed.';
+				j.skipped.push({ name: current.name, detail: partial, bytes: current.bytes });
+			}
+			for (const item of j.items.slice(j.item + 1))
+				j.skipped.push({ name: item.name, detail: 'Not started.', bytes: item.bytes });
+		}
+		const doneSrcs = j.items.filter((i) => i.isDone).map((i) => i.src);
+		const doneBytes = j.done.reduce((s, d) => s + d.bytes, 0);
+		let lead = '';
+		const dest = m.device(j.destDevice);
+		if (j.op === 'delete') {
+			const freed = m.free(doneSrcs);
+			this.marks.folders.clear();
+			this.marks.library.clear();
+			lead = `Freed ${formatSize(freed)}. The space shows hatched until the next rescan.`;
+		} else if (j.op === 'install') {
+			if (dest) dest.free -= doneBytes;
+			lead = j.done.length > 0 ? 'Its bubble is on the home screen.' : 'Nothing was installed.';
+		} else {
+			const moved =
+				j.op === 'move' ? doneSrcs.filter((s) => m.tree.device[s] !== j.destDevice) : [];
+			const added =
+				j.op === 'move' ? moved.reduce((s, id) => s + this.modelSizes().value[id], 0) : doneBytes;
+			if (moved.length > 0) m.free(moved);
+			if (dest) dest.free = Math.max(0, dest.free - added);
+			if (j.op === 'move' || j.op === 'copy') this.marks[this.tab].clear();
+			lead = j.done.length > 0 ? `In ${j.dest}${j.dest.endsWith(':') ? '' : '.'}` : '';
+		}
+		const total = j.items.length;
+		const noun = (n: number) => formatCount(n, 'item', 'items');
+		const name = j.op === 'install' ? j.items[0].name : total === 1 ? j.items[0].name : noun(total);
+		const title = j.isCancelled
+			? `${verb.noun} stopped`
+			: j.isRecovery && j.failed.length === 0
+				? 'Finished the move'
+				: j.failed.length > 0 || j.skipped.length > 0
+					? `${verb.done} ${j.done.length} of ${noun(total)}`
+					: `${verb.done} ${name}`;
+		if (j.isCancelled) lead = `Stopped after ${j.done.length} of ${noun(total)}. ${lead}`.trim();
+		const sections: SummarySection[] = [
+			{ heading: 'Done', rows: j.done },
+			{ heading: 'Failed', rows: j.failed },
+			{ heading: j.isCancelled ? 'Not done' : 'Skipped', rows: j.skipped }
+		].filter((s) => s.rows.length > 0);
+		this.job = null;
+		this.memo.clear();
+		this.refresh();
+		this.overlays = [{ kind: 'summary', title, lead, sections, recovery: null, index: 0 }];
+	}
+
+	/** What the launch check shows when the journal holds a move that never finished. */
+	openRecovery(): void {
+		const m = this.model;
+		const ux0 = m.devices[0];
+		const files: NodeId[] = [];
+		const downloads = m.tree.findChild(ux0.root, 'downloads');
+		const from = downloads !== NO_NODE ? downloads : ux0.root;
+		m.tree.walk(from, (n) => {
+			if (files.length >= 4) return false;
+			if (m.deleted[n] || m.freed[n] || m.cls.prot[n] >= PROTECTION_RANK.managed) return false;
+			if (!m.tree.isDir[n] && m.tree.bytes[n] > 0) files.push(n);
+		});
+		const other = m.devices.find((d) => d.device !== ux0.device && !d.isLocked) ?? ux0;
+		const folder = m.tree.path(from).replace(/^[a-z0-9]+:/, '');
+		const dest = `${other.device}:${folder}`;
+		const items = this.opItems('move', files, NO_NODE);
+		const row = (i: OpItem, detail: string): OpResult => ({ name: i.name, detail, bytes: i.bytes });
+		const half = items[2];
+		const sections: SummarySection[] = [
+			{ heading: 'Moved', rows: items.slice(0, 2).map((i) => row(i, `Now in ${dest}`)) }
+		];
+		if (half)
+			sections.push({
+				heading: `Copied, but still on ${ux0.device} too`,
+				rows: [row(half, `The copy in ${dest} is complete; the original wasn't removed yet.`)]
+			});
+		if (items.length > 3)
+			sections.push({
+				heading: 'Not started',
+				rows: items.slice(3).map((i) => row(i, `Still in ${m.tree.path(m.tree.parent[i.src])}`))
+			});
+		const at = new Date(Date.now() - 26 * 60 * 1000);
+		const when = at.toLocaleString('en-GB', {
+			day: 'numeric',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
+		const finish = items.slice(2).map((i, k) =>
+			k === 0
+				? {
+						...i,
+						files: [{ path: `Removing the original ${m.tree.path(i.src)}`, bytes: i.bytes }]
+					}
+				: i
+		);
+		this.overlays = [
+			{
+				kind: 'summary',
+				title: "A move didn't finish",
+				lead: `VitDirStat closed during a move on ${when}. The journal in ux0:data/VitDirStat shows where it stopped.`,
+				sections,
+				recovery: { items: finish, dest, destDevice: other.device },
+				index: 0
+			}
+		];
+	}
+
+	resolveRecovery(isFinish: boolean): void {
+		const o = this.topOverlay();
+		if (o?.kind !== 'summary' || !o.recovery) return;
+		if (isFinish) {
+			this.startJob('move', o.recovery.items, o.recovery.dest, o.recovery.destDevice, null, true);
+			return;
+		}
+		this.overlays = [];
+		this.say(
+			`Stopped. The extra copy in ${o.recovery.dest} was removed, so every file is in one place.`
+		);
+	}
+
+	// Connections
+
+	tailnetBlock(): string | null {
+		const t = this.sim.tailnet;
+		if (t === 'stopped')
+			return this.sim.isTailnetClosedByUsb
+				? 'USB mode closed the Tailnet Daemon. Open its bubble again first.'
+				: 'Open the Tailnet Daemon bubble first.';
+		if (t === 'offline' || !this.sim.isWifiOn) return 'Tailnet offline.';
+		return null;
+	}
+
+	usbDevices(): string[] {
+		return this.model.devices.filter((d) => !d.isLocked).map((d) => d.device);
+	}
+
+	openFtp(via: 'lan' | 'tailnet'): void {
+		this.overlays = [{ kind: 'ftp', via }];
+		if (!this.sim.isWifiOn) return;
+		this.ftp = {
+			via,
+			pin: this.isFtpOpen ? null : makePin(),
+			address: `ftp://${via === 'lan' ? '192.168.4.37' : 'vita.tailnet-name.ts.net'}:${this.ftpPort}`,
+			clients: [],
+			transfers: [],
+			startedAt: performance.now()
+		};
+		clearInterval(this.ftpTimer);
+		this.ftpTimer = setInterval(() => this.ftpTick(), 250);
+	}
+
+	private ftpTick(): void {
+		const f = this.ftp;
+		if (!f) return;
+		const t = performance.now() - f.startedAt;
+		const isLan = f.via === 'lan';
+		if (t > 1500 && f.clients.length === 0)
+			f.clients.push({
+				address: isLan ? '192.168.4.20' : 'laptop.tailnet-name.ts.net',
+				software: 'FileZilla 3.68',
+				at: Date.now()
+			});
+		if (t > 2500 && f.transfers.length === 0)
+			f.transfers.push({
+				id: 1,
+				path: 'ux0:downloads/Adrenaline-7.vpk',
+				isUpload: true,
+				bytes: 9.4 * 2 ** 20,
+				done: 0
+			});
+		if (t > 6000 && f.clients.length === 1)
+			f.clients.push({
+				address: isLan ? '192.168.4.31' : '100.88.14.2',
+				software: 'Cyberduck 9.1',
+				at: Date.now()
+			});
+		if (t > 7000 && f.transfers.length === 1)
+			f.transfers.push({
+				id: 2,
+				path: 'ux0:picture/SCREENSHOT/2026-11-27-213012.jpg',
+				isUpload: false,
+				bytes: 1.1 * 2 ** 20,
+				done: 0
+			});
+		for (const x of f.transfers)
+			x.done = Math.min(x.bytes, x.done + (x.isUpload ? 0.5 : 0.12) * 2 ** 20);
+	}
+
+	stopFtp(): void {
+		clearInterval(this.ftpTimer);
+		const changed = this.ftp?.transfers.filter((x) => x.isUpload && x.done > 0).length ?? 0;
+		this.ftp = null;
+		this.overlays = [];
+		this.say(
+			changed > 0 ? 'FTP stopped. Files changed while it ran; rescan to see them.' : 'FTP stopped.'
+		);
+	}
+
+	stepUsbDevice(dir: 1 | -1): void {
+		const choices = this.usbDevices();
+		const i = choices.indexOf(this.usbDevice);
+		this.usbDevice = choices[(i + dir + choices.length) % choices.length];
+	}
+
+	startUsb(): void {
+		if (this.sim.tailnet === 'running') {
+			this.sim.tailnet = 'stopped';
+			this.sim.isTailnetClosedByUsb = true;
+		}
+		this.overlays = [{ kind: 'usb' }];
+	}
+
+	stopUsb(): void {
+		this.overlays = [];
+		this.say(`USB disconnected. Rescan ${this.usbDevice} to see what the computer changed.`);
 	}
 
 	// Scan
@@ -805,11 +1744,33 @@ class App {
 		const context: MenuItem[] = [];
 		const id = o.target;
 		const marks = this.marks[this.tab];
+		const targets = this.opTargets(id);
+		const many = (verb: string, tail: string) =>
+			targets.length > 1 ? `${verb} ${targets.length} items${tail}` : `${verb}${tail}`;
+		const expertNote = 'Locked without Expert mode.';
+		const folder = this.openFolder();
+		const newFolder: MenuItem | null =
+			folder === NO_NODE
+				? null
+				: {
+						id: 'newfolder',
+						label: 'New folder…',
+						isDisabled: this.model.tree.device[folder] === 'ur0',
+						note:
+							this.model.tree.device[folder] === 'ur0'
+								? 'ur0 is read-only, even in Expert mode.'
+								: undefined
+					};
 		if (id !== NO_NODE) {
-			const prot = this.data.cls.prot[id];
+			const prot = this.protOf(id);
 			const isMarked = marks.has(id);
 			const freed = this.isFreed(id);
 			const note = this.note(id);
+			const src = this.source(id);
+			const tree = this.model.tree;
+			const isReal = src >= 0 && !(this.tree().flags[id] & FLAG_VIRTUAL);
+			const block = this.writeBlock(id);
+			const isUnlocked = this.isExpertUnlocked(id);
 			context.push({ id: 'details', label: 'Details' });
 			const titleKey = this.titleFor(id);
 			const locked = prot === PROTECTION_RANK.never && !titleKey;
@@ -818,24 +1779,65 @@ class App {
 				label: isMarked ? 'Unmark' : 'Mark for deletion',
 				isDisabled: freed || locked || (prot === PROTECTION_RANK.managed && !titleKey)
 			});
+			if (isReal) {
+				context.push({ id: 'copy', label: many('Copy', ' to…'), isDisabled: freed });
+				context.push({
+					id: 'move',
+					label: many('Move', ' to…'),
+					isDisabled: freed || !!block,
+					note: block ?? (isUnlocked ? expertNote : undefined)
+				});
+				context.push({
+					id: 'rename',
+					label: 'Rename…',
+					isDisabled: freed || !!block,
+					note: block ?? (isUnlocked ? expertNote : undefined)
+				});
+			}
+			if (newFolder) context.push(newFolder);
 			if (titleKey) context.push({ id: 'uninstall', label: 'Uninstall…' });
 			else
 				context.push({
 					id: 'delete',
-					label: marks.size > 0 && !isMarked ? `Delete ${marks.size + 1} items…` : 'Delete…',
+					label: many('Delete', '…'),
 					isDisabled: freed || prot >= PROTECTION_RANK.managed,
-					note: prot >= PROTECTION_RANK.managed ? noteSentence(note) : undefined
+					note:
+						prot >= PROTECTION_RANK.managed
+							? noteSentence(note)
+							: isUnlocked
+								? expertNote
+								: undefined
 				});
+			if (isReal && !tree.isDir[src] && isArchive(tree.name[src])) {
+				const isReadOnly = tree.device[src] === 'ur0';
+				context.push({
+					id: 'extracthere',
+					label: 'Extract here…',
+					isDisabled: freed || isReadOnly,
+					note: isReadOnly ? 'ur0 is read-only, even in Expert mode.' : undefined
+				});
+				context.push({ id: 'extractto', label: 'Extract to…', isDisabled: freed });
+			}
+			if (isReal && this.isInstallable(src))
+				context.push({ id: 'install', label: 'Install', isDisabled: freed });
+			if (isReal && this.hasSfo(src)) context.push({ id: 'sfo', label: 'Show param.sfo' });
 			context.push({
 				id: 'reclassify',
 				label: 'Reclassify as…',
 				isDisabled: !!(this.tree().flags[id] & FLAG_VIRTUAL)
 			});
-		} else if (marks.size > 0) {
-			context.push({
-				id: 'delete',
-				label: `Delete ${formatCount(marks.size, 'marked item', 'marked items')}…`
-			});
+		} else {
+			if (marks.size > 0) {
+				const n = formatCount(marks.size, 'marked item', 'marked items');
+				context.push({ id: 'copy', label: `Copy ${n} to…` });
+				context.push({ id: 'move', label: `Move ${n} to…` });
+			}
+			if (newFolder) context.push(newFolder);
+			if (marks.size > 0)
+				context.push({
+					id: 'delete',
+					label: `Delete ${formatCount(marks.size, 'marked item', 'marked items')}…`
+				});
 		}
 		if (this.showOnly) context.push({ id: 'showall', label: 'Show all types' });
 		else {
@@ -846,9 +1848,47 @@ class App {
 			{ id: 'device', label: 'Device' },
 			{ id: 'rescan', label: 'Rescan', isDisabled: this.scanProgress !== null },
 			{ id: 'export', label: 'Export report' },
-			{ id: 'settings', label: 'Settings' }
+			{
+				id: 'ftp',
+				label: 'FTP',
+				group: 'Connect',
+				detail: !this.sim.isWifiOn ? 'Wi-Fi off' : this.isFtpOpen ? 'Open, no PIN' : 'PIN'
+			}
 		];
+		if (!this.sim.isPstv)
+			global.push({ id: 'usb', label: 'USB', group: 'Connect', detail: this.usbDevice });
+		if (this.sim.tailnet !== 'none') {
+			const block = this.tailnetBlock();
+			global.push({
+				id: 'tailnet',
+				label: 'Tailnet',
+				group: 'Connect',
+				isDisabled: !!block,
+				note: block ?? undefined,
+				detail: block ? undefined : 'Running'
+			});
+		}
+		global.push({ id: 'settings', label: 'Settings' });
 		return { context, global };
+	}
+
+	/** The folder the map or list has open, when it is a real folder that can take a new one. */
+	openFolder(): NodeId {
+		if (this.tab !== 'folders') return NO_NODE;
+		const root = this.nav().root;
+		return this.tree().flags[root] & FLAG_VIRTUAL ? NO_NODE : root;
+	}
+
+	isInstallable(src: NodeId): boolean {
+		const tree = this.model.tree;
+		if (!tree.isDir[src]) return isVpk(tree.name[src]);
+		return isAppFolder(tree, src) && !isInstalledFolder(tree, src);
+	}
+
+	hasSfo(src: NodeId): boolean {
+		const tree = this.model.tree;
+		if (!tree.isDir[src]) return tree.name[src].toLowerCase() === 'param.sfo';
+		return isAppFolder(tree, src) || (isInstalledFolder(tree, src) && paramSfoOf(tree, src) >= 0);
 	}
 
 	deviceChoices(): string[] {
@@ -888,6 +1928,43 @@ class App {
 				this.closeOverlay();
 				this.openUninstall(this.titleFor(id)!);
 				break;
+			case 'copy':
+			case 'move':
+				this.closeOverlay();
+				this.openDest(itemId, this.sources(this.opTargets(id)));
+				break;
+			case 'rename':
+				this.closeOverlay();
+				this.openName('rename', this.source(id));
+				break;
+			case 'newfolder':
+				this.closeOverlay();
+				this.openName('folder', this.openFolder());
+				break;
+			case 'extracthere':
+				this.overlays = [{ kind: 'extract', target: this.source(id) }];
+				break;
+			case 'extractto':
+				this.closeOverlay();
+				this.openDest('extract', [this.source(id)]);
+				break;
+			case 'install':
+				this.closeOverlay();
+				this.openInstall(this.source(id));
+				break;
+			case 'sfo':
+				this.closeOverlay();
+				this.openSfo(this.source(id));
+				break;
+			case 'ftp':
+				this.openFtp('lan');
+				break;
+			case 'tailnet':
+				this.openFtp('tailnet');
+				break;
+			case 'usb':
+				this.overlays = [{ kind: 'usbconfirm' }];
+				break;
 			case 'reclassify':
 				this.openOverlay({ kind: 'reclassify', index: 0, target: id });
 				break;
@@ -921,6 +1998,22 @@ class App {
 				this.overlays = [{ kind: 'settings', index: 1, editing: null }];
 				break;
 		}
+	}
+
+	/** Left and right change the device on its row, and otherwise jump between the two columns. */
+	private menuSideways(o: Extract<Overlay, { kind: 'menu' }>, btn: 'left' | 'right'): void {
+		const { context, global } = this.menuItems(o);
+		const items = [...context, ...global];
+		if (items[o.index]?.id === 'device') {
+			const n = this.deviceChoices().length;
+			o.device = (o.device + (btn === 'left' ? -1 : 1) + n) % n;
+			return;
+		}
+		const isLeft = o.index < context.length;
+		if (isLeft && global.length > 0)
+			o.index = context.length + Math.min(o.index, global.length - 1);
+		else if (!isLeft && context.length > 0)
+			o.index = Math.min(o.index - context.length, context.length - 1);
 	}
 
 	reclassifyOptions(): { cat: number; sub: number }[] {
@@ -971,8 +2064,33 @@ class App {
 				label: 'Hold to confirm',
 				value: `${(this.holdMs / 1000).toFixed(1)} s`
 			},
-			{ key: 'h-categories', kind: 'heading', label: 'Categories', value: '' }
+			{ key: 'h-files', kind: 'heading', label: 'File operations', value: '' },
+			{
+				key: 'expert',
+				kind: 'choice',
+				label: 'Expert mode',
+				value: this.isExpertMode ? 'On' : 'Off',
+				hint: 'Lets you change locked items. ur0 stays read-only.'
+			},
+			{ key: 'h-connect', kind: 'heading', label: 'Connections', value: '' },
+			{
+				key: 'ftpopen',
+				kind: 'choice',
+				label: 'FTP sign-in',
+				value: this.isFtpOpen ? 'Open, no PIN' : 'PIN',
+				hint: this.isFtpOpen ? 'Anyone on the network can change the card' : undefined
+			},
+			{
+				key: 'ftpport',
+				kind: 'choice',
+				label: 'FTP port',
+				value: String(this.ftpPort),
+				hint: 'Used on Wi-Fi and on Tailnet'
+			}
 		];
+		if (!this.sim.isPstv)
+			rows.push({ key: 'usbdevice', kind: 'choice', label: 'USB exposes', value: this.usbDevice });
+		rows.push({ key: 'h-categories', kind: 'heading', label: 'Categories', value: '' });
 		CATEGORIES.forEach((c, ci) =>
 			rows.push({
 				key: `cat:${c.id}`,
@@ -1020,6 +2138,24 @@ class App {
 				this.holdMs = HOLD_STEPS[next];
 				return;
 			}
+			case 'expert':
+				if (this.isExpertMode) {
+					this.isExpertMode = false;
+					this.say('Expert mode is off. Locked items are locked again.');
+				} else this.openOverlay({ kind: 'expert', index: 0 });
+				return;
+			case 'ftpport': {
+				const i = FTP_PORTS.indexOf(this.ftpPort);
+				const step = dir === -1 ? -1 : 1;
+				this.ftpPort = FTP_PORTS[(i + step + FTP_PORTS.length) % FTP_PORTS.length];
+				return;
+			}
+			case 'ftpopen':
+				this.isFtpOpen = !this.isFtpOpen;
+				return;
+			case 'usbdevice':
+				this.stepUsbDevice(dir === -1 ? -1 : 1);
+				return;
 		}
 		if (row.isLocked) return;
 		if (row.kind === 'category' && row.cat !== undefined) {
@@ -1232,16 +2368,14 @@ class App {
 
 	private pressOverlay(o: Overlay, btn: Button): void {
 		if (btn === 'start' && o.kind === 'menu') return this.closeOverlay();
+		if (o.kind === 'menu' && (btn === 'left' || btn === 'right')) return this.menuSideways(o, btn);
 		switch (o.kind) {
 			case 'menu': {
 				const { context, global } = this.menuItems(o);
 				const items = [...context, ...global];
 				if (btn === 'up') o.index = (o.index - 1 + items.length) % items.length;
 				else if (btn === 'down') o.index = (o.index + 1) % items.length;
-				else if ((btn === 'left' || btn === 'right') && items[o.index]?.id === 'device') {
-					const n = this.deviceChoices().length;
-					o.device = (o.device + (btn === 'left' ? -1 : 1) + n) % n;
-				} else if (btn === 'cross' && items[o.index]) this.runMenu(items[o.index].id);
+				else if (btn === 'cross' && items[o.index]) this.runMenu(items[o.index].id);
 				else if (btn === 'circle') this.closeOverlay();
 				return;
 			}
@@ -1273,6 +2407,84 @@ class App {
 				} else if (btn === 'circle') this.closeOverlay();
 				return;
 			}
+			case 'dest': {
+				const last = this.destFolders(o).length + 1;
+				if (btn === 'up') o.index = Math.max(0, o.index - 1);
+				else if (btn === 'down') o.index = Math.min(last, o.index + 1);
+				else if (btn === 'left' || btn === 'l') this.setDestDevice(o, -1);
+				else if (btn === 'right' || btn === 'r') this.setDestDevice(o, 1);
+				else if (btn === 'cross') this.pickDest(o, o.index);
+				else if (btn === 'triangle') this.runDest(o);
+				else if (btn === 'circle') this.destUp(o);
+				return;
+			}
+			case 'name':
+				if (o.isKeyboardOpen) {
+					if (btn === 'circle') o.isKeyboardOpen = false;
+					return;
+				}
+				if (btn === 'up' || btn === 'down') o.index = btn === 'up' ? 0 : 1;
+				else if (btn === 'cross') {
+					if (o.index === 0) o.isKeyboardOpen = true;
+					else this.finishName(o);
+				} else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'extract':
+				if (btn === 'cross') this.runExtractHere(o.target);
+				else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'install':
+				if (btn === 'cross') this.runInstall(o);
+				else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'sfo':
+				if (btn === 'up') o.index = Math.max(0, o.index - 1);
+				else if (btn === 'down') o.index = Math.min(o.rows.length - 1, o.index + 1);
+				else if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+				return;
+			case 'progress':
+				if (btn === 'circle') this.cancelJob();
+				return;
+			case 'conflict': {
+				const choices: ConflictChoice[] = ['replace', 'both', 'skip'];
+				const item = this.conflictItem();
+				const lowest = item && this.replaceBlock(item) ? 1 : 0;
+				if (btn === 'up') o.index = Math.max(lowest, o.index - 1);
+				else if (btn === 'down') o.index = Math.min(choices.length - 1, o.index + 1);
+				else if (btn === 'square') o.isForAll = !o.isForAll;
+				else if (btn === 'cross') this.resolveConflict(choices[o.index], o.isForAll);
+				else if (btn === 'circle') this.resolveConflict('skip', o.isForAll);
+				return;
+			}
+			case 'summary':
+				if (o.recovery) {
+					if (btn === 'left' || btn === 'up') o.index = 0;
+					else if (btn === 'right' || btn === 'down') o.index = 1;
+					else if (btn === 'cross') this.resolveRecovery(o.index === 0);
+					return;
+				}
+				if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+				return;
+			case 'expert':
+				if (btn === 'up') o.index = 0;
+				else if (btn === 'down') o.index = 1;
+				else if (btn === 'cross') {
+					if (o.index === 1) this.startHold();
+					else this.closeOverlay();
+				} else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'ftp':
+				if (btn === 'circle' && this.ftp) this.stopFtp();
+				else if ((btn === 'circle' || btn === 'cross') && !this.ftp) this.closeOverlay();
+				return;
+			case 'usbconfirm':
+				if (btn === 'left' || btn === 'right') this.stepUsbDevice(btn === 'left' ? -1 : 1);
+				else if (btn === 'cross') this.startUsb();
+				else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'usb':
+				if (btn === 'cross') this.stopUsb();
+				return;
 			case 'settings': {
 				if (o.editing !== null) return;
 				const rows = this.settingRows();

@@ -52,6 +52,9 @@
 		{/each}
 	</div>
 	<div class="flex items-baseline gap-4 whitespace-nowrap">
+		{#if app.isExpertMode}
+			<span class="font-bold">Expert mode</span>
+		{/if}
 		{#if app.scanProgress !== null}
 			<span class="text-muted">Scanning {Math.round(app.scanProgress * 100)}%</span>
 		{:else}
