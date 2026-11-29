@@ -230,7 +230,8 @@ def main():
     h = e2e.Human(args.seed)
     s = e2e.Suite(h, log, args.out)
     section(s, h, log)
-    vita("rm", e2e.FLAG, check=False)
+    # The trace flag stays; the next suite writes it again. Suites never
+    # delete files on the Vita.
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
