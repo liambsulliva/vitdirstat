@@ -1,6 +1,7 @@
 //! Squarified treemap layout (Bruls, Huizing and van Wijk) into whole
 //! pixels, and the pass that draws a layout into the P8 and hit-test
-//! buffers.
+//! buffers. Tiles have no gutters or borders by default; each file's
+//! shading sets it apart from its neighbours.
 //!
 //! Every rectangle edge is rounded from one shared float, so neighbours
 //! meet exactly: no gaps, no overlaps. Items whose share would be under
@@ -14,6 +15,19 @@ use crate::tree::{Metric, NodeId, NodeKind, Tree};
 /// Screen size the Vita frontend draws into.
 pub const SCREEN_W: usize = 960;
 pub const SCREEN_H: usize = 544;
+
+/// A 4×4 ordered dither: the P8 ramp has 6 levels, and this spreads the
+/// shades between them over neighbouring pixels.
+const BAYER: [[f32; 4]; 4] = {
+    const M: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let mut out = [[0.0; 4]; 4];
+    let mut i = 0;
+    while i < 16 {
+        out[i / 4][i % 4] = (M[i / 4][i % 4] as f32 + 0.5) / 16.0;
+        i += 1;
+    }
+    out
+};
 
 /// Hit-test value for pixels outside every tile.
 pub const NO_TILE: u32 = u32::MAX;
@@ -86,7 +100,8 @@ pub struct Options {
     pub metric: Metric,
     /// The smallest tile side, in pixels.
     pub min_tile: i32,
-    /// Gutter width between tiles at depth 1, 2, 3 and below.
+    /// Gutter width between tiles at depth 1, 2, 3 and below. All 0 by
+    /// default.
     pub gutters: [i32; 4],
     /// Folders smaller than this on either side draw solid.
     pub frame_min: i32,
@@ -95,7 +110,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { metric: Metric::Allocated, min_tile: 3, gutters: [3, 2, 1, 1], frame_min: 5, max_depth: u8::MAX }
+        Options { metric: Metric::Allocated, min_tile: 3, gutters: [0; 4], frame_min: 5, max_depth: u8::MAX }
     }
 }
 
@@ -199,7 +214,11 @@ impl Layout {
 
     /// Draws the layout into a P8 buffer and a hit-test buffer of the same
     /// size, both `stride` pixels wide. Pixels inside `bounds` that no tile
-    /// covers get the background and [`NO_TILE`].
+    /// covers get the background and [`NO_TILE`]. Tile colours are shaded
+    /// like GrandPerspective: two linear ramps meet on the top-left to
+    /// bottom-right diagonal, so top and left edges are light and bottom
+    /// and right edges dark. Interface colours, such as the unscanned
+    /// block, fill flat.
     pub fn rasterize(&self, pixels: &mut [u8], hit: &mut [u32], stride: usize) {
         assert_eq!(pixels.len(), hit.len());
         let rows = pixels.len() / stride;
@@ -210,11 +229,30 @@ impl Layout {
             let y1 = r.bottom().clamp(0, rows as i32) as usize;
             (x0, x1, y0, y1)
         };
-        let fill = |pixels: &mut [u8], hit: &mut [u32], r: Rect, colour: u8, id: u32| {
+        let (mut col_shade, mut row_shade): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+        let mut fill = |pixels: &mut [u8], hit: &mut [u32], r: Rect, colour: u8, id: u32| {
             let (x0, x1, y0, y1) = clip(r);
-            for y in y0..y1 {
+            if palette::category_of(colour).is_none() {
+                for y in y0..y1 {
+                    let row = y * stride;
+                    pixels[row + x0..row + x1].fill(colour);
+                    hit[row + x0..row + x1].fill(id);
+                }
+                return;
+            }
+            // The shade at a pixel is 1 - max(fx, fy): the lower of the
+            // column's and the row's.
+            let along = |p: usize, start: i32, len: i32| palette::ramp_position(1.0 - (p as f64 - start as f64 + 0.5) / len as f64);
+            col_shade.clear();
+            col_shade.extend((x0..x1).map(|x| along(x, r.x, r.w)));
+            row_shade.clear();
+            row_shade.extend((y0..y1).map(|y| along(y, r.y, r.h)));
+            for (y, &ry) in (y0..y1).zip(&row_shade) {
                 let row = y * stride;
-                pixels[row + x0..row + x1].fill(colour);
+                let bayer = &BAYER[y % 4];
+                for (x, (px, &cx)) in (x0..x1).zip(pixels[row + x0..row + x1].iter_mut().zip(&col_shade)) {
+                    *px = palette::shaded(colour, palette::level(cx.min(ry), bayer[x % 4]));
+                }
                 hit[row + x0..row + x1].fill(id);
             }
         };
@@ -364,7 +402,11 @@ mod tests {
     const MAP: Rect = Rect::new(0, 52, 704, 440);
 
     fn no_gutters() -> Options {
-        Options { gutters: [0; 4], metric: Metric::Logical, ..Options::default() }
+        Options { metric: Metric::Logical, ..Options::default() }
+    }
+
+    fn with_gutters() -> Options {
+        Options { gutters: [3, 2, 1, 1], metric: Metric::Logical, ..Options::default() }
     }
 
     fn flat_tree(sizes: &[u64]) -> Tree {
@@ -462,7 +504,7 @@ mod tests {
             t.add_file(a, &format!("y{i}"), 500 + i);
         }
         t.add_file(t.root(), "z", 4000);
-        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let l = Layout::new(&t, t.root(), MAP, &with_gutters());
         let find = |id| l.tiles.iter().position(|t| t.kind == TileKind::Node(id)).unwrap();
         let (ta, tb) = (&l.tiles[find(a)], &l.tiles[find(b)]);
         assert!(ta.has_children && tb.has_children);
@@ -494,7 +536,7 @@ mod tests {
         t.add_file(d, "a", 300);
         t.add_file(d, "b", 100);
         t.add_file(t.root(), "c", 200);
-        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let l = Layout::new(&t, t.root(), MAP, &with_gutters());
         let mut px = vec![0xaa; SCREEN_W * SCREEN_H];
         let mut hit = vec![0; SCREEN_W * SCREEN_H];
         l.rasterize(&mut px, &mut hit, SCREEN_W);
@@ -515,7 +557,7 @@ mod tests {
     #[test]
     fn dpad_steps_to_the_neighbour_skipping_gutters() {
         let t = flat_tree(&[100, 100]);
-        let l = Layout::new(&t, t.root(), MAP, &Options { metric: Metric::Logical, ..Options::default() });
+        let l = Layout::new(&t, t.root(), MAP, &with_gutters());
         let mut px = vec![0; SCREEN_W * SCREEN_H];
         let mut hit = vec![0; SCREEN_W * SCREEN_H];
         l.rasterize(&mut px, &mut hit, SCREEN_W);
@@ -536,5 +578,68 @@ mod tests {
         t.set_unscanned(300);
         let l = Layout::new(&t, t.root(), MAP, &no_gutters());
         assert_eq!(l.tiles[0].colour, palette::UNSCANNED);
+    }
+
+    #[test]
+    fn default_has_no_gutters_at_any_depth() {
+        assert_eq!(Options::default().gutters, [0; 4]);
+        let mut t = Tree::new("ux0:", 0);
+        let a = t.add_dir(t.root(), "a");
+        let b = t.add_dir(a, "b");
+        for i in 0..6 {
+            t.add_file(b, &format!("x{i}"), 1000 + i);
+            t.add_file(a, &format!("y{i}"), 500 + i);
+        }
+        t.add_file(t.root(), "z", 4000);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        // The leaves cover the map exactly once.
+        let leaves: Vec<&Tile> = l.tiles.iter().filter(|t| !t.has_children).collect();
+        assert_eq!(leaves.iter().map(|t| t.rect.area()).sum::<i64>(), MAP.area());
+        assert_no_overlaps(&leaves);
+        let find = |id| l.tiles.iter().find(|t| t.kind == TileKind::Node(id)).unwrap();
+        let (ta, tb) = (find(a), find(b));
+        assert!(ta.rect.contains_rect(&tb.rect));
+        let children: i64 = l.tiles.iter().filter(|t| t.depth == 2).map(|t| t.rect.area()).sum();
+        assert_eq!(children, ta.rect.area());
+    }
+
+    #[test]
+    fn files_shade_light_at_the_top_left_and_dark_at_the_bottom_right() {
+        let t = flat_tree(&[100]);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        let mut px = vec![0; SCREEN_W * SCREEN_H];
+        let mut hit = vec![0; SCREEN_W * SCREEN_H];
+        l.rasterize(&mut px, &mut hit, SCREEN_W);
+        let r = l.tiles[0].rect;
+        let at = |x: i32, y: i32| px[y as usize * SCREEN_W + x as usize];
+        let base = l.tiles[0].colour;
+        assert_eq!(at(r.x, r.y), palette::shaded(base, palette::LEVELS - 1));
+        assert_eq!(at(r.right() - 1, r.bottom() - 1), palette::shaded(base, 0));
+        let mid = at(r.x + r.w / 2, r.y + r.h / 2);
+        assert!(mid == base || mid == palette::shaded(base, palette::MID_LEVEL - 1), "{mid}");
+        // Above the diagonal the shade follows the column, below it the row.
+        assert_eq!(at(r.right() - 1, r.y), palette::shaded(base, 0));
+        assert_eq!(at(r.x, r.bottom() - 1), palette::shaded(base, 0));
+        for y in (r.y..r.bottom()).step_by(5) {
+            for x in (r.x..r.right()).step_by(5) {
+                assert_eq!(palette::category_of(at(x, y)), palette::category_of(base));
+            }
+        }
+    }
+
+    #[test]
+    fn unscanned_block_fills_flat() {
+        let mut t = flat_tree(&[100]);
+        t.set_unscanned(300);
+        let l = Layout::new(&t, t.root(), MAP, &no_gutters());
+        let mut px = vec![0; SCREEN_W * SCREEN_H];
+        let mut hit = vec![0; SCREEN_W * SCREEN_H];
+        l.rasterize(&mut px, &mut hit, SCREEN_W);
+        let r = l.tiles[0].rect;
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                assert_eq!(px[y as usize * SCREEN_W + x as usize], palette::UNSCANNED);
+            }
+        }
     }
 }

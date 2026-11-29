@@ -1,9 +1,11 @@
 //! The 256-entry palette behind the P8 treemap buffer. Greying out other
 //! types rewrites palette entries only, so the buffer itself never changes.
 //!
-//! Index layout: 0 to 15 are interface colours; from 16, each category gets
-//! 16 entries, one per subtype step, at `16 + category * 16 + step`. Step 0
-//! is the plain category colour.
+//! Index layout: 0 to 15 are interface colours. From 16, every colour step
+//! gets [`LEVELS`] consecutive shades of GrandPerspective's ramp, darkest
+//! first, with the step colour itself at [`MID_LEVEL`]. A category has one
+//! step for its plain colour and one per subtype, so Games takes 8 steps and
+//! Other 1: 35 steps and 210 entries in all.
 
 use crate::rules::{Category, Classification};
 
@@ -16,18 +18,85 @@ pub const GREYED: u8 = 5;
 /// The "not scanned yet" block.
 pub const UNSCANNED: u8 = 7;
 
-/// The palette index for a node's packed class.
+/// Shades per colour step.
+pub const LEVELS: u8 = 6;
+/// The level that holds the step colour unshaded.
+pub const MID_LEVEL: u8 = 3;
+/// Where each level samples the 256-shade ramp. The middle sample is 128,
+/// the base colour; the dark half gets more levels because most of a tile's
+/// area sits there.
+const LEVEL_AT: [u8; LEVELS as usize] = [0, 43, 85, 128, 192, 255];
+
+/// Steps per category: the plain colour plus one per subtype.
+const STEPS: [u8; 7] = [8, 7, 4, 4, 5, 6, 1];
+const FIRST: u8 = 16;
+
+/// How far the ramp moves from the base colour at its ends.
+/// GrandPerspective defaults to 0.5.
+const INTENSITY: f64 = 0.4;
+
+/// The first step of each category.
+const fn step_start(category: usize) -> u8 {
+    let mut sum = 0;
+    let mut c = 0;
+    while c < category {
+        sum += STEPS[c];
+        c += 1;
+    }
+    sum
+}
+
+const TOTAL_STEPS: u8 = step_start(7);
+/// One past the last tile colour.
+const END: usize = FIRST as usize + TOTAL_STEPS as usize * LEVELS as usize;
+
+/// The palette index for a node's packed class, at the middle level.
 pub fn index_for(class: u8) -> u8 {
     let (category, subtype) = Classification::unpack(class);
-    16 + category as u8 * 16 + subtype.map_or(0, |s| s + 1)
+    let c = category as usize;
+    let step = subtype.map_or(0, |s| (s + 1).min(STEPS[c] - 1));
+    FIRST + (step_start(c) + step) * LEVELS + MID_LEVEL
+}
+
+/// Decodes a tile colour into its category, step and level.
+fn decode(index: u8) -> Option<(Category, u8, u8)> {
+    let i = index as usize;
+    if !(FIRST as usize..END).contains(&i) {
+        return None;
+    }
+    let step = ((i - FIRST as usize) / LEVELS as usize) as u8;
+    let level = ((i - FIRST as usize) % LEVELS as usize) as u8;
+    let c = (0..7).rev().find(|&c| step_start(c) <= step)?;
+    Some((Category::ALL[c], step - step_start(c), level))
 }
 
 /// The category an index belongs to, if it's a tile colour.
 pub fn category_of(index: u8) -> Option<Category> {
-    if index < 16 {
-        return None;
+    decode(index).map(|(c, _, _)| c)
+}
+
+/// The same colour step at `level`, for a tile colour; other colours come
+/// back unchanged, so they fill flat.
+pub fn shaded(index: u8, level: u8) -> u8 {
+    match decode(index) {
+        Some((_, _, l)) => index - l + level.min(LEVELS - 1),
+        None => index,
     }
-    Category::ALL.get(((index - 16) / 16) as usize).copied()
+}
+
+/// Where a point `g` along the shading, from 0 (darkest) to 1, falls on
+/// the ramp: 0.0 to 255.0, the same scale as the 256 shades.
+pub fn ramp_position(g: f64) -> f32 {
+    (g * 256.0 - 0.5).clamp(0.0, 255.0) as f32
+}
+
+/// The level for ramp position `j`. Between two levels it picks the upper
+/// one when `j`'s share of the gap is above `threshold`, so a dither matrix
+/// spreads the in-between shades over neighbouring pixels.
+pub fn level(j: f32, threshold: f32) -> u8 {
+    let upper = LEVEL_AT[1..].iter().position(|&at| j <= at as f32).map_or(LEVELS - 1, |k| k as u8 + 1);
+    let (a, b) = (LEVEL_AT[upper as usize - 1] as f32, LEVEL_AT[upper as usize] as f32);
+    if (j - a) / (b - a) > threshold { upper } else { upper - 1 }
 }
 
 /// Category colours in dark mode (spec, "Categories and colours").
@@ -44,8 +113,12 @@ pub fn dark() -> [u32; 256] {
     p[GREYED as usize] = 0x262626;
     p[UNSCANNED as usize] = 0x2a2a2a;
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
-        for step in 0..16u32 {
-            p[16 + c * 16 + step as usize] = shade(base, step);
+        for step in 0..STEPS[c] {
+            let colour = subtype_step(base, step as u32);
+            let first = FIRST as usize + (step_start(c) + step) as usize * LEVELS as usize;
+            for (l, &at) in LEVEL_AT.iter().enumerate() {
+                p[first + l] = ramp(colour, at);
+            }
         }
     }
     p
@@ -54,10 +127,8 @@ pub fn dark() -> [u32; 256] {
 /// Rewrites every tile colour outside `keep` to the greyed colour.
 pub fn grey_out(palette: &mut [u32; 256], keep: impl Fn(Category, Option<u8>) -> bool) {
     let grey = palette[GREYED as usize];
-    for (i, colour) in palette.iter_mut().enumerate().skip(16) {
-        let c = (i - 16) / 16;
-        let Some(&cat) = Category::ALL.get(c) else { continue };
-        let step = ((i - 16) % 16) as u8;
+    for (i, colour) in palette.iter_mut().enumerate() {
+        let Some((cat, step, _)) = decode(i as u8) else { continue };
         if !keep(cat, step.checked_sub(1)) {
             *colour = grey;
         }
@@ -66,7 +137,7 @@ pub fn grey_out(palette: &mut [u32; 256], keep: impl Fn(Category, Option<u8>) ->
 
 /// Subtype steps alternate lighter and darker around the base, so
 /// neighbouring subtypes stay apart.
-fn shade(base: u32, step: u32) -> u32 {
+fn subtype_step(base: u32, step: u32) -> u32 {
     if step == 0 {
         return base;
     }
@@ -80,40 +151,196 @@ fn shade(base: u32, step: u32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
+/// Shade `j` of GrandPerspective's 256-shade ramp for `base`, with the base
+/// at 128. Darker shades lower the brightness; lighter ones raise it and,
+/// once it reaches full, wash out the saturation instead. Ported from the
+/// mockup's `shade.ts`.
+fn ramp(base: u32, j: u8) -> u32 {
+    let (h, s, b) = to_hsb(base);
+    let j = j as f64;
+    let (sat, bright) = if j < 128.0 {
+        (s, b * (1.0 - INTENSITY * (128.0 - j) / 128.0))
+    } else {
+        let lift = (1.0 - b + s) * (INTENSITY * (j - 128.0) / 128.0);
+        if lift < 1.0 - b { (s, b + lift) } else { (s + (1.0 - b) - lift, 1.0) }
+    };
+    from_hsb(h, sat.max(0.0), bright)
+}
+
+fn to_hsb(rgb: u32) -> (f64, f64, f64) {
+    let r = ((rgb >> 16) & 255) as f64 / 255.0;
+    let g = ((rgb >> 8) & 255) as f64 / 255.0;
+    let b = (rgb & 255) as f64 / 255.0;
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let mut h = 0.0;
+    if d > 0.0 {
+        h = if max == r {
+            ((g - b) / d + 6.0) % 6.0
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+    }
+    (h / 6.0, if max == 0.0 { 0.0 } else { d / max }, max)
+}
+
+fn from_hsb(h: f64, s: f64, v: f64) -> u32 {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i as i64 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    // Uint8ClampedArray rounds half to even, so the same here.
+    let ch = |x: f64| (x * 255.0).round_ties_even().clamp(0.0, 255.0) as u32;
+    ch(r) << 16 | ch(g) << 8 | ch(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::Protection;
+
+    fn class(category: Category, subtype: Option<u8>) -> u8 {
+        Classification { category, subtype, protection: Protection::Caution, category_rule: None, protection_rule: None }
+            .pack()
+    }
 
     #[test]
     fn indices_follow_the_layout() {
-        let c = Classification {
-            category: Category::Saves,
-            subtype: Some(2),
-            protection: crate::rules::Protection::Caution,
-            category_rule: None,
-            protection_rule: None,
-        };
-        assert_eq!(index_for(c.pack()), 16 + 3 * 16 + 3);
-        assert_eq!(category_of(index_for(c.pack())), Some(Category::Saves));
+        // Saves starts after Games (8 steps), Apps (7) and Media (4).
+        assert_eq!(index_for(class(Category::Saves, Some(2))), 16 + (19 + 3) * 6 + 3);
+        assert_eq!(category_of(index_for(class(Category::Saves, Some(2)))), Some(Category::Saves));
         assert_eq!(category_of(BG), None);
+        assert_eq!(category_of(UNSCANNED), None);
+        assert_eq!(index_for(class(Category::Other, None)), 16 + 34 * 6 + 3);
+        assert_eq!(END, 226);
+        assert_eq!(category_of(END as u8), None);
+    }
+
+    #[test]
+    fn steps_cover_every_subtype() {
+        for c in Category::ALL {
+            assert_eq!(STEPS[c as usize] as usize, c.subtypes().len() + 1, "{c:?}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for c in Category::ALL {
+            for s in std::iter::once(None).chain((0..c.subtypes().len() as u8).map(Some)) {
+                for l in 0..LEVELS {
+                    let i = shaded(index_for(class(c, s)), l);
+                    assert_eq!(category_of(i), Some(c));
+                    assert!(seen.insert(i), "{c:?} {s:?} reuses {i}");
+                }
+            }
+        }
+        assert_eq!(seen.len(), 210);
     }
 
     #[test]
     fn dark_palette_uses_the_spec_colours() {
         let p = dark();
         assert_eq!(p[BG as usize], 0x0f0f0f);
-        assert_eq!(p[16], 0x81d7a5);
-        assert_eq!(p[16 + 5 * 16], 0xffa581);
-        assert_ne!(p[17], p[16]);
-        assert_ne!(p[17], p[18]);
+        for (c, &base) in DARK_CATEGORY.iter().enumerate() {
+            assert_eq!(p[index_for(class(Category::ALL[c], None)) as usize], base);
+        }
+        let games = index_for(class(Category::Games, None));
+        let psp = index_for(class(Category::Games, Some(2)));
+        assert_ne!(p[games as usize], p[psp as usize]);
+    }
+
+    #[test]
+    fn ramp_middle_is_the_base_colour() {
+        for &base in &DARK_CATEGORY {
+            assert_eq!(ramp(base, 128), base, "{base:06x}");
+            for step in 1..8 {
+                let colour = subtype_step(base, step);
+                assert_eq!(ramp(colour, LEVEL_AT[MID_LEVEL as usize]), colour);
+            }
+        }
+        assert_eq!(level(ramp_position(0.5), 0.5), MID_LEVEL);
+    }
+
+    #[test]
+    fn ramp_runs_dark_to_light() {
+        let p = dark();
+        let luma = |c: u32| ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+        for c in Category::ALL {
+            let mid = index_for(class(c, None));
+            for l in 1..LEVELS {
+                assert!(luma(p[shaded(mid, l) as usize]) > luma(p[shaded(mid, l - 1) as usize]), "{c:?} level {l}");
+            }
+        }
+        // The darkest shade keeps the hue at 60% brightness.
+        let red = (ramp(0x81d7a5, 0) >> 16) as f64;
+        assert!((red - 0x81 as f64 * 0.6).abs() <= 1.0, "{red}");
+        // A colour already at full brightness gets lighter by losing saturation.
+        assert_eq!(ramp(0xffa581, 255) >> 16, 0xff);
+        assert!(ramp(0xffa581, 255) & 0xff > 0x81);
+    }
+
+    #[test]
+    fn levels_dither_between_neighbours() {
+        assert_eq!(level(ramp_position(0.0), 0.5), 0);
+        assert_eq!(level(ramp_position(1.0), 0.5), LEVELS - 1);
+        assert_eq!(level(ramp_position(-1.0), 0.0), 0);
+        assert_eq!(level(ramp_position(2.0), 0.99), LEVELS - 1);
+        for (l, &at) in LEVEL_AT.iter().enumerate() {
+            for t in [0.0, 0.5, 0.99] {
+                assert_eq!(level(at as f32, t), l as u8, "level {l} threshold {t}");
+            }
+        }
+        // A quarter of the way from 85 to 128 takes the upper level only
+        // under thresholds below a quarter.
+        assert_eq!(level(95.75, 0.2), 3);
+        assert_eq!(level(95.75, 0.3), 2);
+        for t in [0.1, 0.5, 0.9] {
+            let mut last = 0;
+            for k in 0..=100 {
+                let l = level(ramp_position(k as f64 / 100.0), t);
+                assert!(l >= last);
+                last = l;
+            }
+        }
+    }
+
+    #[test]
+    fn shaded_leaves_interface_colours_alone() {
+        assert_eq!(shaded(UNSCANNED, 0), UNSCANNED);
+        assert_eq!(shaded(BG, 5), BG);
+        let mid = index_for(class(Category::Media, Some(1)));
+        assert_eq!(shaded(mid, MID_LEVEL), mid);
+        assert_eq!(shaded(shaded(mid, 0), 4), mid + 1);
     }
 
     #[test]
     fn grey_out_keeps_one_category() {
         let mut p = dark();
         grey_out(&mut p, |c, _| c == Category::Games);
-        assert_eq!(p[16], 0x81d7a5);
-        assert_eq!(p[32], 0x262626);
+        assert_eq!(p[index_for(class(Category::Games, None)) as usize], 0x81d7a5);
+        assert_eq!(p[16], ramp(0x81d7a5, 0));
+        assert_eq!(p[index_for(class(Category::Apps, None)) as usize], 0x262626);
         assert_eq!(p[BG as usize], 0x0f0f0f);
+        assert_eq!(p[UNSCANNED as usize], 0x2a2a2a);
+    }
+
+    #[test]
+    fn grey_out_keeps_one_subtype_at_every_level() {
+        let mut p = dark();
+        grey_out(&mut p, |c, s| c == Category::Games && s == Some(2));
+        let psp = index_for(class(Category::Games, Some(2)));
+        for l in 0..LEVELS {
+            assert_ne!(p[shaded(psp, l) as usize], 0x262626);
+            assert_eq!(p[shaded(psp + LEVELS, l) as usize], 0x262626);
+        }
+        assert_eq!(p[index_for(class(Category::Games, None)) as usize], 0x262626);
     }
 }

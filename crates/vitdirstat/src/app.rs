@@ -7,12 +7,18 @@ use vitdirstat_core::rules::{Category, Classification};
 use vitdirstat_core::tree::NodeKind;
 use vitdirstat_core::{Layout, NodeId, Rect, Tree, palette};
 
-pub const HEADER_H: i32 = 52;
-pub const FOOTER_H: i32 = 52;
-pub const SIDEBAR_W: i32 = 256;
-pub const MAP: Rect = Rect::new(0, HEADER_H, SCREEN_W as i32 - SIDEBAR_W, SCREEN_H as i32 - HEADER_H - FOOTER_H);
-pub const SIDEBAR: Rect = Rect::new(MAP.w, HEADER_H, SIDEBAR_W, MAP.h);
+pub const HEADER_H: i32 = 48;
+pub const FOOTER_H: i32 = 40;
+pub const SIDEBAR_W: i32 = 260;
 const MARGIN: i32 = 24;
+/// From the top of the main area to the map: room for the title line,
+/// which lines up with the sidebar's first line.
+const MAP_TOP: i32 = 44;
+/// The map column between the header and the footer.
+pub const MAIN: Rect = Rect::new(0, HEADER_H, SCREEN_W as i32 - SIDEBAR_W, SCREEN_H as i32 - HEADER_H - FOOTER_H);
+/// The map, inside its margins.
+pub const MAP: Rect = Rect::new(MARGIN, MAIN.y + MAP_TOP, MAIN.w - 2 * MARGIN, MAIN.h - MAP_TOP - MARGIN);
+pub const SIDEBAR: Rect = Rect::new(MAIN.w, HEADER_H, SIDEBAR_W, MAIN.h);
 
 // The host runner draws one frame and takes no input.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -161,14 +167,16 @@ impl App {
     }
 
     /// Draws the frame, the map and the sidebar into the P8 buffer. Text
-    /// waits for the system font, so the sidebar shows bars for now.
+    /// waits for the system font, so the sidebar shows bars for now, and
+    /// the header's wordmark and path and the map's title line are empty
+    /// space.
     fn compose(&mut self, tree: &Tree, usage: Usage) {
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
         self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
 
         self.fill(Rect::new(0, HEADER_H - 1, SCREEN_W as i32, 1), palette::BORDER);
-        self.fill(Rect::new(0, MAP.bottom(), SCREEN_W as i32, 1), palette::BORDER);
+        self.fill(Rect::new(0, MAIN.bottom(), SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(SIDEBAR.x, SIDEBAR.y, 1, SIDEBAR.h), palette::BORDER);
 
         let x = SIDEBAR.x + MARGIN;
@@ -191,7 +199,7 @@ impl App {
         }
 
         if usage.total > 0 {
-            let bar = Rect::new(MARGIN, MAP.bottom() + 22, SCREEN_W as i32 - 2 * MARGIN, 8);
+            let bar = Rect::new(MARGIN, MAIN.bottom() + (FOOTER_H - 8) / 2, SCREEN_W as i32 - 2 * MARGIN, 8);
             let used = (usage.used() as f64 / usage.total as f64 * bar.w as f64).round() as i32;
             self.fill(bar, palette::BORDER);
             self.fill(Rect::new(bar.x, bar.y, used, bar.h), palette::FG_MUTED);
