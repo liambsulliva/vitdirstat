@@ -54,20 +54,22 @@ def wait_usb(log, pattern, timeout):
 
 
 def open_usb_row(h):
-    """START, then ↑ from the first row wraps to USB, the menu's last row."""
+    """START, then ↑↑: ↑ from the first row wraps to Settings, the last
+    row, and USB sits just above it in the Connect group, under FTP."""
     h.press("start")
+    h.press("up")
     h.press("up")
 
 
 def run(s, h, log):
     print("menu row")
-    s.step("START, ↑ reaches the USB row", lambda: open_usb_row(h), menu="Usb:ux0", usb="off")
+    s.step("START, ↑↑ reaches the USB row", lambda: open_usb_row(h), menu="Usb:ux0", usb="off")
     s.shot("usb-menu")
     s.step("○ backs out without starting", lambda: h.press("circle"), menu="closed", usb="off", usbpanel="none")
 
     print("a start that connects")
     seen_before = len(usb_lines(log))
-    s.step("START, ↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")],
+    s.step("START, ↑↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")],
            menu="closed", usbpanel="popup", usbheading=CONNECTING)
     time.sleep(0.5)
     s.shot("usb-connecting")
@@ -92,11 +94,11 @@ def run(s, h, log):
     s.step("△ △ back to the map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
 
     print("blocked actions")
-    s.step("START, ↑↑ reaches Export report", lambda: [open_usb_row(h), h.press("up")], menu="Export:ux0")
+    s.step("START, ↑↑↑↑ reaches Export report", lambda: [open_usb_row(h), h.press("up"), h.press("up")], menu="Export:ux0")
     s.shot("usb-menu-blocked")
     s.step("× on Export says ux0 is on USB", lambda: h.press("cross"), menu="closed", toast="ux0 is connected over USB.")
-    s.step("START, ↑↑↑, × on Rescan says the same",
-           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")],
+    s.step("START, ↑↑↑↑↑, × on Rescan says the same",
+           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")],
            menu="closed", toast="ux0 is connected over USB.")
     s.shot("usb-blocked-toast")
     time.sleep(4.5)
@@ -113,11 +115,11 @@ def run(s, h, log):
         s.fail("the footer shows USB ux0", "no footer item")
 
     print("stop confirm")
-    s.step("START, ↑ shows Stop USB mode", lambda: open_usb_row(h), menu="Usb:ux0")
+    s.step("START, ↑↑ shows Stop USB mode", lambda: open_usb_row(h), menu="Usb:ux0")
     s.step("× asks before stopping", lambda: h.press("cross"), usbpanel="stop", menu="closed")
     s.shot("usb-stop-confirm")
     s.step("○ keeps it running", lambda: h.press("circle"), usbpanel="none", usb="connected")
-    s.step("START, ↑, × asks again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="stop")
+    s.step("START, ↑↑, × asks again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="stop")
     s.step("× stops it", lambda: h.press("cross"), usbpanel="none")
     s.check("the mode stops and the device comes back", wait_usb(log, r"^off$", 15), "no 'usb: off' in the log")
     s.check("the stop toast went up", log.wait_for(r"usb: Stopped", 5), "no stop in the log")
@@ -131,7 +133,7 @@ def run(s, h, log):
     ]
     for name, reason, timeout, close in failures:
         print(f"a start that fails at {name}")
-        s.step("START, ↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup", usbheading=CONNECTING)
+        s.step("START, ↑↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup", usbheading=CONNECTING)
         s.check(f"it fails with '{reason}'", wait_usb(log, re.escape(f"{FAILED} | {reason}"), timeout), f"last lines {usb_lines(log)[-3:]}")
         s.step("the popup shows the reason", lambda: h.press("up"), usb="failed", usbheading=FAILED, usbline=reason, usbfooter="none")
         s.shot("usb-failed-" + name.replace(" ", "-"))
@@ -143,31 +145,31 @@ def run(s, h, log):
         s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
     print("background start")
-    s.step("START, ↑, × starts USB mode again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
+    s.step("START, ↑↑, × starts USB mode again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
     s.step("× right away leaves it starting in the background", lambda: h.press("cross"),
            usbpanel="none", usb="connecting", usbfooter=lambda v: v != "none")
     s.shot("usb-footer-starting")
     s.check("it connects in the background", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
     s.step("the footer reads USB ux0 once connected", lambda: h.press("left"), usb="connected", usbpanel="none")
-    s.step("START, ↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
+    s.step("START, ↑↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
     s.check("it stops", wait_usb(log, r"^off$", 15), "no 'usb: off'")
 
     # A fresh launch starts the stub's outcomes over, so the next start connects.
     relaunch(h, log)
 
     print("stopping a scan first")
-    s.step("START, ↑↑↑, × rescans ux0",
-           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")], menu="closed", toast="")
+    s.step("START, ↑↑↑↑↑, × rescans ux0",
+           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")], menu="closed", toast="")
     seen_before = len(usb_lines(log))
-    s.step("START, ↑, × starts USB mode mid-scan", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
+    s.step("START, ↑↑, × starts USB mode mid-scan", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
     s.check("the first line is Stopping scan…", wait_usb(log, re.escape(f"{CONNECTING} | Stopping scan…"), 5),
             f"saw {usb_lines(log)[seen_before:]}")
     s.check("the scan stops for USB mode", log.wait_for(r"ux0: scan stopped for USB mode", 15), "no 'scan stopped' line")
     s.check("then it connects", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
     s.step("× closes the popup", lambda: h.press("cross"), usbpanel="none")
-    s.step("START, ↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
+    s.step("START, ↑↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
     s.check("it stops", wait_usb(log, r"^off$", 15), "no 'usb: off'")
-    s.step("START, ↑↑↑, × rescans ux0 to put it back", lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")],
+    s.step("START, ↑↑↑↑↑, × rescans ux0 to put it back", lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("up"), h.press("cross")],
            menu="closed")
     s.check("the rescan finishes", log.wait_for(r"ux0: scan done", 900), "no 'ux0: scan done'")
 

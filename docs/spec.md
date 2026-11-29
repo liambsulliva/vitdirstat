@@ -308,14 +308,19 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ### FTP
 
-- Started from the Start menu's Connect group with "Start FTP server". The default port is 2121, changeable in Settings; 1337 stays free for VitaCompanion.
+- Started from the Start menu's Connect group with "Start FTP server". The row shows the sign-in mode at its right edge ("PIN" or "Open, no PIN"), or "Wi-Fi off".
 - Starting it opens a small dialog with the address and the PIN, one digit per box. The boxes have a 1 px border in the divider colour (`--border`, the mockup's `border-line`) with square corners; the Vita port uses the same palette entry. × closes the dialog and the server keeps running in the background while the rest of the app works as usual.
-- While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" and says how many clients get disconnected and how many transfers stop. Stop ends it; Keep running leaves it.
-- With Wi-Fi off, the dialog says "Connect to Wi-Fi first" and nothing starts. In open mode the dialog shows the warning in place of the PIN.
-- A random 6-digit PIN, new each session, is the password, with any username. Open mode (no PIN, like VitaShell) is a setting.
-- The root lists the devices. A device the computer has over USB isn't listed. Uploads go to a temporary name and are renamed on success; a dropped upload leaves no partial file.
+- While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" with one line on how many clients disconnect and how many transfers stop. × stops it; ○ keeps it running. The toast after a stop says to rescan when files changed.
+- With Wi-Fi off, the dialog reads "Connect to Wi-Fi first" and nothing starts. If the port is taken, it reads "Port 2121 is busy". In open mode the dialog shows a warning box in place of the PIN.
+- A random 6-digit PIN from `sceKernelGetRandomNumber`, new each session, is the password, with any username. Each wrong PIN waits a second, and the fifth on one connection drops it. Open mode (no PIN, like VitaShell) is a setting.
+- Settings has three rows under Connections: FTP sign-in (PIN or open), FTP port (2121, 2122 or 21; 1337 stays free for VitaCompanion) and ur0 over FTP (Hidden by default, or Read-only). They apply the next time FTP starts.
+- The root lists the devices as `ux0:`, `uma0:` and so on; a client path is `/ux0:/data/...`. ur0 is left out unless Settings shows it, and then refuses every write. A device the computer has over USB isn't listed, and every command on it answers "ux0 is connected over USB."
+- The protection rules apply: a Never item can't be deleted, renamed or uploaded over, and a device's root can't be removed. New files may still go into a locked folder, such as a plugin into `ux0:tai`.
+- Uploads go to `<name>.<n>.vdst-upload` next to the target and are renamed on success; a dropped upload or a stop removes the partial file. Every transfer streams in 64 KiB chunks, so it holds at most 64 KiB of the file in memory. Listings read sizes through `sceIoDread`.
+- Passive mode only (PASV and EPSV), with data ports 50100 to 50119. A data connection must come from the control connection's address. Up to 8 clients at once.
 - The power tick keeps the Vita awake while FTP runs.
-- Proposal, not yet approved by Liam: a footer item, "FTP <address>", shows while the server runs and reopens the dialog when tapped. "USB <device>" shows the same way while USB mode runs.
+- A footer item, "FTP <address>", shows while the server runs and reopens the dialog when tapped. "USB <device>" shows the same way while USB mode runs.
+- The server is adapted from the MIT-licensed ts-ftp in tailscale-vita, moved onto `std::net`. Networking links `SceNet_stub` and `SceNetCtl_stub` alongside `SceSysmodule_stub`, which loads the network module.
 
 ### Tailnet
 
@@ -360,6 +365,12 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ## Settings
 
+The Settings screen fills the screen, as in the mockup: a title bar that names `ux0:data/VitDirStat/settings.toml`, rows under section headings, and a bar of button hints. ↑ and ↓ move, ← and → change the value, × steps it forward and ○ closes. A tap selects a row; a second tap, or a tap on its value, changes it.
+
+- Each feature registers its own rows (`settings.rs`, `Settings::register`): a key, a section, a label, an optional hint, and choices with the default first. A row can ask its owner to confirm a change first, as Expert mode does.
+- The file holds one `key = "value"` line per setting. Lines the app doesn't know stay as they are, and a value that isn't one of the row's choices reads as the default.
+- Closing the screen saves through the crash-safe store, and only when something changed.
+
 - Theme: dark (default) or light.
 - Size metric: space on disk (default) or logical bytes.
 - Categories: rename, switch on or off.
@@ -369,7 +380,7 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 - Rear touchpad on or off.
 - Clear cache.
 - Expert mode: Locked becomes Caution, behind a deliberate confirm. ur0 stays read-only.
-- FTP port (2121) and FTP open mode (no PIN).
+- FTP sign-in (PIN or open), FTP port (2121, 2122 or 21) and ur0 over FTP (hidden or read-only).
 - Which device USB exposes.
 
 ## Visual design

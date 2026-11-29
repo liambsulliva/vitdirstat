@@ -10,7 +10,9 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 
 use crate::font::{self, Font};
 
-mod usb_ui;
+pub mod usb_ui;
+pub mod connect;
+pub mod settings;
 
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
@@ -91,6 +93,8 @@ pub enum Action {
     UsbStop,
     /// The popup of a failed start closed.
     UsbDismiss,
+    Connect(connect::Request),
+    Settings(crate::settings::Event),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +110,8 @@ enum MenuItem {
     Rescan,
     Export,
     Usb,
+    Ftp,
+    Settings,
 }
 
 const DETAILS_W: i32 = 600;
@@ -234,10 +240,17 @@ pub struct App {
     text_ms: f64,
     classify_ms: f64,
     usb: usb_ui::UsbUi,
+    /// FTP.
+    pub connect: connect::Connect,
+    /// The settings and their screen; derefs to [`crate::settings::Settings`].
+    pub settings: settings::Screen,
 }
 
 impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
+        let mut settings = settings::Screen::default();
+        connect::register(&mut settings);
+        usb_ui::register(&mut settings);
         App {
             layout: Layout::default(),
             pixels: vec![palette::BG; SCREEN_W * SCREEN_H],
@@ -279,6 +292,8 @@ impl App {
             text_ms: 0.0,
             classify_ms: 0.0,
             usb: Default::default(),
+            connect: Default::default(),
+            settings,
         }
     }
 
@@ -412,6 +427,12 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.settings.is_open {
+            return settings::press(self, button);
+        }
+        if self.connect.is_open() {
+            return connect::press(self, button);
+        }
         if self.usb.panel.is_some() {
             return self.press_usb(button);
         }
@@ -476,6 +497,12 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if self.settings.is_open {
+            return settings::tap(self, x, y);
+        }
+        if let Some(redraw) = connect::tap(self, x, y) {
+            return redraw;
+        }
         // An open panel takes every tap: outside it closes the panel, as
         // the mockup's backdrop does; inside does nothing yet.
         if self.usb.panel.is_some() {
@@ -590,7 +617,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -603,6 +630,8 @@ impl App {
             menu,
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
+            self.connect.trace(),
+            self.settings.trace(),
             self.usb_trace(),
         )
     }
@@ -631,6 +660,7 @@ impl App {
         self.details_of = None;
         self.panel = None;
         self.usb.panel = None;
+        self.connect.overlay = None;
     }
 
     /// The node the selection stands for, if it's a real file or folder.
@@ -653,8 +683,10 @@ impl App {
             items.push(MenuItem::Details);
         }
         items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
+        items.extend(connect::menu_items());
         if self.has_usb_item() {
-            items.push(MenuItem::Usb);
+            // In the Connect group, after FTP and before Settings.
+            items.insert(items.len() - 1, MenuItem::Usb);
         }
         items
     }
@@ -805,6 +837,10 @@ impl App {
                         self.toggle_usb();
                         return true;
                     }
+                    item @ (MenuItem::Ftp | MenuItem::Settings) => {
+                        connect::run(self, item);
+                        return true;
+                    }
                 };
                 self.actions.push(action);
                 self.close_overlay();
@@ -824,8 +860,7 @@ impl App {
         let Some(menu) = self.menu else { return };
         let items = self.menu_items();
         let context = items.iter().filter(|i| **i == MenuItem::Details).count() as i32;
-        let group = if items.contains(&MenuItem::Usb) { usb_ui::GROUP_H } else { 0 };
-        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32 + group;
+        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32 + connect::menu_gap_height(&items);
         let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
         self.panel = Some(panel);
         self.fill(panel, palette::BORDER);
@@ -856,10 +891,7 @@ impl App {
                 self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
                 top += 1;
             }
-            if *item == MenuItem::Usb {
-                self.draw_usb_group(x, panel, top);
-                top += usb_ui::GROUP_H;
-            }
+            top = connect::menu_gap(self, &items, i, panel, top);
             let ground = if i == menu.index { palette::HOVER } else { palette::BG };
             self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
             let y = self.baseline(top, MENU_ROW_H as f32, BODY);
@@ -888,6 +920,7 @@ impl App {
                     let colour = if blocked { palette::FG_MUTED } else { palette::FG };
                     self.text_on(x, y, label, BODY, colour, ground);
                 }
+                MenuItem::Ftp | MenuItem::Settings => connect::draw_menu_row(self, *item, x, x + w, top, ground),
                 MenuItem::Usb => self.draw_usb_row(x, x + w, top, MENU_ROW_H, ground),
             }
             top += MENU_ROW_H;
@@ -1088,6 +1121,8 @@ impl App {
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        connect::draw(self);
+        settings::draw(self);
         self.draw_usb_panel();
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
@@ -1451,12 +1486,14 @@ impl App {
         let right = SCREEN_W as i32 - MARGIN;
         let free_x = right - self.width(&free, META);
         self.text(free_x, y, &free, META, palette::FG);
-        let mut left = free_x;
+        let mut left = free_x - 16;
         if !state.is_empty() {
-            left = free_x - 16 - self.width(&state, META);
+            left -= self.width(&state, META);
             self.text(left, y, &state, META, palette::FG_MUTED);
+            left -= 16;
         }
-        self.draw_usb_footer(left - 16, y);
+        let left = connect::draw_footer_item(self, y, left);
+        self.draw_usb_footer(left, y);
     }
 
     /// A 1 px circle outline of radius `r` around (`cx`, `cy`).

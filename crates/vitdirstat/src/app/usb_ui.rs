@@ -2,10 +2,11 @@
 //! and `Footer` draw it: the popup, the stop confirm, the Start menu row
 //! and the footer item.
 
-use vitdirstat_core::text::{HEADING, META, SMALL};
+use vitdirstat_core::text::{HEADING, META};
 use vitdirstat_core::{Rect, palette};
 
 use super::{Action, App, Button, MenuItem};
+use crate::settings::{Choice, Row, Section, Settings};
 use crate::usb::session::{Phase, View};
 
 const POPUP_W: i32 = 520;
@@ -14,8 +15,25 @@ const PAD_Y: i32 = 20;
 const HEADING_H: i32 = 28;
 const LINE_H: i32 = 23;
 const FOOTER_ROW_H: i32 = 12 + 23 + 12;
-/// The "Connect" group label over the USB row in the Start menu.
-pub(super) const GROUP_H: i32 = 30;
+
+pub const EXPOSES_KEY: &str = "usb_exposes";
+
+/// "USB exposes": the device USB mode hands to the computer. The values
+/// match `usb::devices::EXPOSABLE`. Changes go through
+/// [`App::confirm_usb_exposes`], which refuses while USB mode runs.
+const EXPOSES: Row = Row {
+    key: EXPOSES_KEY,
+    section: Section::Connections,
+    label: "USB exposes",
+    hint: None,
+    choices: &[Choice::new("ux0", "ux0"), Choice::new("uma0", "uma0"), Choice::new("imc0", "imc0"), Choice::new("grw0", "grw0")],
+    confirm: true,
+};
+
+/// Adds the USB row to Settings.
+pub fn register(settings: &mut Settings) {
+    settings.register(EXPOSES);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -31,9 +49,8 @@ pub(super) struct UsbUi {
     /// session's first report.
     is_starting: bool,
     pub(super) panel: Option<Panel>,
-    /// Whether this console gets USB mode, and the device it exposes.
+    /// Whether this console gets USB mode.
     supported: bool,
-    device: String,
     footer: Option<Rect>,
     buttons: Vec<(Rect, Button)>,
 }
@@ -43,21 +60,37 @@ impl UsbUi {
         self.is_starting || self.view.as_ref().is_some_and(View::is_on)
     }
 
-    /// The device the computer has, or is being handed.
-    fn device_on_usb(&self) -> Option<&str> {
-        if self.is_starting {
-            return Some(&self.device);
-        }
-        self.view.as_ref().filter(|v| v.is_on()).map(|v| v.device.as_str())
-    }
 }
 
 impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-    /// Whether the Start menu offers USB mode, and for which device.
-    pub fn set_usb_support(&mut self, supported: bool, device: &str) {
+    /// Whether the Start menu offers USB mode.
+    pub fn set_usb_support(&mut self, supported: bool) {
         self.usb.supported = supported;
-        self.usb.device = device.to_string();
+    }
+
+    /// The device the "USB exposes" setting names.
+    pub fn usb_exposes(&self) -> String {
+        self.settings.get(EXPOSES_KEY).to_string()
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// A change to "USB exposes" from Settings: applies unless USB mode
+    /// runs.
+    pub fn confirm_usb_exposes(&mut self, value: &str) {
+        if self.usb.is_on() {
+            self.say("Stop USB mode first.");
+        } else {
+            self.settings.set(EXPOSES_KEY, value);
+        }
+    }
+
+    /// The device the computer has, or is being handed.
+    fn device_on_usb(&self) -> Option<String> {
+        if self.usb.is_starting {
+            return Some(self.usb_exposes());
+        }
+        self.usb.view.as_ref().filter(|v| v.is_on()).map(|v| v.device.clone())
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -74,7 +107,8 @@ impl App {
 
     /// The line to show when `item` can't run because of USB mode.
     pub(super) fn usb_blocks(&self, item: MenuItem) -> Option<String> {
-        let device = self.usb.device_on_usb()?;
+        let device = self.device_on_usb()?;
+        let device = device.as_str();
         let tab = self.tabs.get(self.tab).map(String::as_str).unwrap_or_default();
         let blocked = match item {
             MenuItem::Rescan => tab == device || tab == "All",
@@ -151,18 +185,10 @@ impl App {
         let label = if self.usb.is_on() { "Stop USB mode" } else { "Start USB mode" };
         let y = self.baseline(top, row_h as f32, vitdirstat_core::text::BODY);
         self.text_on(x, y, label, vitdirstat_core::text::BODY, palette::FG, ground);
-        let device = self.usb.device_on_usb().unwrap_or(&self.usb.device).to_string();
+        let device = self.device_on_usb().unwrap_or_else(|| self.usb_exposes());
         let ty = self.baseline(top, row_h as f32, META);
         let w = self.width(&device, META);
         self.text_on(right - w, ty, &device, META, palette::FG_MUTED, ground);
-    }
-
-    /// The group label over the USB row, with a line above it.
-    pub(super) fn draw_usb_group(&mut self, x: i32, panel: Rect, top: i32) {
-        self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
-        self.fill(Rect::new(panel.x + 1, top + 1, panel.w - 2, GROUP_H - 1), palette::BG);
-        let y = self.baseline(top + 12, 18.0, SMALL);
-        self.text(x, y, "Connect", SMALL, palette::FG_MUTED);
     }
 
     /// "USB ux0" (or "USB starting") left of the scan state, ending at
@@ -173,7 +199,7 @@ impl App {
             return right;
         }
         let connected = self.usb.view.as_ref().is_some_and(|v| v.phase == Phase::Connected);
-        let device = if connected { self.usb.device_on_usb().unwrap_or_default().to_string() } else { "starting".into() };
+        let device = if connected { self.device_on_usb().unwrap_or_default() } else { "starting".into() };
         let w = self.width("USB", META.bold()) + 6 + self.width(&device, META);
         let x = right - w;
         let end = self.text(x, y, "USB", META.bold(), palette::FG);
@@ -186,7 +212,7 @@ impl App {
     pub(super) fn draw_usb_panel(&mut self) {
         self.usb.buttons.clear();
         let Some(which) = self.usb.panel else { return };
-        let device = self.usb.device_on_usb().unwrap_or(&self.usb.device).to_string();
+        let device = self.device_on_usb().unwrap_or_else(|| self.usb_exposes());
         let (heading, line, line_colour, buttons): (String, String, u8, Vec<(&str, &str, Button)>) = match which {
             Panel::Popup => {
                 let (h, l) = match &self.usb.view {
@@ -278,7 +304,7 @@ mod tests {
         let tree = Tree::new("ux0:", 32 * 1024);
         let mut app = App::new(&tree, Box::new(NoFont));
         app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
-        app.set_usb_support(supported, "ux0");
+        app.set_usb_support(supported);
         (app, tree)
     }
 
@@ -286,9 +312,11 @@ mod tests {
         Some(View { device: "ux0".into(), phase })
     }
 
-    /// START, then ↑ wraps to the last row.
+    /// START, then ↑↑: ↑ wraps to Settings, the last row, and USB is
+    /// just above it.
     fn to_usb_row(app: &mut App, tree: &Tree) {
         app.press(Button::Start, tree);
+        app.press(Button::Up, tree);
         app.press(Button::Up, tree);
     }
 
@@ -297,7 +325,8 @@ mod tests {
         let (app, _) = app(false);
         assert!(!app.menu_items().contains(&MenuItem::Usb));
         let (app, _) = app_supported();
-        assert_eq!(app.menu_items().last(), Some(&MenuItem::Usb));
+        let items = app.menu_items();
+        assert_eq!(items[items.len() - 3..], [MenuItem::Ftp, MenuItem::Usb, MenuItem::Settings]);
     }
 
     fn app_supported() -> (App, Tree) {
@@ -371,8 +400,9 @@ mod tests {
         assert_eq!(app.usb_blocks(MenuItem::Export).as_deref(), Some("ux0 is connected over USB."));
         assert!(app.usb_blocks(MenuItem::Rescan).is_some());
         assert_eq!(app.usb_blocks(MenuItem::Device), None);
-        // START, ↑↑ to Export, ×: a toast, no export.
+        // START, ↑↑ to USB, ↑↑ past FTP to Export, ×: a toast, no export.
         to_usb_row(&mut app, &tree);
+        app.press(Button::Up, &tree);
         app.press(Button::Up, &tree);
         app.press(Button::Open, &tree);
         assert_eq!(app.toast.as_deref(), Some("ux0 is connected over USB."));
@@ -396,5 +426,25 @@ mod tests {
         assert!(app.tap(10, 100, &tree));
         assert_eq!(app.usb.panel, None);
         assert!(app.usb.is_on());
+    }
+
+    #[test]
+    fn usb_exposes_is_a_connections_row_that_waits_while_usb_runs() {
+        let (mut app, _) = app(true);
+        assert_eq!(app.usb_exposes(), "ux0");
+        assert!(app.settings.rows().iter().any(|r| r.key == EXPOSES_KEY && r.section == Section::Connections));
+        app.confirm_usb_exposes("uma0");
+        assert_eq!(app.usb_exposes(), "uma0");
+        app.set_usb(view(Phase::Connected));
+        app.confirm_usb_exposes("imc0");
+        assert_eq!(app.usb_exposes(), "uma0");
+        assert_eq!(app.toast.as_deref(), Some("Stop USB mode first."));
+    }
+
+    #[test]
+    fn every_choice_is_a_device_usb_can_expose() {
+        for c in EXPOSES.choices {
+            assert!(crate::usb::devices::find(c.value).is_some(), "{}", c.value);
+        }
     }
 }

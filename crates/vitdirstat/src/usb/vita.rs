@@ -227,8 +227,6 @@ pub struct Control {
     thread: Option<JoinHandle<()>>,
     /// Whether this console gets USB mode at all.
     pub supported: bool,
-    /// The device the "USB exposes" setting names.
-    pub device: &'static str,
 }
 
 impl Control {
@@ -247,12 +245,12 @@ impl Control {
             if supported { "supported" } else { "hidden" },
             if cfg!(feature = "usb-stub") { ", stub backend" } else { "" }
         );
-        Control { shared: Arc::new(Shared::default()), thread: None, supported, device: devices::EXPOSABLE[0].name }
+        Control { shared: Arc::new(Shared::default()), thread: None, supported }
     }
 
-    /// Starts a session on its own thread. `scan_running` says whether the
-    /// app still scans a device.
-    pub fn start(&mut self, scan_running: impl FnMut(&str) -> bool + Send + 'static) {
+    /// Starts a session on `device` (the "USB exposes" setting) on its own
+    /// thread. `scan_running` says whether the app still scans a device.
+    pub fn start(&mut self, device: &str, scan_running: impl FnMut(&str) -> bool + Send + 'static) {
         if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
@@ -261,8 +259,11 @@ impl Control {
         }
         self.shared.dismiss_failure();
         let shared = Arc::clone(&self.shared);
-        let device = self.device;
-        let Some(exposable) = devices::find(device) else { return };
+        let Some(exposable) = devices::find(device) else {
+            log!("usb: {device} can't be exposed");
+            return;
+        };
+        let device = exposable.name;
         #[cfg(feature = "usb-stub")]
         let _ = exposable;
         let spawned = thread::Builder::new().name("usb".into()).stack_size(64 * 1024).spawn(move || {
