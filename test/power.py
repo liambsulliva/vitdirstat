@@ -17,11 +17,14 @@ Usage: python3 test/power.py [--minutes N] [--skip-install]
 """
 
 import argparse
+import atexit
 import os
 import re
 import subprocess
 import tempfile
 import time
+
+import traceflag
 
 VITA = os.path.expanduser("~/.dotagents/bin/vita")
 TITLE = "VDST00001"
@@ -76,9 +79,9 @@ def main():
     args = ap.parse_args()
     span = args.minutes * 60
 
-    flag = os.path.join(tempfile.mkdtemp(), "trace")
-    open(flag, "w").close()
-    vita("put", flag, FLAG)
+    # The flag goes back to how it was found when the run ends, however it ends.
+    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.set_to("")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", VPK)
@@ -88,7 +91,6 @@ def main():
     if not first:
         raise SystemExit("no battery samples in the log; is the trace flag set?")
     if first[-1]["charging"] or first[-1]["online"]:
-        vita("rm", FLAG, check=False)
         raise SystemExit("the Vita is charging or on mains power; unplug it and run again")
 
     results = {}
@@ -112,7 +114,6 @@ def main():
     last_scan = results["scan"][-1]["t"] if results["scan"] else 0
     results["export"] = [s for s in all_samples if s["t"] > last_scan]
 
-    vita("rm", FLAG, check=False)
     print(f"phases of {args.minutes:g} minutes; drain from the battery's remaining capacity")
     for name, phase in results.items():
         rate = drain(phase)

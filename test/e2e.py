@@ -27,6 +27,7 @@ Usage: python3 test/e2e.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
 """
 
 import argparse
+import atexit
 import os
 import random
 import re
@@ -34,6 +35,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import traceflag
 
 VITA = os.path.expanduser("~/.dotagents/bin/vita")
 TITLE = "VDST00001"
@@ -412,11 +415,10 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
 
-    flag = os.path.join(tempfile.mkdtemp(), "trace")
     # "dry": file operations only log their writes, so no press changes the card.
-    with open(flag, "w") as f:
-        f.write("dry\n")
-    vita("put", flag, FLAG)
+    # The flag goes back to how it was found when the run ends, however it ends.
+    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.set_to("dry\n")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
@@ -545,7 +547,6 @@ def main():
     else:
         s.fail("the report files exist", listing or "no listing")
 
-    vita("rm", FLAG, check=False)
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
