@@ -272,6 +272,55 @@ Started from a title in Library, or from a `ux0:app` folder. A checklist shows t
 
 It runs `sceAppMgrDestroyOtherApp`, loads PAF and the promoter, calls `scePromoterUtilityDeletePkg(titleid)`, then unloads them, as VitaShell does. Afterwards the app rechecks `patch`, `addcont`, `appmeta`, `license` and saves for that title and reports what's left. Before 0.4 ships, a hardware test must show exactly what `scePromoterUtilityDeletePkg` removes.
 
+## File management and connections
+
+VitDirStat reaches feature parity with VitaShell for file work, without taking any of its code: VitaShell is GPL-3.0. The UI stays as it is: there is no file-browser view. New operations hang off what already exists: the Start menu, Details, the Largest and Marked lists, and the map selection. New screens are designed in the mockup and approved before they're ported.
+
+### Scope
+
+- File operations: copy, move, rename, delete, new folder and new file, properties (Details), sorting, marking, SHA-1.
+- Archives: browse and extract zip, 7z, RAR and tar; compress to zip.
+- Installs: VPK files and extracted app folders; Refresh LiveArea; licence database refresh.
+- Viewers and editors: text with search, hex, photos, audio.
+- Connections: FTP, Tailnet and USB.
+- Of VitaShell's extras, only the param.sfo viewer. No QR downloader, self-update, themes or coredump viewer.
+
+Order of work: ownership first, then file operations, FTP, Tailnet, archives and installs, viewers, and USB last.
+
+### Safety
+
+- The protection levels apply to every operation, from the menus, over FTP and over USB. Locked items can't be copied over, moved, renamed or deleted; the item stays visible, greyed, with its reason.
+- Expert mode (Settings) turns Locked into Caution, behind a deliberate confirm. ur0 stays read-only even in Expert mode.
+- Every multi-step operation (copy, move, delete, extract, install) keeps a journal (`journal.rs`), written through the crash-safe store before the first change and after each step. A journal found at launch means the operation was interrupted: the app says what was and wasn't done and offers to finish or stop.
+- A move inside one device is a rename. A move between devices is journalled: copy everything, check the sizes, then delete the originals. A crash can leave both copies, never neither.
+- Extractions and installs stage in `ux0:data/VitDirStat/staging/<job>`, inside the app's own data folder, and rename into place when done. Leftover staging is cleared at launch through the journal. VitDirStat never uses another tool's folder such as `ux0:data/pkg`.
+- Destructive tests on hardware need the owner's OK before each run, including removing test folders.
+
+### Archives and installs
+
+- RAR comes from the `rars` crate, patched to read without memory mapping (the Vita's C library has none), with the fix sent upstream. If the patch grows beyond small changes, RAR waits and zip, 7z and tar ship without it.
+- Solid 7z and RAR archives need their whole dictionary in memory. The limit is still open: rather than a fixed cap, the likely rule is to check free memory just before unpacking and refuse only when the dictionary won't fit alongside the scan tree.
+- Installs check `param.sfo`, build `head.bin` when it's missing and promote with `scePromoterUtilityPromotePkgWithRif`. There is no warning for unsigned packages or unsafe homebrew features: people who install homebrew know the risk.
+
+### FTP
+
+- Started from the Start menu's Connect group. The default port is 2121, changeable in Settings; 1337 stays free for VitaCompanion.
+- A random 6-digit PIN, new each session, is the password, with any user name. Open mode (no PIN, like VitaShell) is a setting.
+- The root lists the devices. Uploads go to a temporary name and are renamed on success; a dropped upload leaves no partial file. The Vita stays awake while FTP runs.
+
+### Tailnet
+
+- Shown only when the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`), and greyed with a reason when the daemon isn't running or the tailnet is offline. The app never reads the daemon's config, which holds the auth key.
+- VitDirStat's FTP server is reached over the user's tailnet through the daemon. VitDirStat asks the daemon to forward its port with a loopback HTTP request carrying a token from a file, under the same lockdown as the daemon's other local endpoints. Those changes live in the tailvita-mcp repository.
+- Tailnet and USB can't run at once: the daemon writes to the memory card.
+
+### USB
+
+- USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence.
+- USB is read-write or nothing; there is no read-only stage. Before connecting, the app stops scans, closes every file it holds, closes other apps and unmounts the device; while connected, the screen is a full-screen lock; on disconnect or a pulled cable it remounts and rescans.
+- Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV.
+- USB ships only after a hardware test that pulls the cable mid-copy and finds the card still mounts and reads cleanly, run with the owner's OK. If it can't be made safe, USB moves to the backlog rather than shipping read-only.
+
 ## Export
 
 "Export report" writes the current scan to `ux0:data/VitDirStat/reports/<date>.md` (readable summary) and `<date>.csv` (path, size, category, subtype, owner).
@@ -286,6 +335,9 @@ It runs `sceAppMgrDestroyOtherApp`, loads PAF and the promoter, calls `scePromot
 - Motion off.
 - Rear touchpad on or off.
 - Clear cache.
+- Expert mode: Locked becomes Caution, behind a deliberate confirm. ur0 stays read-only.
+- FTP port (2121) and FTP open mode (no PIN).
+- Which device USB exposes.
 
 ## Visual design
 
@@ -329,6 +381,8 @@ Each 0.x tag publishes a GitHub pre-release. 1.0 is the first full release.
 | 0.3 Delete | Protection levels, lock explanations, Marked view, delete flow, hatched freed space, cache updates. |
 | 0.4 Uninstall | Promoter-based uninstall with checklist and leftover report, after the hardware test. Tag 1.0 once it passes on hardware. |
 | Wasm mockup | Compile `vitdirstat-core` to WebAssembly and drive the mockup's layout and classification from it. |
+
+After 0.4, VitaShell parity lands in the order under "File management and connections": file operations, FTP, Tailnet, archives and installs, viewers, then USB.
 
 ## Open questions for hardware
 
