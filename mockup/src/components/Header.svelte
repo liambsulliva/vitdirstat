@@ -12,8 +12,8 @@
 </script>
 
 <header class="col-span-2 flex border-b border-line">
-	<div class="flex w-[700px] min-w-0 flex-col justify-between pt-2 pl-6">
-		<div class="flex min-w-0 items-baseline gap-4 pr-6">
+	<div class="flex w-[700px] min-w-0 items-stretch justify-between gap-6 px-6">
+		<div class="flex min-w-0 items-baseline gap-4 self-center">
 			<span class="shrink-0 text-heading leading-none font-bold tracking-[-0.02em]">
 				VitDirStat
 			</span>
@@ -32,12 +32,12 @@
 				{/each}
 			</nav>
 		</div>
-		<div class="flex gap-6" role="tablist">
+		<div class="flex shrink-0 gap-6" role="tablist">
 			{#each tabs as tab (tab.id)}
 				<button
 					role="tab"
 					aria-selected={app.tab === tab.id}
-					class="h-[34px] border-b-2 pb-2.5 text-body leading-none {app.tab === tab.id
+					class="flex items-center border-b-2 pt-0.5 text-body leading-none {app.tab === tab.id
 						? 'border-fg font-bold text-fg'
 						: 'border-transparent text-muted hover:text-fg'}"
 					onclick={() => app.setTab(tab.id)}

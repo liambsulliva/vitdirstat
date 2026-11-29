@@ -10,8 +10,6 @@ export interface ThemeTokens {
 	card: string;
 	greyed: string;
 	unscanned: string;
-	/** Outline around the map. */
-	frame: string;
 }
 
 export const TOKENS: Record<Theme, ThemeTokens> = {
@@ -22,8 +20,7 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		border: '#333333',
 		card: '#151515',
 		greyed: '#262626',
-		unscanned: '#333333',
-		frame: '#6e6e6e'
+		unscanned: '#333333'
 	},
 	light: {
 		bg: '#ffffff',
@@ -32,8 +29,7 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		border: '#cccccc',
 		card: '#f0f0f0',
 		greyed: '#cccccc',
-		unscanned: '#dddddd',
-		frame: '#9a9a9a'
+		unscanned: '#dddddd'
 	}
 };
 

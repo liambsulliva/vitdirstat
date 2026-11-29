@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { app } from '../lib/app.svelte';
+	import { formatSize } from '../core';
 	import { TOKENS, buildPalette } from '../lib/palette';
 	import { buildFrame, drawMap, makeHatch, type Cursor, type Frame } from '../lib/render';
 
@@ -11,22 +12,16 @@
 	let { scale }: MapViewProps = $props();
 
 	const W = 700;
-	const H = 440;
-	const FONT = "'Zen Kaku Gothic New', system-ui, sans-serif";
+	const H = 456;
 	const ZOOM_MS = 200;
 	const SELECT_MS = 150;
 
 	let base: HTMLCanvasElement;
 	let overlay: HTMLCanvasElement;
-	let isFontReady = $state(false);
 	let frameCount = $state(0);
 	let isZooming = $state(false);
 	let frame: Frame | null = null;
 	const pixel = $derived(Math.max(1, Math.min(4, scale * (window.devicePixelRatio || 1))));
-
-	onMount(() => {
-		document.fonts.ready.then(() => (isFontReady = true));
-	});
 
 	function ease(t: number): number {
 		// cubic-bezier(0.22, 1, 0.36, 1), solved for x with a few Newton steps.
@@ -56,8 +51,7 @@
 			palette: buildPalette(app.theme, app.highlight),
 			tokens,
 			isFreed: (id) => app.isFreed(id),
-			hatch: makeHatch(ctx, tokens, pixel),
-			font: FONT
+			hatch: makeHatch(ctx, tokens, pixel)
 		});
 	}
 
@@ -107,7 +101,6 @@
 		void app.theme;
 		void app.highlight;
 		void pixel;
-		void isFontReady;
 		untrack(() => {
 			const zoom = app.zoom;
 			app.zoom = null;
@@ -122,14 +115,22 @@
 			const h = Math.round(H * pixel);
 			if (base.width !== w) base.width = overlay.width = w;
 			if (base.height !== h) base.height = overlay.height = h;
-			const title =
-				root === d.root ? (app.device === 'all' ? 'All' : app.device) : d.tree.name[root];
-			frame = buildFrame(d.tree, d.sizes, root, W, H, d.cache, title);
+			frame = buildFrame(d.tree, d.sizes, root, W, H, d.cache);
 			if (old && zoom) snapZoom(old, zoom, frame);
 			else render(frame);
 			app.setFrame(frame);
 			frameCount++;
 		});
+	});
+
+	const heading = $derived.by(() => {
+		void app.version;
+		const d = app.data;
+		const root = app.nav().root;
+		return {
+			title: root === d.root ? (app.device === 'all' ? 'All' : app.device) : d.tree.name[root],
+			size: formatSize(d.sizes.value[root])
+		};
 	});
 
 	let shown: { x: number; y: number; w: number; h: number } | null = null;
@@ -301,11 +302,17 @@
 	}
 </script>
 
-<div class="relative h-[440px] w-[700px]">
-	<canvas bind:this={base} class="absolute inset-0 h-[440px] w-[700px]" aria-hidden="true"></canvas>
+<div class="relative h-[456px] w-[700px]">
+	<p
+		class="pointer-events-none absolute top-0 left-0 z-10 flex max-w-full items-baseline gap-1.5 px-6 pt-3 text-meta"
+	>
+		<span class="truncate font-bold">{heading.title}</span>
+		<span class="shrink-0 text-muted">{heading.size}</span>
+	</p>
+	<canvas bind:this={base} class="absolute inset-0 h-[456px] w-[700px]" aria-hidden="true"></canvas>
 	<canvas
 		bind:this={overlay}
-		class="absolute inset-0 h-[440px] w-[700px] touch-none"
+		class="absolute inset-0 h-[456px] w-[700px] touch-none"
 		aria-label="Treemap"
 		onpointerdown={handlePointerDown}
 		onpointermove={handlePointerMove}

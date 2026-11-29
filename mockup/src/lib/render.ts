@@ -2,8 +2,6 @@ import {
 	FLAG_PLACEHOLDER,
 	PALETTE_UNSCANNED,
 	dominantCategory,
-	formatCount,
-	formatSize,
 	layout,
 	paletteIndex,
 	type LayoutCache,
@@ -13,18 +11,16 @@ import {
 	type Tile,
 	type Tree
 } from '../core';
-import { step, type ThemeTokens } from './palette';
+import type { ThemeTokens } from './palette';
+import { shadeTile } from './shade';
 
-/** Left margin, lined up with the header's tabs. */
+/** Margin on the left, right and bottom, lined up with the wordmark in the header. */
 export const MAP_INSET = 24;
-/** Height of the band above the map that carries the view's title. */
-export const MAP_HEADER = 26;
+/** Top of the map, below the title line that MapView draws in HTML. */
+export const MAP_HEADER = 44;
 
 export interface Frame {
-	/** Title and size shown above the map: the device tab's label, or the open folder's name. */
-	title: string;
-	size: number;
-	/** The outlined map area. Tiles sit 1 px inside it. */
+	/** The map area, inside the margins. */
 	area: Rect;
 	tiles: Tile[];
 	/** Indices into `tiles` of the selectable (depth 1) tiles. */
@@ -48,12 +44,10 @@ export function buildFrame(
 	root: NodeId,
 	w: number,
 	h: number,
-	cache: LayoutCache,
-	title: string
+	cache: LayoutCache
 ): Frame {
-	const area = { x: MAP_INSET, y: MAP_HEADER, w: w - MAP_INSET, h: h - MAP_HEADER };
-	const inner = { x: area.x + 1, y: area.y + 1, w: area.w - 2, h: area.h - 2 };
-	const tiles = layout(tree, sizes, root, inner, cache);
+	const area = { x: MAP_INSET, y: MAP_HEADER, w: w - 2 * MAP_INSET, h: h - MAP_HEADER - MAP_INSET };
+	const tiles = layout(tree, sizes, root, area, cache);
 	const hit = new Int32Array(w * h).fill(-1);
 	const top: number[] = [];
 	tiles.forEach((t, i) => {
@@ -63,7 +57,7 @@ export function buildFrame(
 		const y1 = Math.min(h, t.y + t.h);
 		for (let y = Math.max(0, t.y); y < y1; y++) hit.fill(i, y * w + Math.max(0, t.x), y * w + x1);
 	});
-	return { title, size: sizes.value[root], area, tiles, top, hit, w, h };
+	return { area, tiles, top, hit, w, h };
 }
 
 /**
@@ -107,7 +101,6 @@ export interface DrawOptions {
 	tokens: ThemeTokens;
 	isFreed: (id: NodeId) => boolean;
 	hatch: CanvasPattern | null;
-	font: string;
 }
 
 function tileColourIndex(t: Tile, o: DrawOptions): number {
@@ -143,143 +136,29 @@ export function makeHatch(
 	return pattern;
 }
 
-function fit(ctx: CanvasRenderingContext2D, text: string, max: number): string {
-	if (ctx.measureText(text).width <= max) return text;
-	let lo = 0;
-	let hi = text.length;
-	while (lo < hi) {
-		const mid = Math.ceil((lo + hi) / 2);
-		if (ctx.measureText(text.slice(0, mid) + '…').width <= max) lo = mid;
-		else hi = mid - 1;
-	}
-	return lo === 0 ? '' : text.slice(0, lo) + '…';
-}
-
-export function tileName(t: Tile, tree: Tree): string {
-	if (t.small) return formatCount(t.small.count, 'small file', 'small files');
-	return tree.name[t.node];
-}
-
-export function tileSize(t: Tile, sizes: Sizes): number {
-	return t.small ? t.small.size : sizes.value[t.node];
-}
-
-function tileTextColour(fill: string, freed: boolean, tokens: ThemeTokens): string {
-	if (freed) return tokens.fg;
-	if (fill === tokens.greyed) return tokens.fgMuted;
-	return '#ffffff';
-}
-
-/** Name over size, top-left with a 6 px inset, truncated at the tile's edge. */
-function drawTileLabel(ctx: CanvasRenderingContext2D, t: Rect, label: TileLabel, o: DrawOptions) {
-	if (t.w < 24 || t.h < 22) return;
-	ctx.font = `500 ${label.nameSize}px ${o.font}`;
-	const name = fit(ctx, label.name, t.w - 12);
-	if (!name) return;
-	ctx.fillStyle = label.colour;
-	// A thin dark outline under the glyphs keeps white text legible on the light category colours.
-	ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
-	ctx.lineWidth = 2.5;
-	ctx.lineJoin = 'round';
-	const text = (str: string, x: number, y: number) => {
-		ctx.strokeText(str, x, y);
-		ctx.fillText(str, x, y);
-	};
-	text(name, t.x + 6, t.y + 6);
-	if (t.h < label.nameSize + 25) return;
-	ctx.font = `400 13px ${o.font}`;
-	const size = fit(ctx, label.size, t.w - 12);
-	if (size) text(size, t.x + 6, t.y + label.nameSize + 9);
-}
-
-interface TileLabel {
-	name: string;
-	size: string;
-	nameSize: number;
-	colour: string;
-}
-
 /**
- * Draws the map in map pixels; the caller has already scaled the context. There are no gutters:
- * each file darkens its own right and bottom pixel into a seam, and each open folder draws a 1 px
- * background line around itself, so folders read apart from files without thick dividers.
+ * Draws the map in map pixels; the caller has already scaled the context. There are no gutters or
+ * borders: each file's shading is what sets it apart from its neighbours.
  */
 export function drawMap(ctx: CanvasRenderingContext2D, frame: Frame, o: DrawOptions): void {
-	const { area } = frame;
-	const inner = { x: area.x + 1, y: area.y + 1, w: area.w - 2, h: area.h - 2 };
 	ctx.fillStyle = o.tokens.bg;
 	ctx.fillRect(0, 0, frame.w, frame.h);
-	ctx.textBaseline = 'top';
 
-	const size = formatSize(frame.size);
-	ctx.font = `600 15px ${o.font}`;
-	const title = fit(ctx, frame.title, area.w - 80);
-	ctx.fillStyle = o.tokens.fg;
-	ctx.fillText(title, area.x, 4);
-	const titleW = ctx.measureText(title).width;
-	ctx.font = `400 13px ${o.font}`;
-	ctx.fillStyle = o.tokens.fgMuted;
-	ctx.fillText(size, area.x + titleW + 6, 6);
-
+	const img = new ImageData(frame.w, frame.h);
+	const freed: Tile[] = [];
 	for (const t of frame.tiles) {
 		if (t.isOpen) continue;
-		const freed = !t.small && o.isFreed(t.node);
-		const fill = o.palette[tileColourIndex(t, o)];
-		ctx.fillStyle = freed && o.hatch ? o.hatch : fill;
-		ctx.fillRect(t.x, t.y, t.w, t.h);
-		ctx.fillStyle = freed ? o.tokens.bg : step(fill, -2);
-		ctx.fillRect(t.x + t.w - 1, t.y, 1, t.h);
-		ctx.fillRect(t.x, t.y + t.h - 1, t.w - 1, 1);
+		if (!t.small && o.isFreed(t.node)) freed.push(t);
+		else shadeTile(img, t, o.palette[tileColourIndex(t, o)]);
 	}
-	ctx.fillStyle = o.tokens.bg;
-	for (const t of frame.tiles) {
-		if (!t.isOpen) continue;
-		// Left and top go one pixel outside, over the neighbour's seam, so two folders share a line.
-		const x0 = t.x > inner.x ? t.x - 1 : t.x;
-		const y0 = t.y > inner.y ? t.y - 1 : t.y;
-		const x1 = t.x + t.w - 1;
-		const y1 = t.y + t.h - 1;
-		ctx.fillRect(x0, y0, x1 - x0 + 1, 1);
-		ctx.fillRect(x0, y1, x1 - x0 + 1, 1);
-		ctx.fillRect(x0, y0, 1, y1 - y0 + 1);
-		ctx.fillRect(x1, y0, 1, y1 - y0 + 1);
+	const shaded = document.createElement('canvas');
+	shaded.width = frame.w;
+	shaded.height = frame.h;
+	shaded.getContext('2d')?.putImageData(img, 0, 0);
+	ctx.imageSmoothingEnabled = false;
+	ctx.drawImage(shaded, 0, 0);
+	if (o.hatch) {
+		ctx.fillStyle = o.hatch;
+		for (const t of freed) ctx.fillRect(t.x, t.y, t.w, t.h);
 	}
-	ctx.fillStyle = o.tokens.frame;
-	ctx.fillRect(area.x, area.y, area.w, 1);
-	ctx.fillRect(area.x, area.y + area.h - 1, area.w, 1);
-	ctx.fillRect(area.x, area.y, 1, area.h);
-	ctx.fillRect(area.x + area.w - 1, area.y, 1, area.h);
-
-	const labelled: Rect[] = [];
-	for (const t of frame.tiles) {
-		if (t.depth > 2) continue;
-		if (t.isOpen && t.depth === 2) continue;
-		// A folder's label sits in its top-left corner, so its first child stays unlabelled.
-		if (t.depth === 2 && labelled.some((r) => overlaps(t, r))) continue;
-		const freed = !t.small && o.isFreed(t.node);
-		const fill = o.palette[tileColourIndex(t, o)];
-		const name = tileName(t, o.tree);
-		const nameSize = t.depth === 1 ? 15 : 13;
-		const box = { x: t.x + 1, y: t.y + 1, w: t.w - 2, h: t.h - 2 };
-		drawTileLabel(
-			ctx,
-			box,
-			{
-				name,
-				size: freed ? 'Freed' : formatSize(tileSize(t, o.sizes)),
-				nameSize,
-				colour: tileTextColour(fill, freed, o.tokens)
-			},
-			o
-		);
-		if (t.depth === 1 && t.isOpen) {
-			ctx.font = `500 ${nameSize}px ${o.font}`;
-			const w = Math.min(box.w, ctx.measureText(name).width + 12);
-			labelled.push({ x: box.x, y: box.y, w, h: Math.min(box.h, nameSize + 28) });
-		}
-	}
-}
-
-function overlaps(a: Rect, b: Rect): boolean {
-	return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }

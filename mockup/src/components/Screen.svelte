@@ -17,7 +17,7 @@
 </script>
 
 <div
-	class="relative grid h-[544px] w-[960px] grid-cols-[700px_260px] grid-rows-[64px_440px_40px] overflow-hidden bg-bg font-sans text-fg select-none"
+	class="relative grid h-[544px] w-[960px] grid-cols-[700px_260px] grid-rows-[48px_456px_40px] overflow-hidden bg-bg font-sans text-fg select-none"
 >
 	<Header />
 	<section class="relative overflow-hidden" aria-label="Main area">
