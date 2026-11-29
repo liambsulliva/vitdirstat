@@ -27,7 +27,7 @@ import e2e_viewers as ev  # noqa: E402
 from e2e import vita  # noqa: E402
 
 STAGING = "ux0:data/VitDirStat/staging"
-PLACES = ["ux0:downloads", "ux0:vpk", "ux0:data", "ux0:"]
+PLACES = ["ux0:vpk", "ux0:downloads", "ux0:data", "ux0:"]
 
 
 def ls(folder):
@@ -35,12 +35,19 @@ def ls(folder):
 
 
 def find(pattern):
+    """The largest file in the usual folders whose name matches `pattern`:
+    a bigger file sits in a bigger tile, which the map walk reaches."""
+    best = None
     for folder in PLACES:
         for line in ls(folder):
-            name = line.split()[-1]
-            if re.search(pattern, name, re.I) and not line.startswith("d"):
-                return f"{folder}/{name}" if not folder.endswith(":") else f"{folder}{name}"
-    return None
+            parts = line.split()
+            if line.startswith("d") or len(parts) < 5 or not re.search(pattern, parts[-1], re.I):
+                continue
+            size = int(parts[4]) if parts[4].isdigit() else 0
+            path = f"{folder}{parts[-1]}" if folder.endswith(":") else f"{folder}/{parts[-1]}"
+            if best is None or size > best[0]:
+                best = (size, path)
+    return best[1] if best else None
 
 
 def to_row(s, h, log, row):
