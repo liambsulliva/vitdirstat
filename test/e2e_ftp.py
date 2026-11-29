@@ -213,9 +213,43 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
+    found = flag_as_found()
     flag = os.path.join(tempfile.mkdtemp(), "trace")
     open(flag, "w").close()
     vita("put", flag, e2e.FLAG)
+    try:
+        run(args, found)
+    finally:
+        restore_flag(found)
+
+
+def flag_as_found():
+    """The trace flag's content before this run, or None if it didn't exist."""
+    # Ask the listing, not a failed download, so a dropped connection can't
+    # pass for "no flag" and get a real flag removed at the end.
+    names = [l.split()[-1] for l in vita("ls", "ux0:data/VitDirStat").splitlines() if l.strip()]
+    if "trace" not in names:
+        return None
+    local = os.path.join(tempfile.mkdtemp(), "trace-before")
+    vita("get", e2e.FLAG, local)
+    with open(local, "rb") as f:
+        return f.read()
+
+
+def restore_flag(found):
+    """Puts the flag back as this run found it. With "dry" in it the app's
+    file operations do nothing, and plain trace mode logs every frame, so a
+    flag left behind changes how the app behaves for Liam."""
+    if found is None:
+        vita("rm", e2e.FLAG, check=False)
+        return
+    local = os.path.join(tempfile.mkdtemp(), "trace")
+    with open(local, "wb") as f:
+        f.write(found)
+    vita("put", local, e2e.FLAG)
+
+
+def run(args, found):
     vita("cmd", f"quit {e2e.TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
@@ -230,8 +264,6 @@ def main():
     h = e2e.Human(args.seed)
     s = e2e.Suite(h, log, args.out)
     section(s, h, log)
-    # The trace flag stays; the next suite writes it again. Suites never
-    # delete files on the Vita.
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
