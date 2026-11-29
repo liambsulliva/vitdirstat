@@ -10,6 +10,8 @@ export interface ThemeTokens {
 	card: string;
 	greyed: string;
 	unscanned: string;
+	/** Border round marked tiles. */
+	mark: string;
 }
 
 export const TOKENS: Record<Theme, ThemeTokens> = {
@@ -20,7 +22,8 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		border: '#333333',
 		card: '#151515',
 		greyed: '#262626',
-		unscanned: '#333333'
+		unscanned: '#333333',
+		mark: '#ffd60a'
 	},
 	light: {
 		bg: '#ffffff',
@@ -29,7 +32,8 @@ export const TOKENS: Record<Theme, ThemeTokens> = {
 		border: '#cccccc',
 		card: '#f0f0f0',
 		greyed: '#cccccc',
-		unscanned: '#dddddd'
+		unscanned: '#dddddd',
+		mark: '#e0a800'
 	}
 };
 

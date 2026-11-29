@@ -147,14 +147,12 @@
 		ctx.setTransform(pixel, 0, 0, pixel, 0, 0);
 		ctx.clearRect(0, 0, W, H);
 		if (isZooming) return;
-		ctx.fillStyle = tokens.fg;
+		ctx.strokeStyle = tokens.mark;
+		ctx.lineWidth = 2;
 		for (const i of f.top) {
 			const t = f.tiles[i];
-			if (t.small || !marked.has(t.node) || t.w < 12 || t.h < 12) continue;
-			ctx.fillRect(t.x + t.w - 10, t.y + 2, 8, 8);
-			ctx.fillStyle = tokens.bg;
-			ctx.fillRect(t.x + t.w - 8, t.y + 4, 4, 4);
-			ctx.fillStyle = tokens.fg;
+			if (t.small || !marked.has(t.node)) continue;
+			ctx.strokeRect(t.x + 1, t.y + 1, Math.max(1, t.w - 2), Math.max(1, t.h - 2));
 		}
 		if (!target) return;
 		ctx.strokeStyle = tokens.fg;

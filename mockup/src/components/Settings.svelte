@@ -91,7 +91,7 @@
 		{/each}
 	</ul>
 	<p class="shrink-0 border-t border-line px-6 py-3 text-meta text-muted">
-		<span class="font-bold text-fg">← →</span> Change
+		<span class="font-bold text-fg">&lt; &gt;</span> Change
 		<span class="ml-4 font-bold text-fg">×</span> Toggle or rename
 		<span class="ml-4 font-bold text-fg">○</span> Close
 	</p>

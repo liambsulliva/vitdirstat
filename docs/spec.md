@@ -255,7 +255,7 @@ A lock explanation names the category, the rule and the consequence. For example
 
 Flow:
 
-1. Mark items with □ or from the Start menu. The Marked view lists them with sizes and a total.
+1. Mark items with □ or from the Start menu. The Marked view lists them with sizes and a total. On the map, a marked item gets a 2 px yellow border (#ffd60a dark, #e0a800 light).
 2. Choose Delete. The confirm screen lists what goes and any warnings.
 3. Hold × for 1.5 seconds (adjustable in settings) to confirm. There's no undo, because the Vita has no trash.
 4. Freed space shows as hatched tiles, and the cache updates.
