@@ -80,12 +80,14 @@ enum Focus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuItem {
+    Details,
     Device,
     Rescan,
     Export,
 }
 
-const MENU_ITEMS: [MenuItem; 3] = [MenuItem::Device, MenuItem::Rescan, MenuItem::Export];
+const DETAILS_W: i32 = 600;
+const DETAILS_LABEL_W: i32 = 136;
 const MENU_W: i32 = 460;
 const MENU_HEADER_H: i32 = 48;
 const MENU_ROW_H: i32 = 40;
@@ -179,6 +181,10 @@ pub struct App {
     /// The legend row the D-pad is on while the sidebar has focus.
     legend_row: usize,
     menu: Option<Menu>,
+    /// The node the Details overlay shows.
+    details_of: Option<NodeId>,
+    /// Where the open overlay was drawn; everything else dims.
+    panel: Option<Rect>,
     /// Requests for the frontend, taken with [`App::take_actions`].
     actions: Vec<Action>,
     /// The last status the footer showed, kept for redraws.
@@ -213,6 +219,8 @@ impl App {
             focus: Focus::Main,
             legend_row: 0,
             menu: None,
+            details_of: None,
+            panel: None,
             actions: Vec::new(),
             status: Status::default(),
         }
@@ -279,6 +287,13 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.details_of.is_some() {
+            if matches!(button, Button::Back | Button::Start) {
+                self.close_overlay();
+                return true;
+            }
+            return false;
+        }
         if self.menu.is_some() {
             return self.press_menu(button, tree);
         }
@@ -375,6 +390,10 @@ impl App {
     fn open(&mut self, tree: &Tree) -> bool {
         let Some(TileKind::Node(id)) = self.selected.map(|i| self.layout.tiles[i].kind) else { return false };
         let n = tree.node(id);
+        if n.kind == NodeKind::File {
+            self.show_details(id, tree);
+            return false;
+        }
         if n.kind != NodeKind::Dir || n.first_child == vitdirstat_core::tree::NO_NODE {
             return false;
         }
@@ -415,17 +434,22 @@ impl App {
             }),
             Mode::Largest => self.rows.get(self.row).map(|&id| tree.path(id)),
         };
-        let menu = self.menu.map_or("closed".to_string(), |m| format!("{}:{}", m.index, self.tabs.get(m.device).cloned().unwrap_or_default()));
+        let menu = self.menu.map_or("closed".to_string(), |m| {
+            let item = self.menu_items().get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
+            format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
+        });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} focus={:?} legend={} highlight={} menu={} toast={:?}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
             selected.unwrap_or_default(),
+            self.target().map_or("none", |id| if tree.node(id).is_dir() { "dir" } else { "file" }),
             self.focus,
             Category::ALL[self.legend_row].name(),
             self.highlight.map_or("none", |c| c.name()),
             menu,
+            self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
         )
     }
@@ -440,7 +464,124 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.menu.is_some() || self.toast.is_some()
+        self.panel.is_some() || self.toast.is_some()
+    }
+
+    fn close_overlay(&mut self) {
+        self.menu = None;
+        self.details_of = None;
+        self.panel = None;
+    }
+
+    /// The node the selection stands for, if it's a real file or folder.
+    fn target(&self) -> Option<NodeId> {
+        let kind = match self.mode {
+            Mode::Map => self.layout.tiles.get(self.selected?)?.kind,
+            Mode::Largest => TileKind::Node(*self.rows.get(self.row)?),
+        };
+        match kind {
+            TileKind::Node(id) => Some(id),
+            TileKind::SmallFiles { .. } => None,
+        }
+    }
+
+    /// The menu's rows: Details while something is selected, then the
+    /// device switcher, Rescan and Export report.
+    fn menu_items(&self) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        if self.target().is_some() {
+            items.push(MenuItem::Details);
+        }
+        items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
+        items
+    }
+
+    fn show_details(&mut self, id: NodeId, tree: &Tree) {
+        self.close_overlay();
+        self.details_of = Some(id);
+        self.draw_details_panel(tree);
+    }
+
+    /// The Details overlay as the mockup's `Details.svelte` draws it: the
+    /// name, then label and value rows, then how to close it.
+    fn draw_details_panel(&mut self, tree: &Tree) {
+        let Some(id) = self.details_of else { return };
+        if id as usize >= tree.len() {
+            self.close_overlay();
+            return;
+        }
+        let n = tree.node(id);
+        let path = tree.path(id);
+        let c = self.rules.classify(&Subject::new(&path, n.is_dir()));
+        let (cat, sub) = Classification::unpack(n.class);
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Path", path.clone()),
+            ("Space on disk", format::size(n.allocated)),
+            ("Logical size", format::size(n.size)),
+        ];
+        if n.is_dir() {
+            rows.push(("Files", format!("{} {}", n.files, if n.files == 1 { "file" } else { "files" })));
+        }
+        if n.flags & vitdirstat_core::tree::flags::UNREADABLE != 0 {
+            rows.push(("Scan", "Could not open this folder".into()));
+        }
+        rows.push(("Category", match sub {
+            Some(s) => format!("{} › {}", cat.name(), cat.subtype_name(s)),
+            None => cat.name().to_string(),
+        }));
+        let rule = c.protection_rule.or(c.category_rule).map(|r| self.rules.rules()[r].id.clone());
+        rows.push(("Rule", rule.unwrap_or_else(|| "none".into())));
+        let protection = match self.note(&c) {
+            Some((lead, text)) => format!("{lead} {text}"),
+            None => "Safe. Nothing depends on it.".into(),
+        };
+        rows.push(("Protection", protection));
+
+        let (x, inner) = ((SCREEN_W as i32 - DETAILS_W) / 2 + 1 + 24, DETAILS_W - 2 - 48);
+        let value_x = x + DETAILS_LABEL_W + 16;
+        let value_w = inner - DETAILS_LABEL_W - 16;
+        let wrapped: Vec<Vec<String>> = rows
+            .iter()
+            .map(|(_, v)| {
+                let spans = [Span { text: v.clone(), style: META }];
+                text::wrap(self.font.as_mut(), &spans, value_w).into_iter().map(|l| l.into_iter().map(|s| s.text).collect()).collect()
+            })
+            .collect();
+        let lines: i32 = wrapped.iter().map(|w| w.len().max(1) as i32).sum();
+        let body = 16 + lines * 23 + (rows.len() as i32 - 1) * 8 + 16;
+        let h = (2 + 60 + 1 + body + 1 + 47).min(496);
+        let panel = Rect::new((SCREEN_W as i32 - DETAILS_W) / 2, (SCREEN_H as i32 - h) / 2, DETAILS_W, h);
+        self.panel = Some(panel);
+        self.fill(panel, palette::BORDER);
+        self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
+
+        let name = self.truncate(&display_name(tree, id), HEADING.bold(), inner);
+        let y = self.baseline(panel.y + 1 + 16, 28.0, HEADING.bold());
+        self.text(x, y, &name, HEADING.bold(), palette::FG);
+        self.fill(Rect::new(panel.x + 1, panel.y + 1 + 60, panel.w - 2, 1), palette::BORDER);
+
+        let footer_top = panel.bottom() - 1 - 47;
+        let mut top = panel.y + 1 + 61 + 16;
+        for ((label, _), lines) in rows.iter().zip(&wrapped) {
+            for (i, line) in lines.iter().enumerate() {
+                if top + 23 > footer_top {
+                    break;
+                }
+                let y = self.baseline(top, 22.5, META);
+                if i == 0 {
+                    self.text(x, y, label, META, palette::FG_MUTED);
+                }
+                self.text(value_x, y, line, META, palette::FG);
+                top += 23;
+            }
+            top += 8;
+        }
+
+        self.fill(Rect::new(panel.x + 1, footer_top, panel.w - 2, 1), palette::BORDER);
+        let y = self.baseline(footer_top + 1 + 12, 22.5, META);
+        self.ring(x + 5, y - 6, 5);
+        self.text(x + 11 + 6, y, "Close", META, palette::FG_MUTED);
+        self.dirty = true;
     }
 
     /// The legend with focus: ↑ and ↓ pick a row, × solos it, ○ clears the
@@ -466,20 +607,26 @@ impl App {
     /// row, × runs the row, ○ or START closes it.
     fn press_menu(&mut self, button: Button, tree: &Tree) -> bool {
         let Some(mut menu) = self.menu else { return false };
-        let n = MENU_ITEMS.len();
+        let items = self.menu_items();
+        let n = items.len();
         let devices = self.tabs.len().max(1);
         let scanning = self.status.progress.is_some();
         match button {
             Button::Up => menu.index = (menu.index + n - 1) % n,
             Button::Down => menu.index = (menu.index + 1) % n,
-            Button::Left if MENU_ITEMS[menu.index] == MenuItem::Device => menu.device = (menu.device + devices - 1) % devices,
-            Button::Right if MENU_ITEMS[menu.index] == MenuItem::Device => menu.device = (menu.device + 1) % devices,
+            Button::Left if items[menu.index] == MenuItem::Device => menu.device = (menu.device + devices - 1) % devices,
+            Button::Right if items[menu.index] == MenuItem::Device => menu.device = (menu.device + 1) % devices,
             Button::Back | Button::Start => {
-                self.menu = None;
+                self.close_overlay();
                 return true;
             }
             Button::Open => {
-                let action = match MENU_ITEMS[menu.index] {
+                let action = match items[menu.index] {
+                    MenuItem::Details => {
+                        let Some(id) = self.target() else { return false };
+                        self.show_details(id, tree);
+                        return true;
+                    }
                     MenuItem::Device => Action::Device(menu.device),
                     MenuItem::Rescan if scanning => return false,
                     MenuItem::Rescan => Action::Rescan,
@@ -487,7 +634,7 @@ impl App {
                     MenuItem::Export => Action::Export,
                 };
                 self.actions.push(action);
-                self.menu = None;
+                self.close_overlay();
                 return true;
             }
             _ => return false,
@@ -502,8 +649,11 @@ impl App {
     /// the device switcher, Rescan and Export report.
     fn draw_menu(&mut self, tree: &Tree) {
         let Some(menu) = self.menu else { return };
-        let h = MENU_HEADER_H + 1 + MENU_ITEMS.len() as i32 * MENU_ROW_H + 2;
+        let items = self.menu_items();
+        let context = items.iter().filter(|i| **i == MenuItem::Details).count() as i32;
+        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32;
         let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
+        self.panel = Some(panel);
         self.fill(panel, palette::BORDER);
         self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
         let header = match self.details(tree) {
@@ -517,11 +667,19 @@ impl App {
         self.fill(Rect::new(panel.x + 1, panel.y + 1 + MENU_HEADER_H - 1, panel.w - 2, 1), palette::BORDER);
         let scanning = self.status.progress.is_some();
         let mut top = panel.y + 1 + MENU_HEADER_H;
-        for (i, item) in MENU_ITEMS.iter().enumerate() {
+        for (i, item) in items.iter().enumerate() {
+            if i as i32 == context && context > 0 {
+                // The context rows end with a line, as in the mockup.
+                self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
+                top += 1;
+            }
             let ground = if i == menu.index { palette::HOVER } else { palette::BG };
             self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
             let y = self.baseline(top, MENU_ROW_H as f32, BODY);
             match item {
+                MenuItem::Details => {
+                    self.text_on(x, y, "Details", BODY, palette::FG, ground);
+                }
                 MenuItem::Device => {
                     self.text_on(x, y, "Device", BODY, palette::FG, ground);
                     let ty = self.baseline(top, MENU_ROW_H as f32, META);
@@ -577,11 +735,14 @@ impl App {
         false
     }
 
-    /// × on a row: a folder opens on the map. Files have nowhere to open
-    /// until the details overlay exists.
+    /// × on a row: a folder opens on the map, a file opens its details.
     fn open_row(&mut self, tree: &Tree) -> bool {
         let Some(&id) = self.rows.get(self.row) else { return false };
         let n = tree.node(id);
+        if n.kind == NodeKind::File {
+            self.show_details(id, tree);
+            return false;
+        }
         if n.kind != NodeKind::Dir || n.first_child == vitdirstat_core::tree::NO_NODE {
             return false;
         }
@@ -634,7 +795,9 @@ impl App {
         self.draw_legend();
         self.draw_footer(status);
         self.draw_toast();
+        self.panel = None;
         self.draw_menu(tree);
+        self.draw_details_panel(tree);
         self.dirty = true;
     }
 
@@ -987,11 +1150,8 @@ impl App {
     /// focus, its `bg-bg/30`.
     pub fn expand(&self, out: &mut [u8], pitch: usize) {
         let full = Rect::new(0, 0, SCREEN_W as i32, SCREEN_H as i32);
-        let (keep, dimmed, amount) = match self.menu {
-            Some(_) => {
-                let h = MENU_HEADER_H + 1 + MENU_ITEMS.len() as i32 * MENU_ROW_H + 2;
-                (Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h), full, 0.7)
-            }
+        let (keep, dimmed, amount) = match self.panel {
+            Some(panel) => (panel, full, 0.7),
             None if self.focus == Focus::Sidebar => (Rect::default(), MAIN, 0.3),
             None => (full, Rect::default(), 0.0),
         };

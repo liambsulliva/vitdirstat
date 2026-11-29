@@ -219,14 +219,36 @@ def main():
     s.step("○ clears it and hands focus back", lambda: h.press("circle"), highlight="none", focus="Main")
 
     print("Start menu")
-    s.step("START opens the menu on the Device row", lambda: h.press("start"), menu="0:ux0")
+    selected = s.state.get("selected")
+    s.step("START opens the menu on Details", lambda: h.press("start"), menu="Details:ux0")
     s.shot("menu")
-    s.step("→ points the Device row at the next device", lambda: h.press("right"), menu=lambda v: v.startswith("0:") and v != "0:ux0")
+    s.step("× opens the selection's details", lambda: h.press("cross"), menu="closed", details=selected)
+    s.shot("details")
+    s.step("○ closes them", lambda: h.press("circle"), details="")
+    s.step("START, ↓, → points the Device row at the next device",
+           lambda: [h.press("start"), h.press("down"), h.press("right")], menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
     s.step("× switches to it", lambda: h.press("cross"), menu="closed", tab=lambda v: v != "ux0")
-    s.step("START, ↓↓, × exports the report", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")][-1], toast=lambda v: v.startswith("Saved " + REPORTS))
+    export = lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("down"), h.press("cross")]
+    s.step("START, ↓↓↓, × exports the report", export, toast=lambda v: v.startswith("Saved " + REPORTS))
     s.shot("export-toast")
-    s.step("START, ← to ux0, × switches back", lambda: [h.press("start"), h.press("left"), h.press("cross")][-1], tab="ux0", menu="closed")
-    s.step("START then ○ closes the menu", lambda: [h.press("start"), h.press("circle")][-1], menu="closed")
+    s.step("START, ↓, ← to ux0, × switches back",
+           lambda: [h.press("start"), h.press("down"), h.press("left"), h.press("cross")], tab="ux0", menu="closed")
+    s.step("START then ○ closes the menu", lambda: [h.press("start"), h.press("circle")], menu="closed")
+
+    print("details of a file")
+    s.step("△ opens Largest", lambda: h.press("triangle"), mode="Largest")
+    for _ in range(40):
+        if s.state.get("kind") == "file":
+            break
+        s.step("↓ looks for a file", lambda: h.press("down"), mode="Largest")
+    if s.state.get("kind") == "file":
+        path = s.state["selected"]
+        s.step("× on a file opens its details", lambda: h.press("cross"), details=path, mode="Largest")
+        s.shot("file-details")
+        s.step("○ closes them", lambda: h.press("circle"), details="", mode="Largest")
+    else:
+        s.fail("× on a file opens its details", "no file in the first 40 rows")
+    s.step("△ goes back to the map", lambda: h.press("triangle"), mode="Map")
 
     listing = vita("ls", REPORTS, check=False)
     today = re.findall(r"(\d{4}-\d{2}-\d{2})\.md", listing)
