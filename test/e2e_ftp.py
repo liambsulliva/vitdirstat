@@ -223,7 +223,10 @@ def main():
     log = e2e.Log()
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come up; see " + e2e.LOG)
-    time.sleep(3)
+    # The font cache fills a few glyphs a frame for about four seconds
+    # after launch; a person reaching for START takes about as long.
+    log.wait_for(r"glyphs ready", 30)
+    time.sleep(1)
     h = e2e.Human(args.seed)
     s = e2e.Suite(h, log, args.out)
     section(s, h, log)
