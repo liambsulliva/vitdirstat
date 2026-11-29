@@ -309,6 +309,7 @@ fn map_button(b: Pad) -> Option<Button> {
         Pad::DPadRight => Button::Right,
         Pad::A => Button::Open,
         Pad::B => Button::Back,
+        Pad::Y => Button::View,
         _ => return None,
     })
 }

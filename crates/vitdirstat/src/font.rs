@@ -44,16 +44,27 @@ impl Font for NoFont {
     }
 }
 
-/// Draws `s` with its baseline at `y`, starting at `x`, in palette colour
-/// `colour` over the background. Returns the pen's x after the last
-/// character.
-pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
+/// Where and how [`draw`] puts text: the baseline's start, and the palette
+/// colours of the text and of what it sits on ([`palette::BG`] or
+/// [`palette::HOVER`]).
+#[derive(Clone, Copy)]
+pub struct Pen {
+    pub x: i32,
+    pub y: i32,
+    pub colour: u8,
+    pub ground: u8,
+}
+
+/// Draws `s` from `pen`. Returns the pen's x after the last character.
+pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, pen: Pen, s: &str, style: Style) -> i32 {
+    let pen_at = pen;
+    let Pen { x, y, colour, ground } = pen;
     let rows = (pixels.len() / stride) as i32;
     let mut pen = x << 6;
     for c in s.chars() {
         let advance = font.advance(c, style);
         if c == '›' {
-            chevron(pixels, stride, pen >> 6, y, style, colour);
+            chevron(pixels, stride, Pen { x: pen >> 6, ..pen_at }, style);
         } else if let Some(g) = font.glyph(c, style) {
             let gx = (pen >> 6) + g.left;
             let gy = y - g.top;
@@ -69,9 +80,9 @@ pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i3
                         continue;
                     }
                     let at = py as usize * stride + px as usize;
-                    let shade = palette::text(colour, a);
+                    let shade = palette::text(colour, a, ground);
                     // Overlapping glyph edges keep the stronger coverage.
-                    if shade != palette::BG && (pixels[at] == palette::BG || shade == colour) {
+                    if shade != ground && (pixels[at] == ground || shade == colour) {
                         pixels[at] = shade;
                     }
                 }
@@ -83,17 +94,18 @@ pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i3
 }
 
 /// Draws a line of styled spans, each in its own colour.
-pub fn draw_spans(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i32, spans: &[(Span, u8)]) -> i32 {
-    let mut pen = x;
+pub fn draw_spans(pixels: &mut [u8], stride: usize, font: &mut dyn Font, pen: Pen, spans: &[(Span, u8)]) -> i32 {
+    let mut x = pen.x;
     for (span, colour) in spans {
-        pen = draw(pixels, stride, font, pen, y, &span.text, span.style, *colour);
+        x = draw(pixels, stride, font, Pen { x, colour: *colour, ..pen }, &span.text, span.style);
     }
-    pen
+    x
 }
 
 /// › drawn as two antialiased strokes, since the system's Latin face
 /// substitutes `>` for it. It fills the x-height, like the mockup's font.
-fn chevron(pixels: &mut [u8], stride: usize, x: i32, y: i32, style: Style, colour: u8) {
+fn chevron(pixels: &mut [u8], stride: usize, pen: Pen, style: Style) {
+    let Pen { x, y, colour, ground } = pen;
     let size = style.size as f32;
     let (left, w) = (x as f32 + size * 0.14, size * 0.24);
     let (top, bottom) = (y as f32 - size * 0.52, y as f32 - size * 0.02);
@@ -111,8 +123,8 @@ fn chevron(pixels: &mut [u8], stride: usize, x: i32, y: i32, style: Style, colou
             let a = (half + 0.5 - d).clamp(0.0, 1.0);
             if a > 0.0 {
                 let at = py as usize * stride + px as usize;
-                let shade = palette::text(colour, (a * 255.0) as u8);
-                if shade != palette::BG && (pixels[at] == palette::BG || shade == colour) {
+                let shade = palette::text(colour, (a * 255.0) as u8, ground);
+                if shade != ground && (pixels[at] == ground || shade == colour) {
                     pixels[at] = shade;
                 }
             }
@@ -120,7 +132,8 @@ fn chevron(pixels: &mut [u8], stride: usize, x: i32, y: i32, style: Style, colou
     }
 }
 
-fn distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+/// How far `p` is from the segment `a`–`b`.
+pub fn distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
     ((p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)).sqrt()

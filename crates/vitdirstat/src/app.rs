@@ -2,11 +2,11 @@
 //! current view, the layout, the P8 screen buffer, the hit-test buffer and
 //! the selection.
 
-use vitdirstat_core::layout::{Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
+use vitdirstat_core::layout::{self, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
 use vitdirstat_core::rules::{Category, Classification, Protection, Subject};
 use vitdirstat_core::text::{self, BODY, HEADING, META, SMALL, Span, Style};
 use vitdirstat_core::tree::NodeKind;
-use vitdirstat_core::{Layout, NodeId, Rect, Rules, Tree, format, palette};
+use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette};
 
 use crate::font::{self, Font};
 
@@ -52,7 +52,26 @@ pub enum Button {
     Open,
     /// ○: up one level.
     Back,
+    /// △: switch between the map and the Largest list.
+    View,
 }
+
+/// What the main area shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Map,
+    /// The biggest files and folders below the open folder.
+    Largest,
+}
+
+/// The Largest list keeps this many rows, as the mockup does.
+const LARGEST_ROWS: usize = 300;
+const ROW_H: i32 = 48;
+/// The list's own header bar under the app header.
+const LIST_BAR_H: i32 = 40;
+const LIST_TOP: i32 = MAIN.y + LIST_BAR_H;
+/// Whole rows that fit between the list's bar and the footer.
+const VISIBLE_ROWS: usize = ((MAIN.h - LIST_BAR_H) / ROW_H) as usize;
 
 /// Free and total space of the device on screen.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -98,6 +117,12 @@ pub struct App {
     options: Options,
     font: Box<dyn Font>,
     rules: Rules,
+    pub mode: Mode,
+    /// The Largest list, biggest first, its selected row and its first
+    /// visible row.
+    rows: Vec<NodeId>,
+    row: usize,
+    scroll: usize,
 }
 
 impl App {
@@ -116,6 +141,10 @@ impl App {
             options: Options::default(),
             font,
             rules: Rules::builtin(),
+            mode: Mode::Map,
+            rows: Vec::new(),
+            row: 0,
+            scroll: 0,
         }
     }
 
@@ -126,6 +155,8 @@ impl App {
         self.selected = None;
         self.selected_node = None;
         self.layout = Layout::default();
+        self.rows.clear();
+        (self.row, self.scroll) = (0, 0);
     }
 
     /// Lays out the current view again and redraws the screen buffer. The
@@ -138,6 +169,15 @@ impl App {
             .or_else(|| self.layout.selectable().next());
         self.remember_selection();
         self.totals = category_totals(tree, self.options.metric);
+        if self.mode == Mode::Largest {
+            // Keep the selected row across a rescan's relayouts; after a
+            // view change, select what the map had selected or the folder
+            // just left.
+            let keep = self.rows.get(self.row).copied().or(self.selected_node);
+            self.rows = largest(tree, self.view, self.options.metric);
+            self.row = keep.and_then(|n| self.rows.iter().position(|&r| r == n)).unwrap_or(0);
+            self.scroll_to_row();
+        }
         self.compose(tree, status);
     }
 
@@ -145,6 +185,15 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if button == Button::View {
+            self.mode = if self.mode == Mode::Map { Mode::Largest } else { Mode::Map };
+            self.rows.clear();
+            (self.row, self.scroll) = (0, 0);
+            return true;
+        }
+        if self.mode == Mode::Largest {
+            return self.press_list(button, tree);
+        }
         let dir = match button {
             Button::Up => Direction::Up,
             Button::Down => Direction::Down,
@@ -152,6 +201,7 @@ impl App {
             Button::Right => Direction::Right,
             Button::Open => return self.open(tree),
             Button::Back => return self.back(tree),
+            Button::View => return false,
         };
         let Some(from) = self.selected else { return false };
         if let Some((tile, cursor)) = self.layout.step(&self.hit, SCREEN_W, from, self.cursor, dir) {
@@ -166,6 +216,22 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if self.mode == Mode::Largest {
+            if x >= MAIN.w || y < LIST_TOP {
+                return false;
+            }
+            let row = self.scroll + ((y - LIST_TOP) / ROW_H) as usize;
+            if row >= self.rows.len() || row >= self.scroll + VISIBLE_ROWS {
+                return false;
+            }
+            if row == self.row {
+                return self.open_row(tree);
+            }
+            self.row = row;
+            self.draw_list(tree);
+            self.draw_details(tree);
+            return false;
+        }
         let Some(tile) = self.layout.selectable_at(x, y) else { return false };
         if self.selected == Some(tile) {
             return self.open(tree);
@@ -180,6 +246,13 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// The selection outline: 2 px, inset by 2 px.
     pub fn selection_rect(&self) -> Option<Rect> {
+        if self.mode == Mode::Largest {
+            if self.row >= self.rows.len() {
+                return None;
+            }
+            let y = LIST_TOP + (self.row - self.scroll) as i32 * ROW_H;
+            return Some(Rect::new(2, y + 2, MAIN.w - 4, ROW_H - 4));
+        }
         let r = self.layout.tiles.get(self.selected?)?.rect;
         Some(Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4)).filter(|r| r.w > 4 && r.h > 4)
     }
@@ -204,6 +277,52 @@ impl App {
         true
     }
 
+    /// D-pad and buttons in the Largest list. × opens a folder on the map;
+    /// ○ goes up a level and stays in the list.
+    fn press_list(&mut self, button: Button, tree: &Tree) -> bool {
+        let last = self.rows.len().saturating_sub(1);
+        let row = match button {
+            Button::Up => self.row.saturating_sub(1),
+            Button::Down => (self.row + 1).min(last),
+            Button::Open => return self.open_row(tree),
+            Button::Back => {
+                self.rows.clear();
+                (self.row, self.scroll) = (0, 0);
+                return self.back(tree);
+            }
+            Button::Left | Button::Right | Button::View => return false,
+        };
+        if row != self.row {
+            self.row = row;
+            self.scroll_to_row();
+            self.draw_list(tree);
+            self.draw_details(tree);
+        }
+        false
+    }
+
+    /// × on a row: a folder opens on the map. Files have nowhere to open
+    /// until the details overlay exists.
+    fn open_row(&mut self, tree: &Tree) -> bool {
+        let Some(&id) = self.rows.get(self.row) else { return false };
+        let n = tree.node(id);
+        if n.kind != NodeKind::Dir || n.first_child == vitdirstat_core::tree::NO_NODE {
+            return false;
+        }
+        self.view = id;
+        self.selected_node = None;
+        self.mode = Mode::Map;
+        true
+    }
+
+    fn scroll_to_row(&mut self) {
+        if self.row < self.scroll {
+            self.scroll = self.row;
+        } else if self.row >= self.scroll + VISIBLE_ROWS {
+            self.scroll = self.row + 1 - VISIBLE_ROWS;
+        }
+    }
+
     fn remember_selection(&mut self) {
         let Some(i) = self.selected else { return };
         let t = &self.layout.tiles[i];
@@ -220,7 +339,9 @@ impl App {
     fn compose(&mut self, tree: &Tree, status: Status) {
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
-        self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
+        if self.mode == Mode::Map {
+            self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
+        }
 
         self.fill(Rect::new(0, HEADER_H - 1, SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(0, MAIN.bottom(), SCREEN_W as i32, 1), palette::BORDER);
@@ -228,7 +349,10 @@ impl App {
         self.fill(Rect::new(SIDEBAR.x + 1, DETAILS.bottom() - 1, SIDEBAR.w - 1, 1), palette::BORDER);
 
         self.draw_header(tree);
-        self.draw_title(tree);
+        match self.mode {
+            Mode::Map => self.draw_title(tree),
+            Mode::Largest => self.draw_list(tree),
+        }
         self.draw_details(tree);
         self.draw_legend();
         self.draw_footer(status);
@@ -236,7 +360,11 @@ impl App {
     }
 
     fn text(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
-        font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), x, y, s, style, colour)
+        self.text_on(x, y, s, style, colour, palette::BG)
+    }
+
+    fn text_on(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8, ground: u8) -> i32 {
+        font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x, y, colour, ground }, s, style)
     }
 
     fn width(&mut self, s: &str, style: Style) -> i32 {
@@ -331,17 +459,21 @@ impl App {
                     .iter()
                     .map(|s| (s.clone(), if s.style.bold { palette::FG } else { palette::FG_MUTED }))
                     .collect();
-                font::draw_spans(&mut self.pixels, SCREEN_W, self.font.as_mut(), x, y, &coloured);
+                let pen = font::Pen { x, y, colour: palette::FG, ground: palette::BG };
+                font::draw_spans(&mut self.pixels, SCREEN_W, self.font.as_mut(), pen, &coloured);
             }
         }
         self.dirty = true;
     }
 
     fn details(&self, tree: &Tree) -> Option<Details> {
-        let t = self.layout.tiles.get(self.selected?)?;
+        let kind = match self.mode {
+            Mode::Map => self.layout.tiles.get(self.selected?)?.kind,
+            Mode::Largest => TileKind::Node(*self.rows.get(self.row)?),
+        };
         let whole = tree.node(self.view).measure(self.options.metric);
         let share = |bytes: u64| format!("{} · {}", format::size(bytes), format::percent(bytes, whole));
-        Some(match t.kind {
+        Some(match kind {
             TileKind::SmallFiles { count, bytes, .. } => Details {
                 name: format!("{count} small {}", if count == 1 { "file" } else { "files" }),
                 size: share(bytes),
@@ -382,6 +514,53 @@ impl App {
         }
     }
 
+    /// The Largest list in the main area: a bar naming the folder, then
+    /// one 48 px row per item with its swatch, name, parent path and size.
+    fn draw_list(&mut self, tree: &Tree) {
+        self.fill(Rect::new(MAIN.x, MAIN.y, MAIN.w, MAIN.h), palette::BG);
+        self.fill(Rect::new(MAIN.x, LIST_TOP - 1, MAIN.w, 1), palette::BORDER);
+        let y = self.baseline(MAIN.y + (LIST_BAR_H - 1 - 22) / 2, 22.5, META);
+        let caption = "Files and folders by size";
+        let caption_x = MAIN.w - MARGIN - self.width(caption, META);
+        self.text(caption_x, y, caption, META, palette::FG_MUTED);
+        let title = format!("Largest in {}", display_name(tree, self.view));
+        let title = self.truncate(&title, META.bold(), caption_x - 16 - MARGIN);
+        self.text(MARGIN, y, &title, META.bold(), palette::FG);
+        if self.rows.is_empty() {
+            let y = self.baseline(LIST_TOP + 16, 22.5, META);
+            self.text(MARGIN, y, "Nothing here yet.", META, palette::FG_MUTED);
+            self.dirty = true;
+            return;
+        }
+        let end = (self.scroll + VISIBLE_ROWS).min(self.rows.len());
+        for i in self.scroll..end {
+            let id = self.rows[i];
+            let top = LIST_TOP + (i - self.scroll) as i32 * ROW_H;
+            let ground = if i == self.row { palette::HOVER } else { palette::BG };
+            self.fill(Rect::new(MAIN.x, top, MAIN.w, ROW_H), ground);
+            let n = tree.node(id);
+            let class = if n.is_dir() { layout::dominant_class(tree, id, self.options.metric) } else { n.class };
+            self.fill(Rect::new(MARGIN, top + (ROW_H - 12) / 2, 12, 12), palette::index_for(class));
+
+            let size = format::size(n.measure(self.options.metric));
+            let size_x = MAIN.w - MARGIN - self.width(&size, META);
+            let size_y = self.baseline(top, ROW_H as f32, META);
+            self.text_on(size_x, size_y, &size, META, palette::FG, ground);
+
+            let x = MARGIN + 12 + 12;
+            let max = MAIN.w - MARGIN - 88 - 12 - x;
+            let name = format!("{}{}", tree.name(id), if n.is_dir() { "/" } else { "" });
+            let name = self.truncate(&name, META, max);
+            let name_y = self.baseline(top + 3, 22.5, META);
+            self.text_on(x, name_y, &name, META, palette::FG, ground);
+            let parent = tree.parent(id).map(|p| tree.path(p)).unwrap_or_default();
+            let parent = self.truncate(&parent, SMALL, max);
+            let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
+            self.text_on(x, detail_y, &parent, SMALL, palette::FG_MUTED, ground);
+        }
+        self.dirty = true;
+    }
+
     /// One 36 px row per category: swatch, name and size on the device.
     fn draw_legend(&mut self) {
         let mut top = DETAILS.bottom() + 4;
@@ -404,15 +583,19 @@ impl App {
     fn draw_footer(&mut self, status: Status) {
         let y = self.baseline(MAIN.bottom() + 1 + (FOOTER_H - 1 - 22) / 2, 22.5, META);
         let mut x = MARGIN;
-        for (glyph, label) in [("×", "Open"), ("○", "Up"), ("START", "Rescan")] {
-            x = if glyph == "○" {
-                // The system's Latin face has no ring; draw one the size of a
-                // capital.
-                let r = 5;
-                self.ring(x + r, y - 6, r);
-                x + 2 * r + 1
-            } else {
-                self.text(x, y, glyph, META.bold(), palette::FG)
+        for (glyph, label) in [("×", "Open"), ("○", "Up"), ("△", "View"), ("START", "Rescan")] {
+            // The system's Latin face has neither ○ nor △; draw them the size
+            // of a capital.
+            x = match glyph {
+                "○" => {
+                    self.ring(x + 5, y - 6, 5);
+                    x + 11
+                }
+                "△" => {
+                    self.triangle(x, y, 11);
+                    x + 12
+                }
+                _ => self.text(x, y, glyph, META.bold(), palette::FG),
             };
             x = self.text(x + 6, y, label, META, palette::FG_MUTED) + 12 + 4;
         }
@@ -443,7 +626,27 @@ impl App {
                 let a = (1.0 - (d - r as f32 + 0.5).abs()).clamp(0.0, 1.0);
                 if a > 0.0 {
                     let (px, py) = ((cx + dx) as usize, (cy + dy) as usize);
-                    self.pixels[py * SCREEN_W + px] = palette::text(palette::FG, (a * 255.0) as u8);
+                    self.pixels[py * SCREEN_W + px] = palette::text(palette::FG, (a * 255.0) as u8, palette::BG);
+                }
+            }
+        }
+    }
+
+    /// A 1 px outline of an upward triangle `size` px wide, standing on
+    /// the baseline at `y`.
+    fn triangle(&mut self, x: i32, y: i32, size: i32) {
+        let s = size as f32;
+        let (l, r, top, bottom) = (x as f32 + 0.5, x as f32 + s - 0.5, y as f32 - s + 1.5, y as f32 - 0.5);
+        let apex = ((l + r) / 2.0, top);
+        let edges = [(apex, (r, bottom)), ((r, bottom), (l, bottom)), ((l, bottom), apex)];
+        for py in y - size..=y {
+            for px in x - 1..=x + size {
+                let p = (px as f32 + 0.5, py as f32 + 0.5);
+                let d = edges.iter().map(|&(a, b)| font::distance(p, a, b)).fold(f32::MAX, f32::min);
+                let a = (1.0 - d).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    self.pixels[py as usize * SCREEN_W + px as usize] =
+                        palette::text(palette::FG, (a * 255.0) as u8, palette::BG);
                 }
             }
         }
@@ -470,8 +673,30 @@ impl App {
     }
 }
 
+/// The biggest files and folders below `view`, without `view` itself or
+/// the unscanned block, at most [`LARGEST_ROWS`] of them, biggest first.
+fn largest(tree: &Tree, view: NodeId, metric: Metric) -> Vec<NodeId> {
+    let mut all = Vec::new();
+    let mut stack: Vec<NodeId> = tree.children(view).collect();
+    while let Some(id) = stack.pop() {
+        let n = tree.node(id);
+        if n.kind == NodeKind::Unscanned || n.measure(metric) == 0 {
+            continue;
+        }
+        all.push((n.measure(metric), id));
+        stack.extend(tree.children(id));
+    }
+    let by_size = |a: &(u64, NodeId), b: &(u64, NodeId)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+    if all.len() > LARGEST_ROWS {
+        all.select_nth_unstable_by(LARGEST_ROWS, by_size);
+        all.truncate(LARGEST_ROWS);
+    }
+    all.sort_unstable_by(by_size);
+    all.into_iter().map(|(_, id)| id).collect()
+}
+
 /// Bytes per category over every file in the tree.
-fn category_totals(tree: &Tree, metric: vitdirstat_core::Metric) -> [u64; 7] {
+fn category_totals(tree: &Tree, metric: Metric) -> [u64; 7] {
     let mut totals = [0u64; 7];
     for id in 0..tree.len() as NodeId {
         let n = tree.node(id);

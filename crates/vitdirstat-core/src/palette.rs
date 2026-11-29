@@ -6,8 +6,8 @@
 //! first, with the step colour itself at [`MID_LEVEL`]. A category has one
 //! step for its plain colour and one per subtype, so Games takes 8 steps and
 //! Other 1: 35 steps and 210 entries in all. From 226, [`TEXT_LEVELS`]
-//! - 1 partial shades each of the foreground and the muted text colour
-//! over the background, for antialiased text.
+//! - 1 partial shades each of the foreground and the muted text colour,
+//! over the background and then over [`HOVER`], for antialiased text.
 
 use crate::rules::{Category, Classification};
 
@@ -17,6 +17,8 @@ pub const FG_MUTED: u8 = 2;
 pub const BORDER: u8 = 3;
 pub const CARD: u8 = 4;
 pub const GREYED: u8 = 5;
+/// The selected row in a list.
+pub const HOVER: u8 = 6;
 /// The "not scanned yet" block.
 pub const UNSCANNED: u8 = 7;
 
@@ -106,17 +108,19 @@ pub const TEXT_LEVELS: u8 = 8;
 const TEXT_FIRST: u8 = END as u8;
 
 /// The palette index for text in `colour` ([`FG`] or [`FG_MUTED`]) at
-/// glyph coverage `alpha`, over the background. Other colours draw solid
-/// wherever coverage is over half.
-pub fn text(colour: u8, alpha: u8) -> u8 {
+/// glyph coverage `alpha`, over `ground` ([`BG`] or [`HOVER`]). Other
+/// colours draw solid wherever coverage is over half.
+pub fn text(colour: u8, alpha: u8, ground: u8) -> u8 {
     let level = ((alpha as u32 * TEXT_LEVELS as u32 + 127) / 255) as u8;
     if level == 0 {
-        return BG;
+        return ground;
     }
-    let ramp = match colour {
-        FG => 0,
-        FG_MUTED => 1,
-        _ => return if alpha >= 128 { colour } else { BG },
+    let ramp = match (colour, ground) {
+        (FG, HOVER) => 2,
+        (FG_MUTED, HOVER) => 3,
+        (FG, _) => 0,
+        (FG_MUTED, _) => 1,
+        _ => return if alpha >= 128 { colour } else { ground },
     };
     if level >= TEXT_LEVELS { colour } else { TEXT_FIRST + ramp * (TEXT_LEVELS - 1) + level - 1 }
 }
@@ -141,11 +145,12 @@ pub fn dark() -> [u32; 256] {
     p[BORDER as usize] = 0x333333;
     p[CARD as usize] = 0x151515;
     p[GREYED as usize] = 0x262626;
+    p[HOVER as usize] = 0x2a2a2a;
     p[UNSCANNED as usize] = 0x2a2a2a;
-    for (ramp, colour) in [FG, FG_MUTED].into_iter().enumerate() {
+    for (ramp, (colour, ground)) in [(FG, BG), (FG_MUTED, BG), (FG, HOVER), (FG_MUTED, HOVER)].into_iter().enumerate() {
         for level in 1..TEXT_LEVELS {
             let t = level as f32 / TEXT_LEVELS as f32;
-            p[(TEXT_FIRST + ramp as u8 * (TEXT_LEVELS - 1) + level - 1) as usize] = mix(p[BG as usize], p[colour as usize], t);
+            p[(TEXT_FIRST + ramp as u8 * (TEXT_LEVELS - 1) + level - 1) as usize] = mix(p[ground as usize], p[colour as usize], t);
         }
     }
     for (c, &base) in DARK_CATEGORY.iter().enumerate() {
@@ -360,20 +365,24 @@ mod tests {
     #[test]
     fn text_ramps_blend_over_the_background() {
         let p = dark();
-        assert_eq!(text(FG, 0), BG);
-        assert_eq!(text(FG, 255), FG);
-        assert_eq!(text(FG_MUTED, 255), FG_MUTED);
-        assert_eq!(text(BORDER, 200), BORDER);
-        assert_eq!(text(BORDER, 20), BG);
-        let half = text(FG, 128);
+        assert_eq!(text(FG, 0, BG), BG);
+        assert_eq!(text(FG, 255, BG), FG);
+        assert_eq!(text(FG_MUTED, 255, BG), FG_MUTED);
+        assert_eq!(text(BORDER, 200, BG), BORDER);
+        assert_eq!(text(BORDER, 20, BG), BG);
+        let half = text(FG, 128, BG);
         assert!(category_of(half).is_none() && half as usize >= END);
         assert_eq!(p[half as usize], 0x878787);
-        let muted = text(FG_MUTED, 128);
+        let muted = text(FG_MUTED, 128, BG);
         assert_ne!(muted, half);
-        assert!((text(FG_MUTED, 250) as usize) < 256 && text(FG_MUTED, 254) == FG_MUTED);
+        assert!((text(FG_MUTED, 250, BG) as usize) < 256 && text(FG_MUTED, 254, BG) == FG_MUTED);
+        let over = text(FG, 128, HOVER);
+        assert_eq!(p[over as usize], 0x959595);
+        assert_eq!(text(FG_MUTED, 0, HOVER), HOVER);
+        assert!(over as usize + 7 < 256 && text(FG_MUTED, 128, HOVER) as usize >= END + 21);
         let mut last = 0;
         for a in 0..=255u8 {
-            let i = text(FG, a);
+            let i = text(FG, a, BG);
             let luma = p[i as usize] & 0xff;
             assert!(luma >= last);
             last = luma;
