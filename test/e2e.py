@@ -413,6 +413,9 @@ def main():
     ap.add_argument("--vpk", default=VPK)
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "vitdirstat-e2e"))
     ap.add_argument("--usb", action="store_true", help="run the USB mode suite (test/e2e_usb.py) against a usb-stub build")
+    # Off by default: it uploads a folder to uma0 and deletes it afterwards, and
+    # deletes on the Vita need Liam's OK.
+    ap.add_argument("--stress", action="store_true", help="also run the stress section, which uploads and then deletes uma0:VitDirStat-stress")
     args = ap.parse_args()
     if args.usb:
         import e2e_usb
@@ -546,7 +549,8 @@ def main():
     e2e_ftp.section(s, h, log)
     spam_section(s, h, log, args.seed)
     crash_section(s, h, log, args.seed)
-    stress_section(s, h, log)
+    if args.stress:
+        stress_section(s, h, log)
 
     listing = vita("ls", REPORTS, check=False)
     today = re.findall(r"(\d{4}-\d{2}-\d{2})\.md", listing)
