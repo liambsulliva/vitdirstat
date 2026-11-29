@@ -359,7 +359,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - "Tailnet offline.": `GET /node` reports the tailnet down.
   - "FTP is running on Wi-Fi.": one FTP session runs at a time, and the Wi-Fi row greys with "FTP is running over Tailnet." the same way.
   - "Port 21 can't go over Tailnet.": the daemon only forwards ports from 1024 up.
-- Either start row reads "FTP is starting." while a start is under way. The server starts on its own thread, so the dialog opens at once and reads "Starting…" until the address and PIN are ready.
+- Either start row reads "Wait for FTP to start." while a start is under way. The server starts on its own thread, so the dialog opens at once and reads "Starting…" until the address and PIN are ready.
 - Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
 - The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name) and the line "Only devices on your tailnet can reach this address." The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
 - The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.

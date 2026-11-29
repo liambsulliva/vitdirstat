@@ -194,7 +194,7 @@ pub(super) fn note(app: &App, item: MenuItem) -> Option<String> {
 /// Why a row can't start now, as the line under it says.
 fn blocked(app: &App, item: MenuItem) -> Option<&'static str> {
     match item {
-        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some("FTP is starting."),
+        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some("Wait for FTP to start."),
         MenuItem::Ftp if running(app) == Some(Via::Tailnet) => Some("FTP is running over Tailnet."),
         MenuItem::Tailnet => match (running(app), app.connect.tailnet) {
             (Some(Via::Tailnet), _) => None,
@@ -725,7 +725,7 @@ mod tests {
         assert!(app.trace(&tree).contains("ftp=pending"));
         app.press(Button::Back, &tree);
         pick_item(&mut app, &tree, MenuItem::Ftp);
-        assert_eq!(app.toast.as_deref(), Some("FTP is starting."));
+        assert_eq!(app.toast.as_deref(), Some("Wait for FTP to start."));
         assert!(requests(&mut app).is_empty());
     }
 
