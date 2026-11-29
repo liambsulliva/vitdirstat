@@ -179,6 +179,10 @@ Signals the default rules use (details and sources in `docs/research.md`):
 2. Attribute by path: `app`, `patch`, `appmeta`, `rePatch`, `reAddcont`, `addcont`, `psm`, `cache`, `license` and `grw0` folders named `<TID>` go to that title.
 3. Saves map through `INSTALL_DIR_SAVEDATA` (or the title ID) and its `_ADD_x` variants. A save claimed by no title is an orphan save.
 4. `ux0:data/<folder>` matches through the editable table, then a folder named after an installed title ID, then a fuzzy match on title names with a confidence score. Anything left is "unowned data".
+   - The name match also accepts the title's name with a suffix (`starfox_old_20260101`, 90%) and a folder that starts with a homebrew title ID's letters (`abcd_vita` for ABCD00001, 85%), or that those letters start with (`wxy` for WXYZ00001, 70%). Matches under 50% don't count.
+   - Data owned by an installed title takes that title's class, unless a more specific rule (ROMs, savestates) already claimed it.
+   - A homebrew title whose data folder is at least 64 MiB and bigger than its app folder counts as a port (Games › Ports), with its data. Ports ship a small eboot and load the game from ux0:data.
+   - Owners are worked out after each scan, from every app's `param.sfo`, and saved with the cache. Folders no rule claims, such as `ux0:app` and `ux0:data` themselves, read "Mixed, mostly <largest category>". The CSV's owner column names the title or data-table owner.
 5. A title in app.db or gro0 with no `ux0:app` folder is a game card title; its update and saves are not orphans.
 
 ## Scanning

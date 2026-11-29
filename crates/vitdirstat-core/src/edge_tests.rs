@@ -115,7 +115,7 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
 fn reports(tree: &Tree) -> (String, Vec<Vec<String>>) {
     let d = [DeviceScan { tree, total: 1 << 40, free: 1 << 30 }];
     let md = report::markdown(&d, "2026-11-28", Metric::Allocated);
-    let csv = parse_csv(&report::csv(&d, Metric::Allocated));
+    let csv = parse_csv(&report::csv(&d, Metric::Allocated, &|_| String::new()));
     (md, csv)
 }
 

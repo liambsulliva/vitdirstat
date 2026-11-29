@@ -1203,6 +1203,12 @@ impl App {
                 // A device's own folder has no category of its own.
                 let category = match sub {
                     _ if is_device(tree, id) => "Storage device".to_string(),
+                    // A folder no rule claims, such as ux0:app, holds a mix;
+                    // name what most of it is, as the mockup does.
+                    _ if n.is_dir() && c.category_rule.is_none() => {
+                        let (most, _) = Classification::unpack(self.classes.class(id));
+                        format!("Mixed, mostly {}", most.name())
+                    }
                     Some(s) => format!("{} › {}", cat.name(), cat.subtype_name(s)),
                     None => cat.name().to_string(),
                 };

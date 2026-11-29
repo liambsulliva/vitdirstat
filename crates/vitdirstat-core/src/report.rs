@@ -58,8 +58,8 @@ pub fn markdown(devices: &[DeviceScan], date: &str, metric: Metric) -> String {
 }
 
 /// Every file on every device: path, size in bytes, category, subtype and
-/// owner. Owners aren't worked out yet, so that column is empty.
-pub fn csv(devices: &[DeviceScan], metric: Metric) -> String {
+/// owner, which `owner` names for a path (empty when nobody owns it).
+pub fn csv(devices: &[DeviceScan], metric: Metric, owner: &dyn Fn(&str) -> String) -> String {
     let mut out = String::from("path,size,category,subtype,owner\n");
     for d in devices {
         let tree = d.tree;
@@ -70,7 +70,8 @@ pub fn csv(devices: &[DeviceScan], metric: Metric) -> String {
             }
             let (cat, sub) = Classification::unpack(n.class);
             let subtype = sub.map_or("", |s| cat.subtype_name(s));
-            let _ = writeln!(out, "{},{},{},{},", field(&tree.path(id)), n.measure(metric), cat.name(), field(subtype));
+            let path = tree.path(id);
+            let _ = writeln!(out, "{},{},{},{},{}", field(&path), n.measure(metric), cat.name(), field(subtype), field(&owner(&path)));
         }
     }
     out
@@ -148,11 +149,14 @@ mod tests {
     #[test]
     fn csv_has_one_quoted_row_per_file() {
         let tree = scanned();
-        let csv = csv(&[DeviceScan { tree: &tree, total: 0, free: 0 }], Metric::Logical);
+        let csv = csv(&[DeviceScan { tree: &tree, total: 0, free: 0 }], Metric::Logical, &|p| {
+            if p.starts_with("ux0:app/") { "Some Game".into() } else { String::new() }
+        });
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines[0], "path,size,category,subtype,owner");
         assert_eq!(lines.len(), 5);
         assert!(csv.contains("\"ux0:data/odd, \"\"name\"\".bin\",1000,"), "{csv}");
-        assert!(csv.contains("ux0:music/a.mp3,3000000,Media,Music,"));
+        assert!(csv.contains("ux0:music/a.mp3,3000000,Media,Music,\n"));
+        assert!(csv.contains("ux0:app/PCSE00001/eboot.bin,5000000,") && csv.contains(",Some Game\n"));
     }
 }

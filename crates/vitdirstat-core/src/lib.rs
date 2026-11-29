@@ -8,6 +8,7 @@ pub mod format;
 pub mod journal;
 pub mod layout;
 pub mod owner;
+pub mod ownership;
 pub mod palette;
 pub mod pattern;
 pub mod report;

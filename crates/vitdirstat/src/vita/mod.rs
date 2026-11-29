@@ -16,6 +16,7 @@ use sdl2::rect::Rect as SdlRect;
 use vitasdk_sys::{SceRtcTick, sceRtcConvertUtcToLocalTime, sceRtcGetCurrentTick};
 use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
 use vitdirstat_core::snapshot::{self, Meta};
+use vitdirstat_core::ownership;
 use vitdirstat_core::report::{self, DeviceScan};
 use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
 
@@ -293,6 +294,31 @@ fn scan(device: &Device) {
         s.scanned_at = now;
         (s.tree.clone(), Meta { total: s.usage.total, free: s.usage.free, scanned_at: now })
     };
+    // Owners: who each app folder and ux0:data folder belongs to, worked
+    // out on the copy so the frontend keeps drawing meanwhile, then copied
+    // back and saved with the cache.
+    let mut tree = tree;
+    let owned = Instant::now();
+    let titles = ownership::read_titles(&tree, &mut |p| std::fs::read(p).ok());
+    let changes = ownership::reclassify(&tree, &rules, &titles, Metric::Allocated);
+    for &(id, class) in &changes {
+        tree.node_mut(id).class = class;
+    }
+    {
+        let mut s = lock(&device.scan);
+        for &(id, class) in &changes {
+            if (id as usize) < s.tree.len() {
+                s.tree.node_mut(id).class = class;
+            }
+        }
+    }
+    log!(
+        "{} owners: {} titles, {} classes changed in {} ms",
+        device.name,
+        titles.titles().len(),
+        changes.len(),
+        owned.elapsed().as_millis()
+    );
     let bytes = snapshot::encode(&tree, &meta);
     drop(tree);
     if let Some(message) = save_cache(device, &bytes) {
@@ -666,7 +692,12 @@ fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
     let date = format::iso_date(now.saturating_add_signed(utc_offset));
     let list: Vec<DeviceScan> = copies.iter().map(|(t, u)| DeviceScan { tree: t, total: u.total, free: u.free }).collect();
     let md = report::markdown(&list, &date, Metric::Allocated);
-    let csv = report::csv(&list, Metric::Allocated);
+    let rules = Rules::builtin();
+    let titles: Vec<_> = copies.iter().map(|(t, _)| ownership::read_titles(t, &mut |p| std::fs::read(p).ok())).collect();
+    let owner = |path: &str| {
+        titles.iter().map(|t| ownership::owner_name(path, t, &rules)).find(|n| !n.is_empty()).unwrap_or_default()
+    };
+    let csv = report::csv(&list, Metric::Allocated, &owner);
     let base = format!("{REPORTS_DIR}/{date}");
     let written = std::fs::create_dir_all(REPORTS_DIR)
         .and_then(|()| store::write(&mut store::Disk, &format!("{base}.md"), md.as_bytes()))

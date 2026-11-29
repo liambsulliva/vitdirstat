@@ -127,7 +127,7 @@ explain = "Adrenaline boots the PSP firmware from these files. Without them Adre
 
 [[rule]]
 id = "managed"
-path = ["{dev}:app/**", "{dev}:appmeta/**", "{dev}:psm/**", "{dev}:theme/**"]
+path = ["{dev}:app/*/**", "{dev}:appmeta/**", "{dev}:psm/**", "{dev}:theme/**"]
 protection = "managed"
 
 # Cruft. These come early so a leftover installer inside another folder
@@ -180,41 +180,41 @@ protection = "caution"
 
 [[rule]]
 id = "app-bubble"
-path = "{dev}:app/**"
+path = "{dev}:app/*/**"
 owner = "bubble"
 category = "apps"
 subtype = "bubble"
 
 [[rule]]
 id = "app-system"
-path = "{dev}:app/**"
+path = "{dev}:app/*/**"
 title_id = 'NPXS\d{5}'
 category = "system"
 subtype = "files"
 
 [[rule]]
 id = "app-first-party"
-path = "{dev}:app/**"
+path = "{dev}:app/*/**"
 title_id = 'PCSI\d{5}'
 category = "apps"
 
 [[rule]]
 id = "retail"
-path = ["{dev}:app/**", "{dev}:patch/**", "{dev}:addcont/**", "{dev}:appmeta/**", "{dev}:rePatch/**", "{dev}:reAddcont/**", "gro0:**"]
+path = ["{dev}:app/*/**", "{dev}:patch/**", "{dev}:addcont/**", "{dev}:appmeta/**", "{dev}:rePatch/**", "{dev}:reAddcont/**", "gro0:**"]
 title_id = ['PCS[A-H]\d{5}', 'V[CL](JS|JM|AS)\d{5}']
 category = "games"
 subtype = "vita"
 
 [[rule]]
 id = "app-retail-owner"
-path = "{dev}:app/**"
+path = "{dev}:app/*/**"
 owner = ["retail", "game-card"]
 category = "games"
 subtype = "vita"
 
 [[rule]]
 id = "app-homebrew"
-path = "{dev}:app/**"
+path = "{dev}:app/*/**"
 category = "apps"
 subtype = "homebrew"
 
@@ -358,7 +358,7 @@ subtype = "pictures"
 
 [[rule]]
 id = "data-unowned"
-path = "{dev}:data/**"
+path = "{dev}:data/*/**"
 category = "apps"
 subtype = "data"
 

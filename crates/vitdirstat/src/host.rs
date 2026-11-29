@@ -41,6 +41,10 @@ pub fn run() {
         walker.run(&mut StdSource, &mut tree, Some(&rules));
         tree.sort_children(Metric::Allocated);
         log!("scanned {root}: {} nodes, {} dirs, {} errors", tree.len(), walker.dirs_read(), walker.errors());
+        let titles = vitdirstat_core::ownership::read_titles(&tree, &mut |p| std::fs::read(p).ok());
+        for (id, class) in vitdirstat_core::ownership::reclassify(&tree, &rules, &titles, Metric::Allocated) {
+            tree.node_mut(id).class = class;
+        }
         tree
     };
     if std::env::args().any(|a| a == "--bench") {

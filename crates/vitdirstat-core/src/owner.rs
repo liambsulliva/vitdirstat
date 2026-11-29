@@ -261,23 +261,49 @@ fn attribute_data(folder: &str, table: &TitleTable, data: &[DataEntry]) -> Attri
         return Attribution::title(&t.id, Part::Data, table);
     }
     let f = normalise(folder);
-    let best = table
-        .titles()
-        .iter()
-        .filter_map(|t| {
-            let n = normalise(&t.name);
-            let (short, long) = if f.len() <= n.len() { (&f, &n) } else { (&n, &f) };
-            if short.len() < 3 || !long.contains(short.as_str()) {
-                return None;
-            }
-            let score = (short.len() * 95 / long.len()) as u8;
-            Some((score, t))
-        })
-        .max_by_key(|(score, _)| *score);
+    let best = table.titles().iter().filter_map(|t| Some((data_score(&f, t)?, t))).max_by_key(|(score, _)| *score);
     match best {
         Some((score, t)) => Attribution { confidence: score, ..Attribution::title(&t.id, Part::Data, table) },
         None => Attribution::unowned(Part::Data),
     }
+}
+
+/// How sure a match between a normalised `ux0:data` folder name and a title
+/// is, or `None` for no match. Ports name their folders after the game
+/// (`starfox`, `starfox_old_20260101`) or after their title ID's letters
+/// (`abcd_vita` for ABCD00001), so both count.
+fn data_score(f: &str, t: &Title) -> Option<u8> {
+    let n = normalise(&t.name);
+    let mut score = None;
+    if n.len() >= 4 && f == n {
+        score = Some(100);
+    } else if n.len() >= 4 && f.starts_with(n.as_str()) {
+        // The game's name with a suffix: a version, a date or "-iso".
+        score = Some(90);
+    } else {
+        let (short, long) = if f.len() <= n.len() { (f, n.as_str()) } else { (n.as_str(), f) };
+        if short.len() >= 3 && long.contains(short) {
+            score = Some((short.len() * 95 / long.len()) as u8);
+        }
+    }
+    // The letters a homebrew title ID starts with, such as "abcd".
+    let letters: String = t.id.chars().take_while(|c| c.is_ascii_alphabetic()).flat_map(char::to_lowercase).collect();
+    if letters.len() >= 3 && !is_retail_prefix(&letters) {
+        let by_id = if f.starts_with(letters.as_str()) {
+            Some(85)
+        } else if f.len() >= 3 && letters.starts_with(f) {
+            Some(70)
+        } else {
+            None
+        };
+        score = score.max(by_id);
+    }
+    score
+}
+
+/// Retail and system title ID letters, which say nothing about a folder.
+fn is_retail_prefix(letters: &str) -> bool {
+    ["pcs", "npx", "vcjs", "vljs", "vcas", "vlas"].iter().any(|p| letters.starts_with(p))
 }
 
 fn normalise(s: &str) -> String {
