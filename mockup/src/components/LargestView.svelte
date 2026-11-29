@@ -16,7 +16,7 @@
 			const key = d.libTitle?.[id];
 			const title = key ? app.model.titles.get(key) : undefined;
 			const label = app.label(d.cls.cat[id], d.cls.sub[id]);
-			return title?.titleId ? `${label} · ${title.titleId}` : label;
+			return title?.titleId ? `${label}, ${title.titleId}` : label;
 		}
 		const src = app.source(id);
 		if (src !== NO_NODE && d.tab === 'library')

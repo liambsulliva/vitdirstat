@@ -1,12 +1,5 @@
 <script lang="ts">
-	import {
-		NO_NODE,
-		RULE_NONE,
-		dominantCategory,
-		formatCount,
-		formatShare,
-		formatSize
-	} from '../core';
+	import { NO_NODE, formatCount, formatShare, formatSize } from '../core';
 	import { app } from '../lib/app.svelte';
 	import { noteSentence } from '../lib/explain';
 	import Legend from './Legend.svelte';
@@ -41,15 +34,12 @@
 		const tree = d.tree;
 		const isFreed = app.isFreed(id);
 		const size = d.sizes.value[id];
-		let category = app.label(d.cls.cat[id], d.cls.sub[id]);
-		if (tree.isDir[id] && d.cls.rule[id] === RULE_NONE && d.libKind === null) {
-			category = `Mixed, mostly ${app.categoryNames[dominantCategory(d.live, id, d.cls.cat[id])]}`;
-		}
+		const category = app.categoryOf(id);
 		const ownerKey = d.cls.owner[id];
 		const title = ownerKey ? app.model.titles.get(ownerKey) : undefined;
 		const confidence = d.cls.confidence[id];
 		const owner = title
-			? `${title.name}${title.titleId ? ` · ${title.titleId}` : ''}${confidence > 0 && confidence < 0.99 ? ` · ${Math.round(confidence * 100)}% match` : ''}`
+			? `${title.name}${title.titleId ? `, ${title.titleId}` : ''}${confidence > 0 && confidence < 0.99 ? `, ${Math.round(confidence * 100)}% match` : ''}`
 			: null;
 		return {
 			name: tree.name[id],

@@ -796,14 +796,23 @@ impl App {
         self.panel = Some(panel);
         self.fill(panel, palette::BORDER);
         self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
-        let header = match self.details(tree) {
-            Some(d) => format!("{} · {}", d.name, d.size.split(" (").next().unwrap_or("")) + &format!(" · {}", d.category),
-            None => "Menu".to_string(),
+        // Name in bold, then size and category in muted text, spaced apart with no separator.
+        let (name, detail) = match self.details(tree) {
+            Some(d) => (d.name.clone(), vec![d.size.split(" (").next().unwrap_or("").to_string(), d.category.clone()]),
+            None => ("Menu".to_string(), Vec::new()),
         };
         let (x, w) = (panel.x + 1 + 20, panel.w - 2 - 40);
-        let header = self.truncate(&header, META.bold(), w);
+        let name = self.truncate(&name, META.bold(), w);
         let y = self.baseline(panel.y + 1 + 12, 22.5, META.bold());
-        self.text(x, y, &header, META.bold(), palette::FG);
+        let mut end = self.text(x, y, &name, META.bold(), palette::FG);
+        for part in &detail {
+            let room = x + w - end - 12;
+            if room <= 0 {
+                break;
+            }
+            let part = self.truncate(part, META, room);
+            end = self.text(end + 12, y, &part, META, palette::FG_MUTED);
+        }
         self.fill(Rect::new(panel.x + 1, panel.y + 1 + MENU_HEADER_H - 1, panel.w - 2, 1), palette::BORDER);
         let scanning = self.status.progress.is_some();
         let mut top = panel.y + 1 + MENU_HEADER_H;
@@ -1253,7 +1262,7 @@ impl App {
         let total = self.rows.iter().fold(0u64, |a, &id| a.saturating_add(tree.node(id).measure(self.options.metric)));
         let count = format!("{} {}", self.rows.len(), if self.rows.len() == 1 { "item" } else { "items" });
         let (title, caption) = if marked {
-            ("Marked in Folders".to_string(), format!("{count} · {}", format::size(total)))
+            ("Marked in Folders".to_string(), format!("{count}, {}", format::size(total)))
         } else {
             (format!("Largest in {}", display_name(tree, self.view)), "Files and folders by size".to_string())
         };
@@ -1308,7 +1317,7 @@ impl App {
                 let path = tree.path(id);
                 let c = self.classify(&path, n.is_dir());
                 match self.note(&c) {
-                    Some(("Caution.", text)) => format!("{path} · {text}"),
+                    Some(("Caution.", text)) => format!("{path}. {text}"),
                     _ => path,
                 }
             } else {

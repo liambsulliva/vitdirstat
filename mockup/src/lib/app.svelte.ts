@@ -3,6 +3,8 @@ import {
 	CATEGORIES,
 	CATEGORY_COUNT,
 	DEFAULT_RULES,
+	RULE_NONE,
+	dominantCategory,
 	FLAG_PLACEHOLDER,
 	FLAG_VIRTUAL,
 	LayoutCache,
@@ -691,6 +693,14 @@ class App {
 
 	label(cat: number, sub: number): string {
 		return categoryLabel(this.categoryNames, cat, sub);
+	}
+
+	/** A node's category as the sidebar shows it: folders no rule claims read "Mixed, mostly …". */
+	categoryOf(id: NodeId): string {
+		const d = this.data;
+		if (d.tree.isDir[id] && d.cls.rule[id] === RULE_NONE && d.libKind === null)
+			return `Mixed, mostly ${this.categoryNames[dominantCategory(d.live, id, d.cls.cat[id])]}`;
+		return this.label(d.cls.cat[id], d.cls.sub[id]);
 	}
 
 	note(id: NodeId) {

@@ -14,17 +14,22 @@
 		return app.menuItems(overlay);
 	});
 	const header = $derived.by(() => {
+		void app.version;
 		const id = overlay.target;
-		if (id === NO_NODE) return app.marks[app.tab].size > 0 ? 'Marked items' : 'Menu';
+		if (id === NO_NODE)
+			return { name: app.marks[app.tab].size > 0 ? 'Marked items' : 'Menu', detail: [] };
 		const d = app.data;
-		return `${d.tree.name[id]} · ${formatSize(d.sizes.value[id])} · ${app.label(d.cls.cat[id], d.cls.sub[id])}`;
+		return {
+			name: d.tree.name[id],
+			detail: [formatSize(d.sizes.value[id]), app.categoryOf(id)]
+		};
 	});
 	const choices = $derived(app.deviceChoices());
 	const status = $derived.by(() => {
 		void app.version;
 		if (app.device === 'all') return 'All devices';
 		const dev = app.model.device(app.device);
-		return dev ? `${dev.device} · ${formatSize(dev.free)} free` : '';
+		return dev ? `${dev.device}, ${formatSize(dev.free)} free` : '';
 	});
 	let rows: HTMLElement[] = $state([]);
 
@@ -81,7 +86,14 @@
 <Panel label="Start menu" width={760}>
 	<div class="grid min-h-0 flex-1 grid-cols-[1fr_320px] grid-rows-[minmax(0,1fr)]">
 		<div class="flex min-h-0 flex-col">
-			<p class="shrink-0 truncate border-b border-line px-5 py-3 text-meta font-bold">{header}</p>
+			<p
+				class="flex shrink-0 items-baseline gap-3 truncate border-b border-line px-5 py-3 text-meta"
+			>
+				<span class="truncate font-bold">{header.name}</span>
+				{#each header.detail as part (part)}
+					<span class="shrink-0 text-muted">{part}</span>
+				{/each}
+			</p>
 			<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 				{#each items.context as item, i (item.id)}
 					{@render row(item, i)}

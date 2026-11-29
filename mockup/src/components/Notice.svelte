@@ -19,7 +19,7 @@
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{app.tree().name[target]} is locked</h2>
 			<p class="text-body leading-snug"><span class="font-bold">{note.lead}</span> {note.text}</p>
 			<p class="text-meta text-muted">
-				{note.category}{#if note.rule}&nbsp;· rule <code>{note.rule}</code>{/if}
+				{note.category}{#if note.rule}, rule <code>{note.rule}</code>{/if}
 			</p>
 			{#if note.holds}
 				<p class="text-small break-all text-muted">Contains {note.holds}</p>

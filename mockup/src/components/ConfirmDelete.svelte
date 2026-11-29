@@ -40,8 +40,8 @@
 			Delete {formatCount(rows.length, 'item', 'items')}
 		</h2>
 		<p class="text-meta text-muted">
-			{warnings > 0 ? `${formatCount(warnings, 'warning', 'warnings')} · ` : ''}There is no undo.
-			The Vita has no trash.
+			{warnings > 0 ? `${formatCount(warnings, 'warning', 'warnings')}. ` : ''}There is no undo. The
+			Vita has no trash.
 		</p>
 	</div>
 	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
@@ -64,7 +64,7 @@
 	<div class="flex shrink-0 flex-col gap-2 border-t border-line px-6 pt-3 pb-3">
 		<HoldBar
 			label="Hold × to delete"
-			detail="{formatSize(total)} · {(app.holdMs / 1000).toFixed(1)} s"
+			detail="{formatSize(total)}, {(app.holdMs / 1000).toFixed(1)} s"
 			isFocused
 		/>
 		<p class="text-meta text-muted"><span class="font-bold text-fg">○</span> Cancel</p>

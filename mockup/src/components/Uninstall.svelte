@@ -59,7 +59,7 @@
 								</span>{/if}
 						</span>
 						<span class="truncate text-small text-muted">
-							{row.detail}{row.confidence !== null ? ` · ${matchLabel(row.confidence)}` : ''}
+							{row.detail}{row.confidence !== null ? `, ${matchLabel(row.confidence)}` : ''}
 						</span>
 					</span>
 					<span class="shrink-0 text-meta tabular-nums">{formatSize(row.size)}</span>
@@ -75,7 +75,7 @@
 		>
 			<HoldBar
 				label="Hold × to uninstall"
-				detail="{formatSize(total)} · {(app.holdMs / 1000).toFixed(1)} s"
+				detail="{formatSize(total)}, {(app.holdMs / 1000).toFixed(1)} s"
 				isFocused={overlay.index === overlay.rows.length}
 			/>
 		</div>

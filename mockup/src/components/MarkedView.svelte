@@ -14,7 +14,7 @@
 		const note = app.note(id);
 		const src = app.source(id);
 		const path = src >= 0 ? app.model.tree.path(src) : app.tree().path(id);
-		return note.level === 'caution' ? `${path} · ${note.text}` : path;
+		return note.level === 'caution' ? `${path}. ${note.text}` : path;
 	}
 
 	function handleSelect(i: number) {
@@ -30,7 +30,7 @@
 	>
 		<span class="font-bold">Marked in {tabName}</span>
 		<span class="text-muted">
-			{formatCount(rows.length, 'item', 'items')} · {formatSize(total)}
+			{formatCount(rows.length, 'item', 'items')}, {formatSize(total)}
 		</span>
 	</div>
 	{#if rows.length === 0}

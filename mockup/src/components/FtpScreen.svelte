@@ -34,7 +34,7 @@
 			</div>
 			{#if ftp.pin}
 				<div class="flex flex-col gap-1.5">
-					<p class="text-small text-muted">PIN, as the password, with any user name</p>
+					<p class="text-small text-muted">PIN, as the password, with any username</p>
 					<div class="flex gap-2" aria-label="PIN {ftp.pin.split('').join(' ')}">
 						{#each ftp.pin.split('') as digit, i (i)}
 							<span

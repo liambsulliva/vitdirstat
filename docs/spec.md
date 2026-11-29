@@ -228,7 +228,7 @@ The PSTV gets the same button map without touch.
 ### Start menu
 
 ```
-┌ gtasa · 2.41 GB · Games › Ports ─────┐
+┌ gtasa  2.41 GB  Games › Ports ───────┐
 │ Details                              │
 │ Mark for deletion                    │
 │ Delete…  /  Uninstall…               │
@@ -312,7 +312,7 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 - Starting it opens a small dialog with the address and the PIN, one digit per box. The boxes have a 1 px border in the divider colour (`--border`, the mockup's `border-line`) with square corners; the Vita port uses the same palette entry. × closes the dialog and the server keeps running in the background while the rest of the app works as usual.
 - While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" and says how many clients get disconnected and how many transfers stop. Stop ends it; Keep running leaves it.
 - With Wi-Fi off, the dialog says "Connect to Wi-Fi first" and nothing starts. In open mode the dialog shows the warning in place of the PIN.
-- A random 6-digit PIN, new each session, is the password, with any user name. Open mode (no PIN, like VitaShell) is a setting.
+- A random 6-digit PIN, new each session, is the password, with any username. Open mode (no PIN, like VitaShell) is a setting.
 - The root lists the devices. A device the computer has over USB isn't listed. Uploads go to a temporary name and are renamed on success; a dropped upload leaves no partial file.
 - The power tick keeps the Vita awake while FTP runs.
 - Proposal, not yet approved by Liam: a footer item, "FTP <address>", shows while the server runs and reopens the dialog when tapped. "USB <device>" shows the same way while USB mode runs.

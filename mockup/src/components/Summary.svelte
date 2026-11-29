@@ -10,7 +10,7 @@
 	let { overlay }: SummaryProps = $props();
 
 	const counts = $derived(
-		overlay.sections.map((s) => `${s.rows.length} ${s.heading.toLowerCase()}`).join(' · ')
+		overlay.sections.map((s) => `${s.rows.length} ${s.heading.toLowerCase()}`).join(', ')
 	);
 	const choices = $derived.by(() => {
 		const r = overlay.recovery;
