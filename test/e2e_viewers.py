@@ -159,40 +159,6 @@ def sweep_map(s, h, log, target, width=10, rows=10):
     return False
 
 
-# The map area in screen pixels (app.rs MAP).
-MAP_X0, MAP_Y0, MAP_X1, MAP_Y1 = 24, 92, 676, 496
-
-
-def tap_scan(s, h, log, target, step=14):
-    """Taps a grid over the map, a row at a time from the bottom (where the
-    small tiles are), until `target` is selected. A second tap on the
-    selected tile would open it; ○ undoes that."""
-    view = s.state.get("view")
-    for y in range(MAP_Y1 - step // 2, MAP_Y0, -step):
-        xs = list(range(MAP_X0 + step // 2, MAP_X1, step))
-        for x in xs:
-            h.tap(x, y)
-        lines = []
-        for _ in range(20):
-            lines = ui_lines(log)
-            if len(lines) >= log.seen + len(xs):
-                break
-        new = [fields(l) for l in lines[log.seen:log.seen + len(xs)]]
-        log.seen += len(new)
-        if new:
-            s.state = new[-1]
-        if s.state.get("view") != view:
-            h.press("circle")
-            state(s, h, log)
-        for i, f in enumerate(new):
-            if f.get("selected") == target and f.get("view") == view:
-                if s.state.get("selected") != target:
-                    h.tap(xs[i], y)
-                    state(s, h, log)
-                return s.state.get("selected") == target
-    return False
-
-
 def goto(s, h, log, path):
     """Opens each folder on the way to `path` from the map, then selects
     the file in the folder's Largest list (or on its map)."""
@@ -213,7 +179,7 @@ def goto(s, h, log, path):
             h.press("triangle")
             h.press("triangle")
             state(s, h, log, 2)
-        if not sweep_map(s, h, log, prefix) and not tap_scan(s, h, log, prefix) and not (last and not is_file and select_in_largest(s, h, log, prefix)):
+        if not sweep_map(s, h, log, prefix) and not (last and not is_file and select_in_largest(s, h, log, prefix)):
             return False
         if not last:
             h.press("cross")
