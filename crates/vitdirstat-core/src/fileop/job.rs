@@ -1077,7 +1077,29 @@ fn walk(fs: &mut dyn Fs, root: &str, f: &mut dyn FnMut(&str, &DirEntry)) -> Resu
     Ok(())
 }
 
-fn names_in(fs: &mut dyn Fs, folder: &str) -> Vec<String> {
+/// Logical bytes and files in `path`, and whether it's a folder, for the
+/// conflict screen's two sides.
+pub fn measure(fs: &mut dyn Fs, path: &str) -> Result<(u64, u64, bool), FsError> {
+    let is_dir = fs.stat(path)?.is_dir;
+    let (mut bytes, mut files) = (0u64, 0u64);
+    walk(fs, path, &mut |_, e| {
+        if !e.is_dir {
+            bytes = bytes.saturating_add(e.size);
+            files += 1;
+        }
+    })
+    .map_err(|(_, e)| e)?;
+    Ok((bytes, files, is_dir))
+}
+
+/// Removes `path` and everything in it, such as leftover staging at
+/// launch. Anything already gone counts as removed.
+pub fn remove_all(fs: &mut dyn Fs, path: &str) -> Result<(), FsError> {
+    remove_tree(fs, path, &mut |_| {}).map_err(|(_, e)| e)
+}
+
+/// Every name in `folder`, for Keep both.
+pub fn names_in(fs: &mut dyn Fs, folder: &str) -> Vec<String> {
     let mut entries = Vec::new();
     let _ = fs.list(folder, &mut entries);
     entries.into_iter().map(|e| e.name).collect()

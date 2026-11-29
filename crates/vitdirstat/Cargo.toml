@@ -29,6 +29,7 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceProcessmgr_stub",
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
+  "SceCommonDialog_stub",
 ] }
 
 [package.metadata.vita]
