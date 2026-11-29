@@ -105,7 +105,9 @@ impl Connect {
     pub(super) fn trace(&self) -> String {
         let ftp = match (&self.ftp, &self.failure) {
             (Some(f), _) => f.address.clone(),
-            (None, _) if self.starting => "starting".into(),
+            // Not "starting": the tests find each launch in the log by
+            // that word.
+            (None, _) if self.starting => "pending".into(),
             (None, Some(_)) => "failed".into(),
             (None, None) => "off".into(),
         };
@@ -720,7 +722,7 @@ mod tests {
         app.connect.starting = true;
         app.connect.show_dialog();
         app.relayout(&tree, app.status);
-        assert!(app.trace(&tree).contains("ftp=starting"));
+        assert!(app.trace(&tree).contains("ftp=pending"));
         app.press(Button::Back, &tree);
         pick_item(&mut app, &tree, MenuItem::Ftp);
         assert_eq!(app.toast.as_deref(), Some("FTP is starting."));

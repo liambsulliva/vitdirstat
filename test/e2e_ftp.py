@@ -107,7 +107,7 @@ def section(s, h, log):
     s.shot("ftp-menu")
     s.step("○ changes their mind", lambda: h.press("circle"), menu="closed", connect="none", ftp="off")
     open_row(s, h, "Ftp", "Start FTP server", menu="closed", connect="Dialog", via="Wifi",
-             ftp=lambda v: v == "starting" or v.startswith("ftp://"))
+             ftp=lambda v: v == "pending" or v.startswith("ftp://"))
     # The server starts on its own thread; the dialog fills in when it's up.
     s.check("the server starts", log.wait_for(r"ftp listening on port", 10), "no 'ftp listening' line")
     s.step("△ does nothing in the dialog", lambda: h.press("triangle"), connect="Dialog",
