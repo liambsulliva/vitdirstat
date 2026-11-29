@@ -6,6 +6,8 @@ It was written from public facts (module and library names, NIDs and the check's
 
 - Firmware 3.60 to 3.74. The app checks the real firmware version before it loads the module, and hides USB mode on PS TV.
 - The module patches nothing unless the code at that offset still compares the path against `ux0:/umass/`.
+- It has one syscall, `vdsusbListMounts`, which copies out the kernel's mount table (each mount's ID, name and block devices). The app uses it to find the card behind the device it hands over; the module decides nothing.
+- The build also makes `libvdsusb_stub_weak.a`, the app's import stub for that syscall. Being weak, it lets the app start without the module.
 
 Build it with VitaSDK:
 

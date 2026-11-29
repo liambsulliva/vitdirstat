@@ -63,6 +63,10 @@ pub enum Failure {
     FileOpen,
     Driver,
     NoComputer,
+    /// The mount table didn't settle which card backs the device.
+    UnknownCard,
+    /// Another mount uses the card, before or after the unmount.
+    CardShared,
 }
 
 impl Failure {
@@ -79,6 +83,8 @@ impl Failure {
             Failure::FileOpen => "Another app has a file open.",
             Failure::Driver => "The USB driver didn't start.",
             Failure::NoComputer => "No computer found. Check the cable.",
+            Failure::UnknownCard => "Can't tell which card to hand over.",
+            Failure::CardShared => "Another device is mounted from the same card.",
         }
     }
 }
@@ -92,6 +98,11 @@ pub trait Backend {
     fn close_apps(&mut self);
     fn load_module(&mut self) -> Result<(), Failure>;
     fn unload_module(&mut self);
+    /// Finds the card behind `device`'s mount, while it's still mounted, and
+    /// refuses if it can't tell or another mount uses that card.
+    fn find_card(&mut self, device: &str) -> Result<(), Failure>;
+    /// After the unmount: refuses if any mount still uses the card.
+    fn card_free(&mut self) -> Result<(), Failure>;
     fn stop_mtp(&mut self) -> Result<(), Failure>;
     fn start_mtp(&mut self);
     fn unmount(&mut self, device: &str) -> Result<(), Failure>;
@@ -321,6 +332,7 @@ fn start(
     shared.set(Some(starting(Step::LoadModule)));
     backend.load_module().map_err(Stop::Failed)?;
     done.push(Done::Module);
+    backend.find_card(device).map_err(Stop::Failed)?;
     check(shared)?;
     shared.set(Some(starting(Step::StopMtp)));
     backend.stop_mtp().map_err(Stop::Failed)?;
@@ -336,6 +348,7 @@ fn start(
     }
     backend.unmount(device).map_err(Stop::Failed)?;
     done.push(Done::Unmounted);
+    backend.card_free().map_err(Stop::Failed)?;
     check(shared)?;
     shared.set(Some(starting(Step::Connect)));
     backend.expose(device).map_err(Stop::Failed)?;
@@ -432,6 +445,12 @@ pub(crate) mod tests {
         fn unload_module(&mut self) {
             let _ = self.call("unload_module");
         }
+        fn find_card(&mut self, _: &str) -> Result<(), Failure> {
+            self.call("find_card")
+        }
+        fn card_free(&mut self) -> Result<(), Failure> {
+            self.call("card_free")
+        }
         fn stop_mtp(&mut self) -> Result<(), Failure> {
             self.note_line();
             self.call("stop_mtp")
@@ -490,7 +509,19 @@ pub(crate) mod tests {
         let (fake, shared) = session(fake);
         assert_eq!(
             fake.calls,
-            ["close_apps", "load_module", "stop_mtp", "unmount", "expose", "unexpose", "mount", "start_mtp", "unload_module"]
+            [
+                "close_apps",
+                "load_module",
+                "find_card",
+                "stop_mtp",
+                "unmount",
+                "card_free",
+                "expose",
+                "unexpose",
+                "mount",
+                "start_mtp",
+                "unload_module"
+            ]
         );
         assert_eq!(
             fake.lines,
@@ -530,6 +561,8 @@ pub(crate) mod tests {
             fn close_apps(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.close_apps() }
             fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
             fn unload_module(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.unload_module() }
+            fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.0.find_card(d) }
+            fn card_free(&mut self) -> Result<(), Failure> { self.0.card_free() }
             fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
             fn start_mtp(&mut self) { self.0.start_mtp() }
             fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.0.unmount(d) }
@@ -549,14 +582,38 @@ pub(crate) mod tests {
     #[test]
     fn each_failure_shows_its_reason_and_undoes_only_what_was_done() {
         let _s = serial();
-        let cases: [(&str, Failure, &[&str]); 4] = [
+        let cases: [(&str, Failure, &[&str]); 7] = [
             ("load_module", Failure::ModuleMissing, &["close_apps", "load_module"]),
-            ("stop_mtp", Failure::Mtp, &["close_apps", "load_module", "stop_mtp", "unload_module"]),
-            ("unmount", Failure::FileOpen, &["close_apps", "load_module", "stop_mtp", "unmount", "start_mtp", "unload_module"]),
+            // A card it can't place stops everything before the unmount.
+            ("find_card", Failure::UnknownCard, &["close_apps", "load_module", "find_card", "unload_module"]),
+            ("find_card", Failure::CardShared, &["close_apps", "load_module", "find_card", "unload_module"]),
+            ("stop_mtp", Failure::Mtp, &["close_apps", "load_module", "find_card", "stop_mtp", "unload_module"]),
+            (
+                "unmount",
+                Failure::FileOpen,
+                &["close_apps", "load_module", "find_card", "stop_mtp", "unmount", "start_mtp", "unload_module"],
+            ),
+            // Still in use after the unmount: mounted again, never exposed.
+            (
+                "card_free",
+                Failure::CardShared,
+                &["close_apps", "load_module", "find_card", "stop_mtp", "unmount", "card_free", "mount", "start_mtp", "unload_module"],
+            ),
             (
                 "expose",
                 Failure::Driver,
-                &["close_apps", "load_module", "stop_mtp", "unmount", "expose", "mount", "start_mtp", "unload_module"],
+                &[
+                    "close_apps",
+                    "load_module",
+                    "find_card",
+                    "stop_mtp",
+                    "unmount",
+                    "card_free",
+                    "expose",
+                    "mount",
+                    "start_mtp",
+                    "unload_module",
+                ],
             ),
         ];
         for (call, failure, calls) in cases {
@@ -658,6 +715,8 @@ pub(crate) mod tests {
             fn close_apps(&mut self) { self.0.close_apps() }
             fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
             fn unload_module(&mut self) { self.0.unload_module() }
+            fn find_card(&mut self, d: &str) -> Result<(), Failure> { self.0.find_card(d) }
+            fn card_free(&mut self) -> Result<(), Failure> { self.0.card_free() }
             fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
             fn start_mtp(&mut self) { self.0.start_mtp() }
             fn unmount(&mut self, d: &str) -> Result<(), Failure> {
