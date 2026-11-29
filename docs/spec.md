@@ -185,7 +185,8 @@ Signals the default rules use (details and sources in `docs/research.md`):
 - On launch the app shows the cached scan straight away, stamped with its date. The rescan icon next to the date starts a new scan, as does Rescan in the Start menu. If the device's free space differs from the cached value, it shows "Card changed since last scan. Rescan?" It never rescans on its own.
 - A scan updates the treemap live, two to four times a second. The total stays fixed at the device's used space, and a grey "not scanned yet" block shrinks as the scan runs. A progress bar runs along the bottom edge of the screen.
 - Sizes default to space on disk: each file rounded up to the device's cluster size. Settings can switch to logical bytes, and the detail panel shows both.
-- The cache is a binary snapshot written atomically (`.tmp` then rename). Deletes made in the app update it directly.
+- The cache is a binary snapshot written atomically (`.tmp` then rename) to `ux0:data/VitDirStat/cache.bin`. Deletes made in the app update it directly. It records the device's total and free space read after the file is written, so the write itself doesn't count as a change. Free space within 1 MiB of the recorded value still counts as unchanged, because the app's log grows on its own. A cache from another format version or cluster size is ignored and the card is scanned again.
+- Until the Start menu exists, Start rescans.
 - Worker threads read whole directories with `sceIoDread`, close each handle before going deeper, and share a small queue. Benchmark one to three workers on hardware before fixing the number.
 - While scanning, the app keeps a heap of the largest files for the Largest view.
 

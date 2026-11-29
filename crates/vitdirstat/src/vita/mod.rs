@@ -3,15 +3,17 @@
 
 mod io;
 
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sdl2::controller::Button as Pad;
 use sdl2::event::Event;
 use sdl2::pixels::{Color, PixelFormatEnum};
 use sdl2::rect::Rect as SdlRect;
 use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
+use vitdirstat_core::snapshot::{self, Meta};
 use vitdirstat_core::{DirSource, Metric, Rules, Tree, Walker};
 
 use crate::app::{App, Button, Usage};
@@ -20,6 +22,8 @@ use io::{SAFE_MODE_ERROR, VitaSource};
 
 const DATA_DIR: &str = "ux0:data/VitDirStat";
 const LOG_PATH: &str = "ux0:data/VitDirStat/log.txt";
+const CACHE_PATH: &str = "ux0:data/VitDirStat/cache.bin";
+const CACHE_TMP: &str = "ux0:data/VitDirStat/cache.bin.tmp";
 const DEVICE: &str = "ux0:";
 /// The spec asks for two to four treemap updates a second during a scan.
 const LIVE_EVERY: Duration = Duration::from_millis(300);
@@ -41,7 +45,21 @@ pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
 
-    let (usage, cluster) = match io::device_info(DEVICE) {
+    let (usage, cluster) = device_state();
+    let shared = Arc::new(Mutex::new(match load_cache(usage, cluster) {
+        Some(tree) => Scan { walker: Walker::new(&tree), tree, done: true },
+        None => fresh_scan(cluster),
+    }));
+    if !lock(&shared).done {
+        start_scan(&shared, usage);
+    }
+    if let Err(e) = frontend(&shared, usage) {
+        log!("frontend stopped: {e}");
+    }
+}
+
+fn device_state() -> (Usage, u64) {
+    match io::device_info(DEVICE) {
         Ok(info) => {
             log!("{DEVICE} total {} free {} cluster {}", info.total, info.free, info.cluster);
             (Usage { total: info.total, free: info.free }, u64::from(info.cluster))
@@ -51,21 +69,72 @@ pub fn run() {
             log!("sceIoDevctl({DEVICE}) failed: {:#010x}{hint}", e as u32);
             (Usage::default(), FALLBACK_CLUSTER)
         }
-    };
-
-    let tree = Tree::new(DEVICE, cluster);
-    let walker = Walker::new(&tree);
-    let shared = Arc::new(Mutex::new(Scan { tree, walker, done: false }));
-    let scanner = Arc::clone(&shared);
-    if let Err(e) = thread::Builder::new().name("scan".into()).stack_size(SCAN_STACK).spawn(move || scan(&scanner)) {
-        log!("can't start the scanner: {e}");
-    }
-    if let Err(e) = frontend(&shared, usage) {
-        log!("frontend stopped: {e}");
     }
 }
 
-fn scan(shared: &Mutex<Scan>) {
+fn fresh_scan(cluster: u64) -> Scan {
+    let tree = Tree::new(DEVICE, cluster);
+    Scan { walker: Walker::new(&tree), tree, done: false }
+}
+
+fn start_scan(shared: &Arc<Mutex<Scan>>, usage: Usage) {
+    let scanner = Arc::clone(shared);
+    if let Err(e) = thread::Builder::new().name("scan".into()).stack_size(SCAN_STACK).spawn(move || scan(&scanner, usage)) {
+        log!("can't start the scanner: {e}");
+    }
+}
+
+/// The last finished scan of this card, unless it's missing, damaged, from
+/// another version or for another cluster size. A cache whose free space
+/// no longer matches still loads, because the spec leaves rescans to the
+/// user.
+fn load_cache(usage: Usage, cluster: u64) -> Option<Tree> {
+    let started = Instant::now();
+    let bytes = std::fs::read(CACHE_PATH).ok()?;
+    let (tree, meta) = match snapshot::decode(&bytes) {
+        Ok(t) => t,
+        Err(e) => {
+            log!("ignoring the cache: {e:?}");
+            return None;
+        }
+    };
+    if tree.cluster() != cluster || tree.name(tree.root()) != DEVICE {
+        log!("ignoring the cache: it's for another cluster size or device");
+        return None;
+    }
+    log!("loaded the cache in {} ms: {} nodes, scanned at {}", started.elapsed().as_millis(), tree.len(), meta.scanned_at);
+    if meta.is_stale(usage.total, usage.free) {
+        log!("card changed since the cached scan: free was {}, now {}", meta.free, usage.free);
+    }
+    Some(tree)
+}
+
+/// Writes the cache to a temporary file and renames it over the old one,
+/// so a crash mid-write leaves the previous cache intact.
+fn save_cache(bytes: &[u8]) {
+    let started = Instant::now();
+    let result = std::fs::write(CACHE_TMP, bytes).and_then(|()| {
+        // Rename onto an existing file fails on the Vita.
+        let _ = std::fs::remove_file(CACHE_PATH);
+        std::fs::rename(CACHE_TMP, CACHE_PATH)
+    });
+    if let Err(e) = result {
+        log!("can't save the cache: {e}");
+        return;
+    }
+    if let Ok(info) = io::device_info(DEVICE) {
+        let patched = std::fs::OpenOptions::new().write(true).open(CACHE_PATH).and_then(|mut f| {
+            f.seek(SeekFrom::Start(snapshot::FREE_OFFSET))?;
+            f.write_all(&info.free.to_le_bytes())
+        });
+        if let Err(e) = patched {
+            log!("can't update the cache's free space: {e}");
+        }
+    }
+    log!("saved the cache in {} ms: {} bytes", started.elapsed().as_millis(), bytes.len());
+}
+
+fn scan(shared: &Mutex<Scan>, usage: Usage) {
     let started = Instant::now();
     let rules = Rules::builtin();
     let mut source = VitaSource;
@@ -84,20 +153,26 @@ fn scan(shared: &Mutex<Scan>) {
             log!("can't read {path}: {:#010x}", e as u32);
         }
     }
-    let mut s = lock(shared);
-    s.tree.sort_children(Metric::Allocated);
-    s.done = true;
-    log!(
-        "scan done in {} ms: {} nodes, {} folders, {} unreadable, {} bytes on disk",
-        started.elapsed().as_millis(),
-        s.tree.len(),
-        s.walker.dirs_read(),
-        s.walker.errors(),
-        s.tree.scanned(Metric::Allocated)
-    );
+    let bytes = {
+        let mut s = lock(shared);
+        s.tree.sort_children(Metric::Allocated);
+        s.tree.set_unscanned(0);
+        s.done = true;
+        log!(
+            "scan done in {} ms: {} nodes, {} folders, {} unreadable, {} bytes on disk",
+            started.elapsed().as_millis(),
+            s.tree.len(),
+            s.walker.dirs_read(),
+            s.walker.errors(),
+            s.tree.scanned(Metric::Allocated)
+        );
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        snapshot::encode(&s.tree, &Meta { total: usage.total, free: usage.free, scanned_at: now })
+    };
+    save_cache(&bytes);
 }
 
-fn frontend(shared: &Mutex<Scan>, usage: Usage) -> Result<(), String> {
+fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
     sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -121,6 +196,14 @@ fn frontend(shared: &Mutex<Scan>, usage: Usage) -> Result<(), String> {
 
     'frame: loop {
         for event in events.poll_iter() {
+            if let Event::ControllerButtonDown { button: Pad::Start, .. } = event {
+                if let Some(u) = rescan(shared) {
+                    usage = u;
+                    app = App::new(&lock(shared).tree);
+                    (needs_layout, was_done) = (true, false);
+                }
+                continue;
+            }
             let s = lock(shared);
             match event {
                 Event::Quit { .. } => break 'frame,
@@ -179,6 +262,19 @@ fn frontend(shared: &Mutex<Scan>, usage: Usage) -> Result<(), String> {
         canvas.present();
     }
     Ok(())
+}
+
+/// Start rescans until the Start menu exists. A scan already running
+/// keeps going.
+fn rescan(shared: &Arc<Mutex<Scan>>) -> Option<Usage> {
+    if !lock(shared).done {
+        return None;
+    }
+    log!("rescan");
+    let (usage, cluster) = device_state();
+    *lock(shared) = fresh_scan(cluster);
+    start_scan(shared, usage);
+    Some(usage)
 }
 
 fn map_button(b: Pad) -> Option<Button> {

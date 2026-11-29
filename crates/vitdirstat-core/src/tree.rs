@@ -43,8 +43,8 @@ pub struct Node {
     pub next_sibling: NodeId,
     /// Files below a directory, or 1 for a file.
     pub files: u32,
-    name_offset: u32,
-    name_len: u16,
+    pub(crate) name_offset: u32,
+    pub(crate) name_len: u16,
     pub kind: NodeKind,
     pub flags: u8,
     /// Category and subtype packed by [`crate::rules::Classification::pack`].
@@ -66,10 +66,10 @@ impl Node {
 
 #[derive(Clone, Debug)]
 pub struct Tree {
-    nodes: Vec<Node>,
-    names: String,
-    cluster: u64,
-    unscanned: NodeId,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) names: String,
+    pub(crate) cluster: u64,
+    pub(crate) unscanned: NodeId,
 }
 
 impl Tree {
