@@ -1,0 +1,641 @@
+//! The engine against an in-memory card: every operation, conflicts,
+//! stops, a full card, damage to the journal and a power cut at every
+//! step, followed by the launch screen's Finish or Stop.
+
+use std::collections::BTreeMap;
+
+use super::memfs::{MemFs, Node, TestHooks, content};
+use super::*;
+use crate::Rules;
+
+const DEVICES: &[&str] = &["ux0:", "uma0:", "ur0:"];
+
+/// A card with a game folder of 3 levels, loose files, a locked plugin
+/// folder and a save, all with made-up names.
+fn card() -> MemFs {
+    let mut fs = MemFs::new(DEVICES);
+    for d in 0..3 {
+        for f in 0..4 {
+            fs.file(&format!("ux0:data/gamex/level{d}/part{f}.bin"), 100 + d * 10 + f);
+        }
+    }
+    fs.dir("ux0:data/gamex/empty");
+    fs.file("ux0:data/gamex/odd, \"name\" 🎮.dat", 33);
+    fs.file("ux0:video/clip.mp4", 500);
+    fs.file("ux0:video/clip2.mp4", 250);
+    fs.file("ux0:tai/config.txt", 40);
+    fs.file("ux0:data/VitDirStat/cache-ux0.bin", 64);
+    fs.dir("uma0:backup");
+    fs.file("ur0:temp/x.txt", 5);
+    fs
+}
+
+fn rules() -> Rules {
+    Rules::builtin()
+}
+
+fn sources(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|p| p.to_string()).collect()
+}
+
+fn run_job(job: &mut Job, fs: &mut MemFs, hooks: &mut TestHooks, expert: bool) -> Run {
+    let rules = rules();
+    let access = Access::new(&rules, expert);
+    job.expert = expert;
+    job.run(fs, &access, hooks, None)
+}
+
+/// Every file and folder below `root`, relative, with content.
+fn snapshot(fs: &MemFs, root: &str) -> BTreeMap<String, Node> {
+    fs.below(root)
+}
+
+#[test]
+fn copies_folders_and_files_to_another_device() {
+    let mut fs = card();
+    let before = snapshot(&fs, "ux0:data/gamex");
+    let mut job = Job::new(1, Op::Copy, Some("uma0:backup".into()), &sources(&["ux0:data/gamex", "ux0:video/clip.mp4"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert_eq!(snapshot(&fs, "uma0:backup/gamex"), before);
+    assert_eq!(fs.get("uma0:backup/clip.mp4"), Some(&Node::File(content("ux0:video/clip.mp4", 500))));
+    // The originals stay.
+    assert_eq!(snapshot(&fs, "ux0:data/gamex"), before);
+    assert!(hooks.journal.is_none(), "the journal is removed at the end");
+    assert!(hooks.saves >= 3);
+    assert_eq!(job.progress.total_files, 14);
+    assert_eq!(job.progress.done_bytes, job.progress.total_bytes);
+    assert!(hooks.shares.windows(2).all(|w| w[1].0 >= w[0].0), "progress went backwards");
+    assert!(!fs.paths().iter().any(|p| p.ends_with(TEMP_SUFFIX)));
+    let s = job.summary();
+    assert_eq!(s.title, "Copied 2 items");
+    assert_eq!(s.lead, "In uma0:backup.");
+    assert_eq!(s.sections[0].rows[0].detail, "Copied to uma0:backup");
+}
+
+#[test]
+fn moves_within_a_device_by_renaming() {
+    let mut fs = card();
+    let before = snapshot(&fs, "ux0:data/gamex");
+    let mut job = Job::new(2, Op::Move, Some("ux0:video".into()), &sources(&["ux0:data/gamex"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert_eq!(snapshot(&fs, "ux0:video/gamex"), before);
+    assert!(!fs.exists("ux0:data/gamex"));
+    assert_eq!(job.freed(), 0, "a move within a device frees nothing");
+    assert_eq!(job.summary().title, "Moved gamex");
+}
+
+#[test]
+fn moves_between_devices_then_removes_the_original() {
+    let mut fs = card();
+    let before = snapshot(&fs, "ux0:data/gamex");
+    let mut job = Job::new(3, Op::Move, Some("uma0:".into()), &sources(&["ux0:data/gamex", "ux0:video/clip.mp4"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert_eq!(snapshot(&fs, "uma0:gamex"), before);
+    assert!(fs.exists("uma0:clip.mp4"));
+    assert!(!fs.exists("ux0:data/gamex"));
+    assert!(!fs.exists("ux0:video/clip.mp4"));
+    assert!(fs.exists("ux0:data"), "only the moved items go");
+    assert_eq!(job.freed(), job.items.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(job.summary().lead, "In uma0:");
+}
+
+#[test]
+fn deletes_folders_and_files() {
+    let mut fs = card();
+    let mut job = Job::new(4, Op::Delete, None, &sources(&["ux0:data/gamex", "ux0:video/clip2.mp4"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert!(!fs.exists("ux0:data/gamex"));
+    assert!(!fs.exists("ux0:video/clip2.mp4"));
+    assert!(fs.exists("ux0:video/clip.mp4"));
+    assert_eq!(job.progress.done_files, 14);
+    let s = job.summary();
+    assert_eq!(s.title, "Deleted 2 items");
+    assert!(s.lead.starts_with("Freed "), "{}", s.lead);
+    assert_eq!(s.sections[0].rows[1].detail, "ux0:video/clip2.mp4");
+}
+
+#[test]
+fn refuses_locked_items_and_what_holds_them() {
+    let mut fs = card();
+    fs.file("ux0:data/stuff/exploit/bootstrap.self", 3);
+    let mut job = Job::new(5, Op::Delete, None, &sources(&["ux0:tai", "ux0:data/VitDirStat", "ux0:data", "ux0:video"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    let reasons: Vec<_> = job.items.iter().map(|i| (i.phase, i.failure.as_ref().map(|f| f.reason.clone()))).collect();
+    assert_eq!(reasons[0].0, Phase::Failed);
+    assert!(reasons[0].1.as_ref().unwrap().starts_with("Locked."), "{reasons:?}");
+    assert_eq!(reasons[1].1.as_deref(), Some("VitDirStat keeps its journal and cache here."));
+    assert!(reasons[2].1.as_ref().unwrap().starts_with("It holds ux0:data/VitDirStat."), "{reasons:?}");
+    assert_eq!(reasons[3].0, Phase::Done);
+    assert!(fs.exists("ux0:tai/config.txt"));
+    assert!(fs.exists("ux0:data/VitDirStat/cache-ux0.bin"));
+    assert!(!fs.exists("ux0:video"));
+
+    // A folder holding a locked item can't be moved either.
+    let mut job = Job::new(6, Op::Move, Some("uma0:".into()), &sources(&["ux0:data/stuff"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/stuff/exploit/bootstrap.self. Locked."));
+    assert!(!fs.exists("uma0:stuff"));
+}
+
+#[test]
+fn expert_mode_unlocks_everything_but_ur0() {
+    let mut fs = card();
+    let mut job = Job::new(7, Op::Move, Some("ux0:data".into()), &sources(&["ux0:tai/config.txt"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), true), Run::Finished);
+    assert!(fs.exists("ux0:data/config.txt"));
+    let mut job = Job::new(8, Op::Delete, None, &sources(&["ur0:temp/x.txt"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), true), Run::Finished);
+    assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "ur0 is read-only, even in Expert mode.");
+    assert!(fs.exists("ur0:temp/x.txt"));
+    let mut job = Job::new(9, Op::Copy, Some("ur0:temp".into()), &sources(&["ux0:video/clip.mp4"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), true), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(!fs.exists("ur0:temp/clip.mp4"));
+    // Copying from ur0 changes nothing there, so it's allowed.
+    let mut job = Job::new(10, Op::Copy, Some("ux0:data".into()), &sources(&["ur0:temp/x.txt"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
+    assert!(fs.exists("ux0:data/x.txt"));
+}
+
+#[test]
+fn refuses_impossible_destinations() {
+    let mut fs = card();
+    let mut job = Job::new(11, Op::Move, Some("ux0:data/gamex/level0".into()), &sources(&["ux0:data/gamex"]), 0);
+    run_job(&mut job, &mut fs, &mut TestHooks::default(), false);
+    assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "A folder can't go inside itself.");
+    let mut job = Job::new(12, Op::Move, Some("ux0:DATA".into()), &sources(&["ux0:data/gamex"]), 0);
+    run_job(&mut job, &mut fs, &mut TestHooks::default(), false);
+    assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "It is already here.");
+    let mut job = Job::new(13, Op::Copy, Some("ux0:data".into()), &sources(&["ux0:data/gamex", "ux0:data/gamex/level0"]), 0);
+    run_job(&mut job, &mut fs, &mut TestHooks::default(), false);
+    assert_eq!(job.items[1].failure.as_ref().unwrap().reason, "Its folder is in this job already.");
+    let mut job = Job::new(14, Op::Copy, Some("uma0:".into()), &sources(&["ux0:nothing"]), 0);
+    run_job(&mut job, &mut fs, &mut TestHooks::default(), false);
+    assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "It isn't there any more.");
+}
+
+#[test]
+fn conflicts_ask_and_follow_the_choice() {
+    let mut fs = card();
+    fs.file("uma0:backup/clip.mp4", 7);
+    fs.file("uma0:backup/clip2.mp4", 8);
+    fs.file("uma0:backup/gamex/old.txt", 9);
+    let srcs = sources(&["ux0:video/clip.mp4", "ux0:video/clip2.mp4", "ux0:data/gamex"]);
+    let mut job = Job::new(15, Op::Copy, Some("uma0:backup".into()), &srcs, 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Conflict(0));
+    assert_eq!(job.conflicts_after(0), 2);
+    assert!(hooks.journal.is_some(), "the journal is down before the first change");
+    // Nothing changed while waiting.
+    assert_eq!(fs.get("uma0:backup/clip.mp4"), Some(&Node::File(content("uma0:backup/clip.mp4", 7))));
+    job.resolve(0, Choice::Replace, false);
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Conflict(1));
+    assert_eq!(fs.get("uma0:backup/clip.mp4"), Some(&Node::File(content("ux0:video/clip.mp4", 500))));
+    job.resolve(1, Choice::KeepBoth, true);
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert!(fs.exists("uma0:backup/clip2 (2).mp4"));
+    assert!(fs.exists("uma0:backup/clip2.mp4"));
+    assert!(fs.exists("uma0:backup/gamex (2)/level0/part0.bin"));
+    assert!(fs.exists("uma0:backup/gamex/old.txt"));
+    let s = job.summary();
+    assert_eq!(s.sections[0].rows[0].detail, "Copied to uma0:backup, over the old one");
+    assert_eq!(s.sections[0].rows[2].name, "gamex (2)");
+
+    // Skip for all.
+    let mut job = Job::new(16, Op::Move, Some("uma0:backup".into()), &srcs, 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Conflict(0));
+    job.resolve(0, Choice::Skip, true);
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert!(job.items.iter().all(|i| i.phase == Phase::Skipped));
+    assert!(fs.exists("ux0:video/clip.mp4"));
+    let s = job.summary();
+    assert_eq!(s.title, "Moved 0 of 3 items");
+    assert_eq!(s.counts, "3 skipped");
+}
+
+#[test]
+fn replace_is_refused_for_locked_items_and_the_item_itself() {
+    let mut fs = card();
+    fs.file("ux0:data/config.txt", 3);
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    // Copying a file into its own folder conflicts with itself.
+    let mut job = Job::new(17, Op::Copy, Some("ux0:video".into()), &sources(&["ux0:video/clip.mp4"]), 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Conflict(0));
+    assert_eq!(job.replace_block(&mut fs, &access, 0).as_deref(), Some("It is the same item."));
+    job.resolve(0, Choice::Replace, false);
+    assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Finished);
+    assert!(fs.exists("ux0:video/clip (2).mp4"), "a Replace that isn't allowed keeps both");
+    // A locked file in the way.
+    let mut job = Job::new(18, Op::Copy, Some("ux0:tai".into()), &sources(&["ux0:data/config.txt"]), 0);
+    assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Conflict(0));
+    assert!(job.replace_block(&mut fs, &access, 0).unwrap().starts_with("Locked."));
+    let expert = Access::new(&rules, true);
+    assert_eq!(job.replace_block(&mut fs, &expert, 0), None);
+    job.resolve(0, Choice::Replace, false);
+    job.run(&mut fs, &access, &mut hooks, None);
+    assert_eq!(fs.get("ux0:tai/config.txt"), Some(&Node::File(content("ux0:tai/config.txt", 40))));
+    assert!(fs.exists("ux0:tai/config (2).txt"), "a plugin can still go into ux0:tai");
+}
+
+#[test]
+fn stopping_mid_copy_removes_the_partial_copy() {
+    let mut fs = card();
+    let srcs = sources(&["ux0:video/clip.mp4", "ux0:data/gamex", "ux0:video/clip2.mp4"]);
+    let mut job = Job::new(19, Op::Copy, Some("uma0:".into()), &srcs, 0);
+    // Through the first item and a few files of the second.
+    let mut hooks = TestHooks { stop_after: Some(5), ..TestHooks::default() };
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert!(fs.exists("uma0:clip.mp4"));
+    assert!(!fs.exists("uma0:gamex"), "the partial copy is gone");
+    assert!(!fs.exists("uma0:clip2.mp4"));
+    assert!(hooks.journal.is_none());
+    let s = job.summary();
+    assert_eq!(s.title, "Copy stopped");
+    assert_eq!(s.lead, "Stopped after 1 of 3 items. In uma0:");
+    assert_eq!(s.sections[1].heading, "Not done");
+    assert_eq!(s.sections[1].rows[0].detail, "Stopped partway. The part already written was removed.");
+    assert_eq!(s.sections[1].rows[1].detail, "Not started.");
+
+    // A delete stops between files and says what's gone.
+    let mut job = Job::new(20, Op::Delete, None, &sources(&["ux0:data/gamex"]), 0);
+    let mut hooks = TestHooks { stop_after: Some(4), ..TestHooks::default() };
+    run_job(&mut job, &mut fs, &mut hooks, false);
+    assert!(fs.exists("ux0:data/gamex"));
+    assert!(snapshot(&fs, "ux0:data/gamex").len() < 17);
+    assert_eq!(job.summary().sections[0].rows[0].detail, "Stopped partway. Some files inside it are gone.");
+}
+
+#[test]
+fn a_read_error_fails_the_item_and_the_rest_go_on() {
+    let mut fs = card();
+    fs.broken.insert("ux0:data/gamex/level1/part2.bin".into());
+    let mut job = Job::new(21, Op::Move, Some("uma0:".into()), &sources(&["ux0:data/gamex", "ux0:video/clip.mp4"]), 0);
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert_eq!(job.items[1].phase, Phase::Done);
+    assert!(fs.exists("ux0:data/gamex/level1/part2.bin"), "the original stays whole");
+    assert!(!fs.exists("uma0:gamex"), "no half copy is left");
+    let s = job.summary();
+    assert_eq!(s.title, "Moved 1 of 2 items");
+    assert!(s.sections[1].rows[0].detail.starts_with("ux0:data/gamex/level1/part2.bin. The card couldn't be read"));
+}
+
+#[test]
+fn a_full_card_stops_the_job_and_frees_the_partial_copy() {
+    let mut fs = card();
+    fs.capacity = Some(fs.below("ux0:").values().chain(fs.below("ur0:").values()).map(|n| if let Node::File(b) = n { b.len() as u64 } else { 0 }).sum::<u64>() + 600);
+    let srcs = sources(&["ux0:video/clip.mp4", "ux0:data/gamex", "ux0:video/clip2.mp4"]);
+    let mut job = Job::new(22, Op::Copy, Some("uma0:".into()), &srcs, 0);
+    let mut hooks = TestHooks::default();
+    assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Done);
+    assert_eq!(job.items[1].phase, Phase::Failed);
+    assert_eq!(job.items[2].phase, Phase::Pending);
+    assert!(!fs.exists("uma0:gamex"));
+    assert!(hooks.journal.is_none());
+    let s = job.summary();
+    assert_eq!(s.title, "Copy stopped");
+    assert!(s.lead.starts_with("The memory card is full."), "{}", s.lead);
+}
+
+#[test]
+fn new_destination_folder_is_made_first() {
+    let mut fs = card();
+    let mut job = Job::new(23, Op::Copy, Some("uma0:backup/new one".into()), &sources(&["ux0:video/clip.mp4"]), 0);
+    job.make_dest = true;
+    assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
+    assert!(fs.exists("uma0:backup/new one/clip.mp4"));
+}
+
+#[test]
+fn journal_round_trips_and_refuses_damage() {
+    let mut job = Job::new(u64::MAX - 1, Op::Move, Some("uma0:a, \"b\"\n🎮".into()), &sources(&["ux0:x", "ux0:日本語"]), 1_700_000_000);
+    job.expert = true;
+    job.make_dest = true;
+    job.for_all = Some(Choice::KeepBoth);
+    job.items[0].phase = Phase::Removing;
+    job.items[0].bytes = 1 << 40;
+    job.items[0].replaced = true;
+    job.items[1].phase = Phase::Failed;
+    job.items[1].failure = Some(Failure::new("ux0:日本語/a", "Another app has it open."));
+    job.items[1].choice = Some(Choice::Skip);
+    let bytes = job.encode();
+    let back = Job::decode(&bytes).unwrap();
+    assert_eq!(back.encode(), bytes);
+    assert_eq!(back.items, job.items);
+    assert_eq!((back.expert, back.make_dest, back.for_all, back.started_at), (true, true, Some(Choice::KeepBoth), 1_700_000_000));
+    for len in 0..bytes.len() {
+        assert!(Job::decode(&bytes[..len]).is_err(), "accepted {len} bytes");
+    }
+    for i in 0..bytes.len() {
+        for bit in 0..8 {
+            let mut b = bytes.clone();
+            b[i] ^= 1 << bit;
+            assert!(Job::decode(&b).is_err(), "bit {bit} of byte {i}");
+        }
+    }
+    // The delete journal's file isn't a job.
+    let delete = crate::journal::Journal::plan(1, &["ux0:a"], vec!["ux0:a".into()]).unwrap().encode();
+    assert_eq!(Job::decode(&delete).err(), Some(crate::journal::DecodeError::Format));
+}
+
+/// Where a crash test looks at the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    /// Right after the power cut.
+    Cut,
+    /// The run that had power enough to finish.
+    Clean,
+    /// After Finish at relaunch.
+    Finish,
+    /// After Stop at relaunch.
+    Stop,
+}
+
+/// Runs `make()`'s job with the power cut after every possible number of
+/// operations, relaunches from the last journal written and finishes or
+/// stops it. `check` sees the card after the cut and after the relaunch.
+fn crash_everywhere(
+    name: &str,
+    fs0: &MemFs,
+    make: impl Fn() -> Job,
+    tear: bool,
+    check: impl Fn(&MemFs, Then),
+) -> usize {
+    let mut steps = 0;
+    for cut in 0.. {
+        let mut fs = fs0.clone();
+        fs.tear = tear;
+        let mut hooks = TestHooks { power: fs.power.clone(), ..TestHooks::default() };
+        fs.power.limit(Some(cut));
+        let mut job = make();
+        let result = run_job(&mut job, &mut fs, &mut hooks, false);
+        if !fs.power.is_out() {
+            assert_eq!(result, Run::Finished, "{name}: cut {cut}");
+            check(&fs, Then::Clean);
+            steps = cut;
+            break;
+        }
+        fs.power.limit(None);
+        check(&fs, Then::Cut);
+        for then in [Then::Finish, Then::Stop] {
+            let mut fs = fs.clone();
+            let Some(bytes) = hooks.journal.clone() else {
+                // The cut came before the first journal write: nothing
+                // changed, or only what the journal names.
+                continue;
+            };
+            let mut job = Job::decode(&bytes).unwrap_or_else(|e| panic!("{name}: cut {cut}: {e:?}"));
+            job.settle(&mut fs);
+            let _ = job.recovery("1 Dec, 10:00");
+            let mut hooks = TestHooks::default();
+            let rules = rules();
+            let access = Access::new(&rules, false);
+            let result = match then {
+                Then::Stop => job.stop(&mut fs, &mut hooks),
+                _ => job.run(&mut fs, &access, &mut hooks, None),
+            };
+            assert_eq!(result, Run::Finished, "{name}: cut {cut}, {then:?}");
+            assert!(hooks.journal.is_none());
+            assert!(!fs.paths().iter().any(|p| p.ends_with(TEMP_SUFFIX)), "{name}: cut {cut}, {then:?}: temp file left");
+            check(&fs, then);
+        }
+    }
+    steps
+}
+
+/// Every original file is complete in at least one place.
+fn never_neither(fs: &MemFs, originals: &BTreeMap<String, Vec<u8>>, dests: &[String]) {
+    for (path, bytes) in originals {
+        let at_src = fs.get(path) == Some(&Node::File(bytes.clone()));
+        let name_rest = path.split_once("gamex").map(|(_, r)| r).unwrap_or("");
+        let at_dst = dests.iter().any(|d| {
+            let candidate = if path.contains("gamex") { format!("{d}/gamex{name_rest}") } else { format!("{d}/{}", file_name(path)) };
+            fs.get(&candidate) == Some(&Node::File(bytes.clone()))
+        });
+        assert!(at_src || at_dst, "{path} is in neither place");
+    }
+}
+
+fn originals(fs: &MemFs, paths: &[&str]) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for root in paths {
+        if let Some(Node::File(b)) = fs.get(root) {
+            out.insert(root.to_string(), b.clone());
+        }
+        for (rel, n) in fs.below(root) {
+            if let Node::File(b) = n {
+                out.insert(format!("{root}/{rel}"), b);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_move_between_devices_survives_a_cut_at_every_step() {
+    for tear in [false, true] {
+        let fs0 = card();
+        let roots = ["ux0:data/gamex", "ux0:video/clip.mp4", "ux0:video/clip2.mp4"];
+        let orig = originals(&fs0, &roots);
+        let make = || Job::new(30, Op::Move, Some("uma0:backup".into()), &sources(&roots), 0);
+        let steps = crash_everywhere("move", &fs0, make, tear, |fs, then| {
+            never_neither(fs, &orig, &["uma0:backup".into()]);
+            match then {
+                Then::Cut => {}
+                Then::Clean | Then::Finish => {
+                    for path in orig.keys() {
+                        assert!(fs.get(path).is_none(), "{path} still at the source after {then:?}");
+                    }
+                    assert_eq!(snapshot(fs, "uma0:backup/gamex"), snapshot(&card(), "ux0:data/gamex"));
+                }
+                // Each file is in exactly one place, complete.
+                Then::Stop => {
+                    for (path, bytes) in &orig {
+                        let at_src = fs.get(path) == Some(&Node::File(bytes.clone()));
+                        let rest = path.split_once("gamex").map_or(file_name(path).to_string(), |(_, r)| format!("gamex{r}"));
+                        let dst = format!("uma0:backup/{}", rest.trim_start_matches('/'));
+                        let at_dst = fs.get(&dst).is_some();
+                        assert!(at_src != at_dst, "{path}: at source {at_src}, at destination {at_dst}");
+                    }
+                }
+            }
+        });
+        assert!(steps > 20, "{steps}");
+    }
+}
+
+#[test]
+fn a_copy_survives_a_cut_at_every_step() {
+    let fs0 = card();
+    let roots = ["ux0:data/gamex", "ux0:video/clip.mp4"];
+    let make = || Job::new(31, Op::Copy, Some("uma0:".into()), &sources(&roots), 0);
+    let want = snapshot(&fs0, "ux0:data/gamex");
+    crash_everywhere("copy", &fs0, make, true, |fs, then| {
+        assert_eq!(snapshot(fs, "ux0:data/gamex"), want, "the original changed");
+        match then {
+            Then::Cut => {}
+            Then::Clean | Then::Finish => {
+                assert_eq!(snapshot(fs, "uma0:gamex"), want);
+                assert!(fs.exists("uma0:clip.mp4"));
+            }
+            // What was copied whole stays; nothing half done remains.
+            Then::Stop => {
+                if fs.exists("uma0:gamex") {
+                    assert_eq!(snapshot(fs, "uma0:gamex"), want);
+                }
+                if let Some(n) = fs.get("uma0:clip.mp4") {
+                    assert_eq!(n, &Node::File(content("ux0:video/clip.mp4", 500)));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_delete_survives_a_cut_at_every_step() {
+    let fs0 = card();
+    let make = || Job::new(32, Op::Delete, None, &sources(&["ux0:data/gamex", "ux0:video/clip.mp4"]), 0);
+    crash_everywhere("delete", &fs0, make, false, |fs, then| {
+        assert!(fs.exists("ux0:video/clip2.mp4"));
+        assert!(fs.exists("ux0:tai/config.txt"));
+        if matches!(then, Then::Clean | Then::Finish) {
+            assert!(!fs.exists("ux0:data/gamex"));
+            assert!(!fs.exists("ux0:video/clip.mp4"));
+        }
+    });
+}
+
+#[test]
+fn a_move_within_a_device_survives_a_cut_at_every_step() {
+    let mut fs0 = card();
+    fs0.file("ux0:music/gamex", 3);
+    let make = || {
+        let mut j = Job::new(33, Op::Move, Some("ux0:music".into()), &sources(&["ux0:data/gamex"]), 0);
+        j.items[0].choice = Some(Choice::Replace);
+        j
+    };
+    let want = snapshot(&fs0, "ux0:data/gamex");
+    crash_everywhere("rename", &fs0, make, false, |fs, then| {
+        let at_src = fs.exists("ux0:data/gamex");
+        let whole_at_dst = snapshot(fs, "ux0:music/gamex") == want;
+        assert!(at_src || whole_at_dst);
+        if matches!(then, Then::Clean | Then::Finish) {
+            assert!(!at_src && whole_at_dst);
+        }
+    });
+}
+
+#[test]
+fn recovery_screen_says_what_happened() {
+    let mut fs = card();
+    let mut job = Job::new(34, Op::Move, Some("uma0:backup".into()), &sources(&["ux0:video/clip.mp4", "ux0:video/clip2.mp4", "ux0:data/gamex"]), 0);
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    job.prepare(&mut fs, &access, &mut TestHooks::default());
+    job.items[0].phase = Phase::Done;
+    job.items[1].phase = Phase::Copied;
+    let mut job = Job::decode(&job.encode()).unwrap();
+    assert!(job.settle(&mut fs));
+    let r = job.recovery("28 Nov, 14:05");
+    assert_eq!(r.title, "A move didn't finish");
+    assert_eq!(r.lead, "VitDirStat closed during a move on 28 Nov, 14:05. The journal in ux0:data/VitDirStat shows where it stopped.");
+    let headings: Vec<_> = r.sections.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(headings, ["Moved", "Copied, but still on ux0 too", "Not started"]);
+    assert_eq!(r.finish, "Removes the original of clip2.mp4, then moves the 1 not started.");
+    assert_eq!(r.stop, "Removes the extra copy in uma0:backup. What already moved stays there.");
+    assert_eq!(job.title(), "Finishing the move");
+}
+
+/// A stand-in for the archive code: writes two files per item.
+struct FakeUnpacker {
+    fail: bool,
+}
+
+impl Producer for FakeUnpacker {
+    fn produce(&mut self, fs: &mut dyn Fs, item: &Item, into: &str, progress: &mut dyn FnMut(u64, &str)) -> Result<(), Failure> {
+        fs.make_dir(&join(into, "sce_sys")).map_err(|e| Failure::fs(into, e))?;
+        for (i, name) in ["eboot.bin", "sce_sys/param.sfo"].iter().enumerate() {
+            if self.fail && i == 1 {
+                return Err(Failure::new(&item.src, "The archive is damaged (CRC mismatch)."));
+            }
+            let from = item.src.clone();
+            fs.copy_file(&from, &join(into, name), &mut |_| {}).map_err(|e| Failure::fs(&from, e))?;
+            progress((i as u64 + 1) * 10, name);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn extract_stages_then_places_and_clears_staging() {
+    for dest in ["ux0:data", "uma0:"] {
+        let mut fs = card();
+        fs.file("ux0:downloads/pack.zip", 20);
+        let mut job = Job::new(40, Op::Extract, Some(dest.into()), &sources(&["ux0:downloads/pack.zip"]), 0);
+        job.items[0].name = stem("pack.zip").into();
+        job.items[0].bytes = 20;
+        let rules = rules();
+        let access = Access::new(&rules, false);
+        let mut hooks = TestHooks::default();
+        assert_eq!(job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false })), Run::Finished);
+        assert!(fs.exists(&format!("{}/sce_sys/param.sfo", join(dest, "pack"))), "{dest}");
+        assert!(fs.exists(STAGING), "the staging root stays");
+        assert!(!fs.exists(&job.staging()), "the job's staging is cleared");
+        assert_eq!(job.summary().title, "Extracted pack");
+
+        // A damaged archive leaves nothing behind.
+        let mut job = Job::new(41, Op::Extract, Some(dest.into()), &sources(&["ux0:downloads/pack.zip"]), 0);
+        job.items[0].name = "pack two".into();
+        assert_eq!(job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: true })), Run::Finished);
+        assert_eq!(job.items[0].phase, Phase::Failed);
+        assert!(!fs.exists(&join(dest, "pack two")));
+        assert!(!fs.exists(&job.staging()));
+    }
+}
+
+#[test]
+fn extract_survives_a_cut_at_every_step() {
+    let mut fs0 = card();
+    fs0.file("ux0:downloads/pack.zip", 20);
+    fs0.dir("uma0:pack");
+    for cut in 0..60 {
+        let mut fs = fs0.clone();
+        let mut hooks = TestHooks { power: fs.power.clone(), ..TestHooks::default() };
+        fs.power.limit(Some(cut));
+        let mut job = Job::new(42, Op::Extract, Some("uma0:".into()), &sources(&["ux0:downloads/pack.zip"]), 0);
+        job.items[0].name = "pack".into();
+        job.items[0].choice = Some(Choice::Replace);
+        let rules = rules();
+        let access = Access::new(&rules, false);
+        job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false }));
+        let out = fs.power.is_out();
+        fs.power.limit(None);
+        if !out {
+            assert!(fs.exists("uma0:pack/eboot.bin"));
+            break;
+        }
+        let Some(bytes) = hooks.journal else { continue };
+        for finish in [true, false] {
+            let mut fs = fs.clone();
+            let mut job = Job::decode(&bytes).unwrap();
+            job.settle(&mut fs);
+            let mut hooks = TestHooks::default();
+            if finish {
+                assert_eq!(job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false })), Run::Finished);
+                assert!(fs.exists("uma0:pack/sce_sys/param.sfo"), "cut {cut}");
+            } else {
+                job.stop(&mut fs, &mut hooks);
+            }
+            assert!(!fs.exists(&job.staging()), "cut {cut}: staging left");
+        }
+    }
+}

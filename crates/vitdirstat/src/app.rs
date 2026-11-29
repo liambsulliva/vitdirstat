@@ -11,6 +11,15 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 use crate::font::{self, Font};
 
 pub mod viewer;
+mod files;
+mod menu;
+mod ops;
+mod ops_draw;
+#[cfg(test)]
+mod ops_tests;
+
+#[cfg_attr(not(target_os = "vita"), allow(unused_imports))]
+pub use ops::{ConflictView, JobView, Request, Side};
 
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
@@ -88,6 +97,8 @@ pub enum Action {
     /// A toast went up; start its timer.
     Toast,
     View(viewer::Request),
+    /// File operation requests wait in [`App::take_requests`].
+    Ops,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,29 +107,8 @@ enum Focus {
     Sidebar,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuItem {
-    Details,
-    Open,
-    Sfo,
-    Device,
-    Rescan,
-    Export,
-}
-
 const DETAILS_W: i32 = 600;
 const DETAILS_LABEL_W: i32 = 136;
-const MENU_W: i32 = 460;
-const MENU_HEADER_H: i32 = 48;
-const MENU_ROW_H: i32 = 40;
-
-/// The open Start menu: its highlighted row and the device the Device row
-/// points at.
-#[derive(Clone, Copy, Debug)]
-struct Menu {
-    index: usize,
-    device: usize,
-}
 
 /// What the main area shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +194,10 @@ pub struct App {
     focus: Focus,
     /// The legend row the D-pad is on while the sidebar has focus.
     legend_row: usize,
-    menu: Option<Menu>,
+    menu: Option<menu::Menu>,
+    menu_hits: menu::MenuHits,
+    /// The file operation screens, settings and the running job.
+    pub ops: ops::Ops,
     /// The node the Details overlay shows.
     details_of: Option<NodeId>,
     /// Where the open overlay was drawn; everything else dims.
@@ -263,6 +256,8 @@ impl App {
             focus: Focus::Main,
             legend_row: 0,
             menu: None,
+            menu_hits: Default::default(),
+            ops: ops::Ops::new(),
             details_of: None,
             panel: None,
             marks: Default::default(),
@@ -414,6 +409,9 @@ impl App {
         if self.viewers.open.is_some() {
             return viewer::press(self, button);
         }
+        if self.ops_open() {
+            return self.press_ops(button, tree);
+        }
         if self.details_of.is_some() {
             if matches!(button, Button::Back | Button::Start) {
                 self.close_overlay();
@@ -426,8 +424,7 @@ impl App {
         }
         match button {
             Button::Start => {
-                self.menu = Some(Menu { index: 0, device: self.tab });
-                self.draw_menu(tree);
+                self.open_menu(tree);
                 return false;
             }
             Button::Select => {
@@ -480,9 +477,12 @@ impl App {
         }
         // An open panel takes every tap: outside it closes the panel, as
         // the mockup's backdrop does; inside does nothing yet.
+        if self.ops_open() {
+            return self.tap_ops(x, y, tree);
+        }
         if let Some(panel) = self.panel {
             if panel.contains(x, y) {
-                return false;
+                return self.menu.is_some() && self.tap_menu(x, y, tree);
             }
             self.close_overlay();
             return true;
@@ -582,11 +582,11 @@ impl App {
             Mode::Largest | Mode::Marked => self.rows.get(self.row).map(|&id| tree.path(id)),
         };
         let menu = self.menu.map_or("closed".to_string(), |m| {
-            let item = self.menu_items().get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
+            let item = self.menu_items(tree).get(m.index).map_or("?".to_string(), |i| format!("{i:?}"));
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}{}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -599,6 +599,8 @@ impl App {
             menu,
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
+            self.ops_trace(),
+            self.ops.settings.expert,
             self.viewers.trace(),
         )
     }
@@ -613,13 +615,13 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some() || self.viewers.open.is_some()
+        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.open.is_some()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Whether a modal panel (the Start menu or Details) is open.
     pub fn has_panel(&self) -> bool {
-        self.panel.is_some()
+        self.panel.is_some() || self.ops_open()
     }
 
     fn close_overlay(&mut self) {
@@ -638,18 +640,6 @@ impl App {
             TileKind::Node(id) => Some(id),
             TileKind::SmallFiles { .. } => None,
         }
-    }
-
-    /// The menu's rows: Details while something is selected, then the
-    /// device switcher, Rescan and Export report.
-    fn menu_items(&self) -> Vec<MenuItem> {
-        let mut items = Vec::new();
-        if self.target().is_some() {
-            items.push(MenuItem::Details);
-            items.extend(viewer::menu_items(self));
-        }
-        items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
-        items
     }
 
     fn show_details(&mut self, id: NodeId, tree: &Tree) {
@@ -687,7 +677,7 @@ impl App {
         }));
         let rule = c.protection_rule.or(c.category_rule).map(|r| self.rules.rules()[r].id.clone());
         rows.push(("Rule", rule.unwrap_or_else(|| "none".into())));
-        let protection = match self.note(&c) {
+        let protection = match self.note(&path, &c) {
             Some((lead, text)) => format!("{lead} {text}"),
             None => "Safe. Nothing depends on it.".into(),
         };
@@ -757,124 +747,6 @@ impl App {
         }
         self.draw_legend();
         true
-    }
-
-    /// The Start menu: ↑ and ↓ move, ← and → pick a device on the Device
-    /// row, × runs the row, ○ or START closes it.
-    fn press_menu(&mut self, button: Button, tree: &Tree) -> bool {
-        let Some(mut menu) = self.menu else { return false };
-        let items = self.menu_items();
-        let n = items.len();
-        let devices = self.tabs.len().max(1);
-        let scanning = self.status.progress.is_some();
-        match button {
-            Button::Up => menu.index = (menu.index + n - 1) % n,
-            Button::Down => menu.index = (menu.index + 1) % n,
-            Button::Left if items[menu.index] == MenuItem::Device => menu.device = (menu.device + devices - 1) % devices,
-            Button::Right if items[menu.index] == MenuItem::Device => menu.device = (menu.device + 1) % devices,
-            Button::Back | Button::Start => {
-                self.close_overlay();
-                return true;
-            }
-            Button::Open => {
-                let action = match items[menu.index] {
-                    MenuItem::Details => {
-                        let Some(id) = self.target() else { return false };
-                        self.show_details(id, tree);
-                        return true;
-                    }
-                    MenuItem::Device => Action::Device(menu.device),
-                    MenuItem::Rescan if scanning => return false,
-                    MenuItem::Rescan => Action::Rescan,
-                    MenuItem::Export if scanning => return false,
-                    MenuItem::Export => Action::Export,
-                    item @ (MenuItem::Open | MenuItem::Sfo) => {
-                        viewer::run(self, item);
-                        return false;
-                    }
-                };
-                self.actions.push(action);
-                self.close_overlay();
-                return true;
-            }
-            _ => return false,
-        }
-        self.menu = Some(menu);
-        self.draw_menu(tree);
-        false
-    }
-
-    /// The Start menu as the mockup's `StartMenu.svelte` draws it: a 460 px
-    /// panel in the middle of the screen, the selection in its header, then
-    /// the device switcher, Rescan and Export report.
-    fn draw_menu(&mut self, tree: &Tree) {
-        let Some(menu) = self.menu else { return };
-        viewer::note_target(self, tree);
-        let items = self.menu_items();
-        let context = items.iter().filter(|i| matches!(i, MenuItem::Details | MenuItem::Open | MenuItem::Sfo)).count() as i32;
-        let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32;
-        let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
-        self.panel = Some(panel);
-        self.fill(panel, palette::BORDER);
-        self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
-        // Name in bold, then size and category in muted text, spaced apart with no separator.
-        let (name, detail) = match self.details(tree) {
-            Some(d) => (d.name.clone(), vec![d.size.split(" (").next().unwrap_or("").to_string(), d.category.clone()]),
-            None => ("Menu".to_string(), Vec::new()),
-        };
-        let (x, w) = (panel.x + 1 + 20, panel.w - 2 - 40);
-        let name = self.truncate(&name, META.bold(), w);
-        let y = self.baseline(panel.y + 1 + 12, 22.5, META.bold());
-        let mut end = self.text(x, y, &name, META.bold(), palette::FG);
-        for part in &detail {
-            let room = x + w - end - 12;
-            if room <= 0 {
-                break;
-            }
-            let part = self.truncate(part, META, room);
-            end = self.text(end + 12, y, &part, META, palette::FG_MUTED);
-        }
-        self.fill(Rect::new(panel.x + 1, panel.y + 1 + MENU_HEADER_H - 1, panel.w - 2, 1), palette::BORDER);
-        let scanning = self.status.progress.is_some();
-        let mut top = panel.y + 1 + MENU_HEADER_H;
-        for (i, item) in items.iter().enumerate() {
-            if i as i32 == context && context > 0 {
-                // The context rows end with a line, as in the mockup.
-                self.fill(Rect::new(panel.x + 1, top, panel.w - 2, 1), palette::BORDER);
-                top += 1;
-            }
-            let ground = if i == menu.index { palette::HOVER } else { palette::BG };
-            self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
-            let y = self.baseline(top, MENU_ROW_H as f32, BODY);
-            match item {
-                MenuItem::Details => {
-                    self.text_on(x, y, "Details", BODY, palette::FG, ground);
-                }
-                MenuItem::Device => {
-                    self.text_on(x, y, "Device", BODY, palette::FG, ground);
-                    let ty = self.baseline(top, MENU_ROW_H as f32, META);
-                    let mut tx = x + 72 + 16;
-                    for d in 0..self.tabs.len() {
-                        let label = self.tabs[d].clone();
-                        let on = d == menu.device;
-                        let style = if on { META.bold() } else { META };
-                        let end = self.text_on(tx, ty, &label, style, if on { palette::FG } else { palette::FG_MUTED }, ground);
-                        if on {
-                            self.fill(Rect::new(tx, top + (MENU_ROW_H + 28) / 2 - 2, end - tx, 2), palette::FG);
-                        }
-                        tx = end + 16;
-                    }
-                }
-                MenuItem::Rescan | MenuItem::Export => {
-                    let label = if *item == MenuItem::Rescan { "Rescan" } else { "Export report" };
-                    let colour = if scanning { palette::FG_MUTED } else { palette::FG };
-                    self.text_on(x, y, label, BODY, colour, ground);
-                }
-                MenuItem::Open | MenuItem::Sfo => viewer::draw_menu_row(self, *item, x, y, ground),
-            }
-            top += MENU_ROW_H;
-        }
-        self.dirty = true;
     }
 
     /// Whether `class` is greyed out by the legend highlight.
@@ -963,17 +835,16 @@ impl App {
         if self.marks.remove(&path) {
             return true;
         }
-        let c = self.classify(&path, tree.node(id).is_dir());
-        match c.protection {
-            Protection::Never => {
+        match self.access().change(&path, tree.node(id).is_dir()) {
+            Err(vitdirstat_core::fileop::Denied::Locked(_)) => {
                 self.show_details(id, tree);
                 return false;
             }
-            Protection::Managed => {
-                self.say("Uninstall only. Use Uninstall so LiveArea stays in sync.");
+            Err(d) => {
+                self.say(&d.sentence());
                 return true;
             }
-            _ => {}
+            Ok(_) => {}
         }
         let inside = |outer: &str, inner: &str| {
             inner.len() > outer.len() && inner.starts_with(outer) && (outer.ends_with(':') || inner.as_bytes()[outer.len()] == b'/')
@@ -996,6 +867,7 @@ impl App {
     /// × on a row: a folder opens on the map, a file opens its details.
     fn open_row(&mut self, tree: &Tree) -> bool {
         if self.mode == Mode::Marked && self.row == self.rows.len() {
+            self.open_delete(tree);
             return false;
         }
         let Some(&id) = self.rows.get(self.row) else { return false };
@@ -1070,6 +942,7 @@ impl App {
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        self.draw_ops(tree);
         viewer::draw(self);
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
@@ -1255,16 +1128,20 @@ impl App {
                     None => cat.name().to_string(),
                 };
                 let name = display_name(tree, id);
-                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&c) }
+                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&path, &c) }
             }
         })
     }
 
     /// The protection note: a bold lead naming the level, then what goes
     /// wrong, as the mockup's `protectionNote` writes it.
-    fn note(&self, c: &Classification) -> Option<(&'static str, String)> {
+    fn note(&self, path: &str, c: &Classification) -> Option<(&'static str, String)> {
         let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
+        let ur0 = vitdirstat_core::fileop::device(path).eq_ignore_ascii_case(vitdirstat_core::fileop::READ_ONLY_DEVICE);
         match c.protection {
+            Protection::Never | Protection::Managed if self.ops.settings.expert && !ur0 => {
+                Some(("Expert mode.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
+            }
             Protection::Safe => None,
             Protection::Caution => Some(("Caution.", explain.unwrap_or_else(|| "Deleting it is permanent.".into()))),
             Protection::Managed => {
@@ -1339,7 +1216,7 @@ impl App {
             let detail = if marked {
                 let path = tree.path(id);
                 let c = self.classify(&path, n.is_dir());
-                match self.note(&c) {
+                match self.note(&path, &c) {
                     Some(("Caution.", text)) => format!("{path}. {text}"),
                     _ => path,
                 }

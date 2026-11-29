@@ -100,7 +100,7 @@ def goto(s, h, log, path):
 def open_from_menu(s, h, name, viewer_kind, row="Open"):
     """START, ↓ to the row, ×. The row comes right after Details."""
     s.step(f"START opens the menu on {name}", lambda: h.press("start"), menu=lambda v: v.startswith("Details:"))
-    s.step(f"↓ moves to {row}", lambda: h.press("down"), menu=lambda v: v.startswith(f"{row}:"))
+    s.step(f"↓ moves to {row}", lambda: h.press("down"), menu=lambda v: v.startswith(f"Files({row}):"))
     s.step(f"× opens {name}", lambda: h.press("cross"), menu="closed", viewer=lambda v: (v or "").startswith(f"{viewer_kind}:"))
 
 
@@ -136,7 +136,7 @@ def section(s, h, log):
     # param.sfo: the first installed app.
     apps = sorted(l.split()[-1] for l in vita("ls", "ux0:app", check=False).splitlines() if re.search(r"\b[A-Z]{4}\d{5}$", l))
     if apps and goto(s, h, log, f"ux0:app/{apps[0]}"):
-        open_from_menu(s, h, "an app's param.sfo", "Sfo", row="Sfo")
+        open_from_menu(s, h, "an app's param.sfo", "Sfo", row="ShowSfo")
         s.shot("viewer-sfo")
         s.step("↓ moves down the keys", lambda: h.press("down"), viewer=lambda v: "index=1" in (v or ""))
         s.step("↑ comes back", lambda: h.press("up"), viewer=lambda v: "index=0" in (v or ""))

@@ -1,11 +1,12 @@
 //! The platform-free half of VitDirStat: the tree arena, the squarified
 //! treemap layout, classification rules, `param.sfo` parsing, title
-//! ownership, size formatting, text layout, the scan cache format and
-//! archive reading. It reads only from readers the caller opens, never
-//! the file system, and spawns no threads, so the same code runs in host
-//! tests, on the Vita and in WebAssembly.
+//! ownership, size formatting, text layout, the scan cache format, archive
+//! reading and the file operation engine. It reads only from readers and
+//! file systems the caller hands in and spawns no threads, so the same code
+//! runs in host tests, on the Vita and in WebAssembly.
 
 pub mod archive;
+pub mod fileop;
 pub mod format;
 pub mod journal;
 pub mod layout;

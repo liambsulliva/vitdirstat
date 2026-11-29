@@ -14,9 +14,7 @@ use vitdirstat_core::text::{HEADING, META, SMALL, Style};
 use vitdirstat_core::viewer::{self, Kind, audio, hex, image, text as vtext};
 use vitdirstat_core::{Rect, format, palette};
 
-use vitdirstat_core::Tree;
-
-use super::{App, Button, MenuItem};
+use super::{App, Button};
 
 pub const TOP: i32 = 56;
 pub const BOTTOM: i32 = SCREEN_H as i32 - 41;
@@ -87,82 +85,15 @@ pub struct Viewer {
 /// Rows of the hex page the frontend reads at a time.
 pub const HEX_ROWS: u64 = ROWS as u64;
 
-/// The selection the Start menu was drawn for: what Open and Show
-/// param.sfo would read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Target {
-    path: String,
-    size: u64,
-    is_dir: bool,
-    /// `<path>/sce_sys/param.sfo` when the scan saw one below a folder.
-    sfo: Option<(String, u64)>,
-}
-
 #[derive(Default)]
 pub struct Viewers {
     pub open: Option<Viewer>,
-    target: Option<Target>,
 }
 
 impl Viewers {
     /// ` viewer="..."` for the trace line, or nothing while none is open.
     pub fn trace(&self) -> String {
         self.open.as_ref().map(|v| format!(" viewer={:?}", v.trace())).unwrap_or_default()
-    }
-}
-
-/// Remembers the selection while the Start menu is drawn, since the menu's
-/// rows are worked out without the tree.
-pub(super) fn note_target(app: &mut App, tree: &Tree) {
-    app.viewers.target = app.target().map(|id| {
-        let path = tree.path(id);
-        let n = tree.node(id);
-        let sfo = n
-            .is_dir()
-            .then(|| format!("{path}/sce_sys/param.sfo"))
-            .and_then(|p| super::find_path(tree, &p).map(|s| (p, tree.node(s).size)));
-        Target { size: n.size, is_dir: n.is_dir(), sfo, path }
-    });
-}
-
-pub(super) fn menu_items(app: &App) -> Vec<MenuItem> {
-    match &app.viewers.target {
-        Some(t) if !t.is_dir => vec![MenuItem::Open],
-        Some(t) if t.sfo.is_some() => vec![MenuItem::Sfo],
-        _ => Vec::new(),
-    }
-}
-
-pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, y: i32, ground: u8) {
-    let label = if item == MenuItem::Sfo { "Show param.sfo" } else { "Open" };
-    let blocked = app.viewers.target.as_ref().and_then(|t| crate::usb::lock::check(&t.path).err());
-    let colour = if blocked.is_some() { palette::FG_MUTED } else { palette::FG };
-    let end = app.text_on(x, y, label, vitdirstat_core::text::BODY, colour, ground);
-    if let Some(why) = blocked {
-        app.text_on(end + 12, y, &why.to_string(), META, palette::FG_MUTED, ground);
-    } else if item == MenuItem::Open {
-        if let Some(t) = &app.viewers.target {
-            let kind = guess(&t.path).label();
-            app.text_on(end + 12, y, kind, META, palette::FG_MUTED, ground);
-        }
-    }
-}
-
-pub(super) fn run(app: &mut App, item: MenuItem) {
-    let Some(t) = app.viewers.target.clone() else { return };
-    if let Err(why) = crate::usb::lock::check(&t.path) {
-        app.close_overlay();
-        app.say(&why.to_string());
-        return;
-    }
-    match item {
-        MenuItem::Sfo => {
-            if let Some((path, size)) = t.sfo {
-                open(app, path, size, Kind::Sfo);
-            }
-        }
-        // The frontend sniffs the first bytes and may pick another kind.
-        _ => open(app, t.path.clone(), t.size, guess(&t.path)),
     }
 }
 

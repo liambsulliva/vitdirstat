@@ -5,8 +5,10 @@
 //! iteration on the layout without a Vita.
 
 mod app;
+mod card;
 mod font;
 mod log;
+mod settings;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod store;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]

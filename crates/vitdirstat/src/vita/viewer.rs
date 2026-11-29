@@ -287,10 +287,10 @@ impl Io {
         let size = if f.len() > 0 { f.len() } else { size };
         let head = f.read_at(0, HEAD).map_err(|e| e.to_string())?;
         let name = path.rsplit(['/', ':']).next().unwrap_or(path);
-        // The menu guessed from the name; the bytes decide, except that a
-        // request for hex or param.sfo stands.
+        // The menu guessed from the name; the bytes decide, except that
+        // Show param.sfo stands.
         let kind = match kind {
-            Kind::Hex | Kind::Sfo => kind,
+            Kind::Sfo => kind,
             _ => viewer::kind_for(name, &head),
         };
         if let Some(v) = app.viewers.open.as_mut() {
