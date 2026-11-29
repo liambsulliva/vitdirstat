@@ -23,7 +23,7 @@
 			if (tile && app.isPlaceholder(tile.node)) {
 				return {
 					name: d.tree.name[tile.node],
-					size: `${formatSize(d.sizes.value[tile.node])} · ${formatShare(d.sizes.value[tile.node], whole)}`,
+					size: `${formatSize(d.sizes.value[tile.node])} (${formatShare(d.sizes.value[tile.node], whole)})`,
 					category: 'Shrinks as the scan reaches more files',
 					owner: null,
 					note: null
@@ -32,7 +32,7 @@
 			if (!tile?.small) return null;
 			return {
 				name: formatCount(tile.small.count, 'small file', 'small files'),
-				size: `${formatSize(tile.small.size)} · ${formatShare(tile.small.size, whole)}`,
+				size: `${formatSize(tile.small.size)} (${formatShare(tile.small.size, whole)})`,
 				category: 'Too small to draw one by one',
 				owner: null,
 				note: null
@@ -55,7 +55,7 @@
 			name: tree.name[id],
 			size: isFreed
 				? 'Freed until the next rescan'
-				: `${formatSize(size)} · ${formatShare(size, whole)}`,
+				: `${formatSize(size)} (${formatShare(size, whole)})`,
 			category,
 			owner,
 			note: app.note(id)
