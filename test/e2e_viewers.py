@@ -27,7 +27,7 @@ import e2e  # noqa: E402
 from e2e import vita  # noqa: E402
 
 DATA = "ux0:data/VitDirStat"
-MAX_ROWS = 300
+MAX_ROWS = 48
 
 
 def listing():
@@ -105,8 +105,60 @@ def select_in_largest(s, h, log, target, run=8):
     return False
 
 
+INVERSE = {"left": "right", "right": "left", "up": "down", "down": "up"}
+
+
+def run_and_read(s, h, log, moves):
+    """Presses `moves` with human timing, then reads all their state lines
+    with one log pull."""
+    for m in moves:
+        h.press(m)
+    lines = []
+    for _ in range(20):
+        lines = ui_lines(log)
+        if len(lines) >= log.seen + len(moves):
+            break
+    new = [fields(l) for l in lines[log.seen:log.seen + len(moves)]]
+    log.seen += len(new)
+    if new:
+        s.state = new[-1]
+    return [f.get("selected") for f in new]
+
+
+def sweep_map(s, h, log, target, width=10, rows=10):
+    """Walks the map's tiles in a snake, a row at a time, until `target`
+    is selected. If it went by inside a run, steps back along the run."""
+    if s.state.get("mode") != "Map":
+        return False
+    h.press("up")
+    state(s, h, log)
+    for _ in range(width):
+        h.press("left")
+        state(s, h, log)
+        if s.state.get("selected") == target:
+            return True
+    direction = "right"
+    for _ in range(rows):
+        moves = [direction] * width
+        seen = run_and_read(s, h, log, moves)
+        if target in seen:
+            for m in reversed(moves[seen.index(target) + 1:]):
+                h.press(INVERSE[m])
+                state(s, h, log)
+            return s.state.get("selected") == target
+        before = s.state.get("selected")
+        h.press("down")
+        if state(s, h, log).get("selected") == target:
+            return True
+        if s.state.get("selected") == before:
+            return False
+        direction = INVERSE[direction]
+    return False
+
+
 def goto(s, h, log, path):
-    """Opens each folder on the way to `path`, then selects it in Largest."""
+    """Opens each folder on the way to `path` from the map, then selects
+    the file in the folder's Largest list (or on its map)."""
     if not to_root(s, h, log):
         return False
     device, rest = path.split(":", 1)
@@ -114,9 +166,16 @@ def goto(s, h, log, path):
     prefix = f"{device}:"
     for i, part in enumerate(parts):
         prefix = f"{prefix}{part}" if prefix.endswith(":") else f"{prefix}/{part}"
-        if not select_in_largest(s, h, log, prefix):
+        last = i == len(parts) - 1
+        if last and select_in_largest(s, h, log, prefix):
+            return True
+        if s.state.get("mode") != "Map":
+            h.press("triangle")
+            h.press("triangle")
+            state(s, h, log, 2)
+        if not sweep_map(s, h, log, prefix):
             return False
-        if i < len(parts) - 1:
+        if not last:
             h.press("cross")
             if state(s, h, log).get("view") != prefix:
                 return False
