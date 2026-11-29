@@ -69,6 +69,9 @@ struct Scan {
     /// Something the user should hear about, such as a failed save; the
     /// frontend shows it once.
     problem: Option<String>,
+    /// Classes changed after the scan (owners were worked out), so what the
+    /// app derived from them is out of date.
+    reclassified: bool,
 }
 
 /// One mounted device and its scan.
@@ -106,7 +109,7 @@ pub fn run() {
         let Some((usage, cluster)) = device_state(name) else { continue };
         let scan = match load_cache(name, usage, cluster) {
             Some((tree, meta)) => {
-                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None }
+                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None, reclassified: false }
             }
             None => fresh_scan(name, usage, cluster),
         };
@@ -164,7 +167,7 @@ fn device_state(name: &str) -> Option<(Usage, u64)> {
 
 fn fresh_scan(name: &str, usage: Usage, cluster: u64) -> Scan {
     let tree = Tree::new(name, cluster);
-    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None }
+    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None, reclassified: false }
 }
 
 /// Scans `queue` one device after another on one thread, so two devices
@@ -311,6 +314,7 @@ fn scan(device: &Device) {
                 s.tree.node_mut(id).class = class;
             }
         }
+        s.reclassified = !changes.is_empty();
     }
     log!(
         "{} owners: {} titles, {} classes changed in {} ms",
@@ -512,6 +516,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
 
         let shown: Vec<&Arc<Device>> = if open < devices.len() { vec![&devices[open]] } else { devices.iter().collect() };
         let mut scans: Vec<MutexGuard<Scan>> = shown.iter().map(|d| lock(&d.scan)).collect();
+        if scans.iter_mut().any(|s| std::mem::take(&mut s.reclassified)) {
+            app.forget_classes();
+            combined = None;
+            needs_layout = true;
+        }
         let done = scans.iter().all(|s| s.done);
         if (!done && last_layout.elapsed() >= LIVE_EVERY) || (done && !was_done) {
             needs_layout = true;

@@ -83,7 +83,20 @@ pub fn read_titles(tree: &Tree, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -
 /// title, which takes that title's class.
 pub fn reclassify(tree: &Tree, rules: &Rules, titles: &TitleTable, metric: Metric) -> Vec<(NodeId, u8)> {
     let mut out = Vec::new();
-    let unowned_rule = rules.rules().iter().position(|r| r.id == UNOWNED_DATA_RULE);
+    // The class the scan gives data nothing more specific claims.
+    let unowned_class = rules.rules().iter().find(|r| r.id == UNOWNED_DATA_RULE).and_then(|r| {
+        let category = r.category?;
+        Some(
+            Classification {
+                category,
+                subtype: r.subtype,
+                protection: crate::rules::Protection::Caution,
+                category_rule: None,
+                protection_rule: None,
+            }
+            .pack(),
+        )
+    });
     for dev in device_roots(tree) {
         let dev_name = tree.name(dev).to_string();
         // Which data folder each title owns, to tell ports apart.
@@ -134,6 +147,14 @@ pub fn reclassify(tree: &Tree, rules: &Rules, titles: &TitleTable, metric: Metri
                 let id = tree.name(folder).to_string();
                 let title = titles.get(&id);
                 let port = title.is_some_and(|t| t.kind == OwnerKind::Homebrew) && is_port(&id);
+                // The scan already classified this title by its path. Only a
+                // title whose own class changes once its owner is known (a
+                // bubble, retail found by its signals, a port) needs its
+                // files classified again; the rest is most of the card.
+                let by_path = tree.node(folder).class;
+                if !port && title.map_or(by_path, |t| title_class(t)) == by_path {
+                    continue;
+                }
                 for node in subtree(tree, folder) {
                     let path = tree.path(node);
                     let base = if tree.node(node).is_dir() { node } else { tree.parent(node).unwrap_or(node) };
@@ -155,15 +176,18 @@ pub fn reclassify(tree: &Tree, rules: &Rules, titles: &TitleTable, metric: Metri
             }
         }
 
+        let Some(unowned) = unowned_class else { continue };
         for (folder, id) in &owned {
             let Some(t) = titles.get(id) else { continue };
             let class = title_class(t);
+            if class == unowned {
+                continue;
+            }
             for node in subtree(tree, *folder) {
-                let path = tree.path(node);
-                let c = rules.classify(&Subject::new(&path, tree.node(node).is_dir()));
-                // Only data nothing more specific claimed: a ROM folder or
-                // savestates inside keep their own class.
-                if c.category_rule.is_some() && c.category_rule == unowned_rule && class != tree.node(node).class {
+                // Only data nothing more specific claimed, which the scan
+                // gave the unowned-data class: a ROM folder or savestates
+                // inside keep their own class.
+                if tree.node(node).class == unowned {
                     out.push((node, class));
                 }
             }

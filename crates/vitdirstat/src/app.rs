@@ -286,6 +286,16 @@ impl App {
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Drops everything worked out from the tree's classes: colours,
+    /// totals, layouts and list rows. Changing classes leaves the tree's
+    /// size the same, so the caches can't tell on their own.
+    pub fn forget_classes(&mut self) {
+        (self.tree_key, self.layout_key, self.rows_key) = (None, None, None);
+        self.class_cache.clear();
+        self.layout_cache.clear();
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// The device tabs, such as `ux0`, `uma0` and `All`, and the open one.
     pub fn set_tabs(&mut self, labels: Vec<String>, open: usize) {
         self.tabs = labels;
