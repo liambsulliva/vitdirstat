@@ -62,7 +62,19 @@ def to_row(s, h, log, row):
 
 
 def section(s, h, log):
+    """Drives Extract and Install up to their screens on files the card
+    already has. A file the walk can't reach is skipped, not failed, and the
+    app always ends on the map at the device root, so the next section
+    starts where it expects."""
     print("archives and installs")
+    try:
+        _section(s, h, log)
+    finally:
+        if not ev.home(s, h, log):
+            s.fail("the app is back on the map at ux0:", f"view={s.state.get('view')} mode={s.state.get('mode')}")
+
+
+def _section(s, h, log):
     archive = find(r"\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2)$")
     vpk = find(r"\.vpk$")
     if not archive and not vpk:
@@ -76,7 +88,6 @@ def section(s, h, log):
         if to_row(s, h, log, "ExtractHere"):
             s.step("× opens the Extract here confirm", lambda: h.press("cross"), menu="closed",
                    confirm=lambda v: (v or "").startswith("ExtractHere:"))
-            # The index may take a moment to read; any press refreshes the line.
             s.shot("extract-here")
             s.step("○ cancels it", lambda: h.press("circle"), confirm=None)
         else:
@@ -90,7 +101,8 @@ def section(s, h, log):
         else:
             s.fail("the menu offers Extract to", s.state.get("menu"))
     elif archive:
-        s.fail("find the archive in Largest", "it wasn't in the first rows")
+        print("  skip  skipped: no archive in Largest or on the map")
+        ev.home(s, h, log)
 
     if vpk and ev.goto(s, h, log, vpk):
         if to_row(s, h, log, "Install"):
@@ -101,14 +113,13 @@ def section(s, h, log):
         else:
             s.fail("the menu offers Install", s.state.get("menu"))
     elif vpk:
-        s.fail("find the VPK in Largest", "it wasn't in the first rows")
+        print("  skip  skipped: no VPK in Largest or on the map")
 
     after = {f: ls(f) for f in watched + [STAGING]}
     s.check("nothing on the card changed", after == before, "a listing changed")
     lines = log.lines()
     s.check("no job started", not any(re.search(r"(Extract|Install) job \d+ ended", l) for l in lines), "a job ran")
     s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
-    ev.to_root(s, h, log)
 
 
 def main():

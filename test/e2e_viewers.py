@@ -55,13 +55,33 @@ def state(s, h, log, n=1):
     return s.state
 
 
-def to_root(s, h, log):
-    """○ until the map shows ux0:."""
-    for _ in range(8):
-        h.press("circle")
-        if state(s, h, log).get("view") == "ux0:" and s.state.get("mode") == "Map":
+def home(s, h, log, tries=16):
+    """Puts the app back at the device root on the map, from wherever a
+    section left it: closes a menu, viewer, confirm or file operation
+    screen with ○, hands focus back from the sidebar, leaves Largest and
+    Marked with △, then goes up with ○."""
+    for _ in range(tries):
+        st = s.state
+        if st.get("menu", "closed") != "closed" or st.get("viewer") or st.get("confirm") or st.get("ops", "none") not in ("none", ""):
+            h.press("circle")
+        elif st.get("focus", "Main") != "Main":
+            h.press("select")
+        elif st.get("mode", "Map") != "Map":
+            h.press("triangle")
+        elif st.get("view") != "ux0:":
+            h.press("circle")
+        else:
             return True
-    return False
+        state(s, h, log)
+    return s.state.get("view") == "ux0:" and s.state.get("mode") == "Map"
+
+
+def to_root(s, h, log):
+    """○ until the map shows ux0:, from any screen."""
+    if not s.state:
+        h.press("circle")
+        state(s, h, log)
+    return home(s, h, log)
 
 
 def ui_lines(log):
@@ -235,6 +255,15 @@ def to_top(s, h, log):
 
 
 def section(s, h, log):
+    """Runs the viewer steps and always ends on the map at ux0:."""
+    try:
+        _section(s, h, log)
+    finally:
+        if not home(s, h, log):
+            s.fail("the app is back on the map at ux0:", f"view={s.state.get('view')} mode={s.state.get('mode')}")
+
+
+def _section(s, h, log):
     """Opens files the card has, found at run time: the largest app's
     param.sfo, then a text file, a picture, a sound and a binary file from
     that app's Largest list. Their names come from the trace, never the
