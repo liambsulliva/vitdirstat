@@ -177,6 +177,12 @@ impl App {
         !self.ops.screens.is_empty()
     }
 
+    /// Whether the open file operation screen fills the whole screen. The
+    /// name dialog alone is a panel over the map; over the picker it isn't.
+    pub(super) fn ops_covers_screen(&self) -> bool {
+        self.ops.screens.iter().any(|s| !matches!(s, Screen::Name { .. }))
+    }
+
     /// The app's requests for the frontend, emptied.
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.ops.requests)
