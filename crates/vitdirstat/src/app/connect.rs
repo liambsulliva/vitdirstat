@@ -272,7 +272,7 @@ pub(super) fn draw_footer_item(app: &mut App, y: i32, right: i32) -> i32 {
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub fn warm_glyphs(app: &mut App) {
     let t = std::time::Instant::now();
-    let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-?\u{2026}";
+    let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-?!/()'\u{2026}\u{00d7}";
     for style in [BODY, META, META.bold(), SMALL, HEADING.bold(), BODY.bold()] {
         app.text(0, 100, text, style, palette::FG);
     }
