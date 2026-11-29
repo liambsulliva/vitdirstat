@@ -60,12 +60,11 @@
 					{app.usb.device} is connected over USB, so FTP can't reach it until USB mode stops.
 				</p>
 			{/if}
-			<p class="text-meta leading-snug text-muted">
-				{via === 'tailnet'
-					? 'Only devices on your tailnet can reach this address, from anywhere. '
-					: ''}It keeps running while you use the rest of the app, and the Vita stays awake. Stop it
-				from the Start menu.
-			</p>
+			{#if via === 'tailnet'}
+				<p class="text-meta leading-snug text-muted">
+					Only devices on your tailnet can reach this address, from anywhere.
+				</p>
+			{/if}
 		</div>
 	{/if}
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
