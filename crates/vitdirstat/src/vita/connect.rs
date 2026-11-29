@@ -26,6 +26,8 @@ use crate::{settings, store, tailnet};
 
 const WIFI_EVERY: Duration = Duration::from_secs(2);
 const TAILNET_EVERY: Duration = Duration::from_secs(3);
+/// Time each frame may spend filling the font cache.
+const WARM_BUDGET: Duration = Duration::from_millis(12);
 /// The network library's working memory.
 const NET_MEMORY: usize = 1024 * 1024;
 
@@ -98,6 +100,7 @@ impl Connections {
 
     /// Checks Wi-Fi now and then. Returns true when the menu needs a redraw.
     pub fn tick(&mut self, app: &mut App) -> bool {
+        ui::warm_step(app, WARM_BUDGET);
         if self.last_wifi.is_some_and(|t| t.elapsed() < WIFI_EVERY) {
             return false;
         }

@@ -115,8 +115,8 @@ pub struct Settings {
     rows: Vec<Row>,
     /// Values as the file or a change left them, by key.
     values: BTreeMap<String, String>,
-    /// Changed since the last load or save.
-    dirty: bool,
+    /// The values as the file has them, after the last load or save.
+    saved: BTreeMap<String, String>,
 }
 
 impl Settings {
@@ -130,7 +130,7 @@ impl Settings {
                 }
             }
         }
-        Settings { rows: Vec::new(), values, dirty: false }
+        Settings { rows: Vec::new(), saved: values.clone(), values }
     }
 
     /// Adds `row`, or replaces the row with its key. Rows list by section,
@@ -170,8 +170,12 @@ impl Settings {
         if !row.choices.iter().any(|c| c.value == value) || self.get(key) == value {
             return false;
         }
-        self.values.insert(key.to_string(), value.to_string());
-        self.dirty = true;
+        // Back to how the file had it: a key the file lacked goes again.
+        if !self.saved.contains_key(key) && value == row.choices[0].value {
+            self.values.remove(key);
+        } else {
+            self.values.insert(key.to_string(), value.to_string());
+        }
         true
     }
 
@@ -235,19 +239,20 @@ pub fn load(fs: &mut dyn Fs, path: &str, into: &mut Settings) {
     store::recover(fs, path);
     let text = fs.read(path).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
     let loaded = Settings::parse(&text);
-    (into.values, into.dirty) = (loaded.values, false);
+    (into.values, into.saved) = (loaded.values, loaded.saved);
 }
 
 /// Writes the settings through the crash-safe store if anything changed,
 /// keeping lines other versions wrote.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub fn save(fs: &mut dyn Fs, path: &str, settings: &mut Settings) -> io::Result<()> {
-    if !settings.dirty {
+    // Changing a value and changing it back leaves nothing to write.
+    if settings.values == settings.saved {
         return Ok(());
     }
     let existing = fs.read(path).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
     store::write(fs, path, settings.merge(&existing).as_bytes())?;
-    settings.dirty = false;
+    settings.saved = settings.values.clone();
     Ok(())
 }
 
@@ -339,6 +344,10 @@ mod tests {
         load(&mut fs, &path, &mut s);
         save(&mut fs, &path, &mut s).unwrap();
         assert!(!std::path::Path::new(&path).exists());
+        s.set("motion", "on");
+        s.set("motion", "off");
+        save(&mut fs, &path, &mut s).unwrap();
+        assert!(!std::path::Path::new(&path).exists(), "saved a change that was undone");
         s.set("motion", "on");
         save(&mut fs, &path, &mut s).unwrap();
         let mut again = Settings::default();

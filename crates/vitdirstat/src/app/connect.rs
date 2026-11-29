@@ -85,6 +85,8 @@ pub struct Connect {
     pub(super) overlay: Option<Overlay>,
     /// Where the footer item was drawn, for touch.
     footer: Option<Rect>,
+    /// Metrics (`None`) and glyphs still to render, see [`warm_step`].
+    warm: std::collections::VecDeque<(Option<char>, Style)>,
 }
 
 impl Connect {
@@ -331,19 +333,51 @@ pub(super) fn draw_footer_item(app: &mut App, y: i32, right: i32) -> i32 {
     x - 16
 }
 
-/// Draws the menu's and dialogs' characters once at launch, so the system
-/// font has them cached before the first Start menu or PIN; drawing them
-/// the first time takes up to half a second. The next frame covers them.
+/// The text styles the Start menu, the FTP dialogs and Settings use, and
+/// the characters to have ready in each.
+const WARM: &[(Style, &str)] = &[
+    (META.bold(), LETTERS),
+    (BODY, LETTERS),
+    (META, LETTERS),
+    (SMALL, LETTERS),
+    (HEADING.bold(), LETTERS),
+    (BODY.bold(), LETTERS),
+    (DISPLAY.bold(), "0123456789"),
+    (Style::new(28).bold(), "Settings"),
+];
+const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-?!/()'\u{2026}\u{00d7}";
+
+/// Queues every style's metrics, then its glyphs, for [`warm_step`]. The
+/// system font takes up to 10 ms a glyph and longer for a style's first
+/// metrics, which a first Start menu or PIN would otherwise wait for.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub fn warm_glyphs(app: &mut App) {
-    let t = std::time::Instant::now();
-    let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-?!/()'\u{2026}\u{00d7}";
-    for style in [BODY, META, META.bold(), SMALL, HEADING.bold(), BODY.bold()] {
-        app.text(0, 100, text, style, palette::FG);
+    app.connect.warm = WARM.iter().map(|&(style, _)| (None, style)).collect();
+    for &(style, chars) in WARM {
+        app.connect.warm.extend(chars.chars().map(|c| (Some(c), style)));
     }
-    app.text(0, 100, "0123456789", DISPLAY.bold(), palette::FG);
-    app.dirty = true;
-    crate::log::log!("warmed glyphs in {} ms", t.elapsed().as_millis());
+}
+
+/// Renders queued glyphs into the font's cache until `budget` is spent,
+/// so a frame never waits long on it. Returns whether any are left.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+pub fn warm_step(app: &mut App, budget: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < budget {
+        let Some((c, style)) = app.connect.warm.pop_front() else {
+            crate::log::log!("glyphs ready");
+            return false;
+        };
+        match c {
+            None => {
+                app.baseline(0, 20.0, style);
+            }
+            Some(c) => {
+                let _ = app.font.glyph(c, style);
+            }
+        }
+    }
+    !app.connect.warm.is_empty()
 }
 
 /// Draws the open Connect screen over everything else.
@@ -649,6 +683,17 @@ mod tests {
         app.settings.set("ftp_sign_in", "open");
         assert_eq!(ftp_settings(&app.settings).port, 2122);
         assert!(ftp_settings(&app.settings).open);
+    }
+
+    #[test]
+    fn warm_up_runs_in_steps_and_ends() {
+        let (mut app, _) = app();
+        warm_glyphs(&mut app);
+        let queued = app.connect.warm.len();
+        assert!(queued > WARM.len() * 2);
+        assert!(!warm_step(&mut app, std::time::Duration::from_secs(5)));
+        assert!(app.connect.warm.is_empty());
+        assert!(!warm_step(&mut app, std::time::Duration::from_secs(1)));
     }
 
     #[test]
