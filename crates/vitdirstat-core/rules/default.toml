@@ -28,7 +28,7 @@ path = "{dev}:tai/**"
 category = "system"
 subtype = "plugins"
 protection = "never"
-explain = "HENkaku loads your plugins from ux0:tai. Deleting it makes HENkaku fall back to ur0:tai, so your plugins stop loading and your setup changes."
+explain = "HENkaku loads your plugins from here. Without it they fall back to ur0:tai and stop loading."
 
 [[rule]]
 id = "ur0-tai"
@@ -36,7 +36,7 @@ path = "ur0:tai/**"
 category = "system"
 subtype = "plugins"
 protection = "never"
-explain = "taiHEN reads its plugin list from ur0:tai when ux0:tai is missing. Deleting it can stop your plugins loading at boot."
+explain = "taiHEN reads plugins from here when ux0:tai is missing. Deleting it can stop them loading."
 
 [[rule]]
 id = "app-db"
@@ -44,7 +44,7 @@ path = "ur0:shell/db/app.db"
 category = "system"
 subtype = "database"
 protection = "never"
-explain = "The home screen reads the list of installed apps from this database. Deleting it while the system runs can leave the home screen broken."
+explain = "The home screen lists installed apps from this database. Deleting it can leave it broken."
 
 [[rule]]
 id = "ur0"
@@ -52,7 +52,7 @@ path = "ur0:**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "ur0 is the Vita's internal user partition, with the app database, system settings and fallback plugins. VitDirStat shows it but never deletes from it."
+explain = "The Vita's internal partition, with the app database and settings. VitDirStat never deletes here."
 
 [[rule]]
 id = "licence"
@@ -76,7 +76,7 @@ path = "{dev}:id.dat"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The system writes id.dat to tie this card to the console and its account. Deleting it can stop the card's content from loading."
+explain = "This ties the card to the console and its account. Without it the card's content can stop loading."
 
 [[rule]]
 id = "iconlayout"
@@ -92,7 +92,7 @@ path = "{dev}:mtp/**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The system uses this folder for Content Manager transfers. Deleting it can break copying to and from a computer."
+explain = "Content Manager uses this folder. Deleting it can break copying to and from a computer."
 
 [[rule]]
 id = "mms"
@@ -100,7 +100,7 @@ path = "{dev}:mms/**"
 category = "system"
 subtype = "database"
 protection = "never"
-explain = "The Music, Video and Photos apps keep their media database here. Deleting it makes the system rebuild it, and playlists can be lost."
+explain = "The Music, Video and Photos apps keep their database here. Deleting it can lose playlists."
 
 [[rule]]
 id = "sceiotrash"
@@ -108,13 +108,13 @@ path = "{dev}:SceIoTrash/**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The system empties this folder itself. Deleting from it by hand can interrupt a removal the system has started."
+explain = "The system empties this folder itself. Deleting by hand can interrupt a removal in progress."
 
 [[rule]]
 id = "h-encore"
 path = ["{dev}:app/PCSG90096/**", "**/bootstrap.self"]
 protection = "never"
-explain = "h-encore boots HENkaku from this title (PCSG90096). Deleting it removes the exploit you start HENkaku with."
+explain = "h-encore starts HENkaku from this title. Deleting it removes the exploit you start HENkaku with."
 
 [[rule]]
 id = "adrenaline-firmware"

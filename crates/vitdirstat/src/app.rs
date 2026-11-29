@@ -77,6 +77,8 @@ pub struct Status {
     pub progress: Option<f64>,
     /// When the scan on screen finished, in seconds since the Unix epoch.
     pub scanned_at: u64,
+    /// Seconds to add to UTC for the console's local time.
+    pub utc_offset: i64,
 }
 
 pub struct App {
@@ -418,7 +420,10 @@ impl App {
         let free = format!("{} free", format::size(status.usage.free));
         let state = match status.progress {
             Some(p) => format!("Scanning {}%", (p * 100.0).round() as u32),
-            None if status.scanned_at > 0 => format!("Scanned {}", format::date(status.scanned_at)),
+            None if status.scanned_at > 0 => {
+                let local = status.scanned_at.saturating_add_signed(status.utc_offset);
+                format!("Scanned {}", format::date(local))
+            }
             None => String::new(),
         };
         let right = SCREEN_W as i32 - MARGIN;

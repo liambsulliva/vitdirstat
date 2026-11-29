@@ -124,7 +124,7 @@ Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bl
 - Square corners everywhere.
 - The selection is a 2 px outline in the foreground colour, inset by 2 px.
 - The map has no labels on tiles. The sidebar names and sizes the selected folder or Library section.
-- Text draws into the same P8 buffer. Entries 226 to 239 hold seven partial shades each of the foreground and the muted text colour over the background, so glyph edges stay antialiased at eight levels. The Latin face has no ○, so the footer draws that button as a ring.
+- Text draws into the same P8 buffer. Entries 226 to 239 hold seven partial shades each of the foreground and the muted text colour over the background, so glyph edges stay antialiased at eight levels. The Latin face has no ○ and substitutes `>` for ›, so the app draws both itself: ○ as a ring and › as two strokes. Protection notes are written to fit three lines of the sidebar at 13 px.
 - The CPU draws the map into a 960×544 paletted (P8) texture whenever the layout changes. The same pass fills a hit-test buffer that maps each pixel to its item. Each frame the GPU draws that texture plus the overlays: selection, labels, cursor. Greying out other types only rewrites the 256-entry palette, so it's instant and can fade over a few frames.
 - Freed space after a delete shows as hatched tiles until the next rescan.
 

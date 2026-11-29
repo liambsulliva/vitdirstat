@@ -52,7 +52,9 @@ pub fn draw(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32, y: i3
     let mut pen = x << 6;
     for c in s.chars() {
         let advance = font.advance(c, style);
-        if let Some(g) = font.glyph(c, style) {
+        if c == '›' {
+            chevron(pixels, stride, pen >> 6, y, style, colour);
+        } else if let Some(g) = font.glyph(c, style) {
             let gx = (pen >> 6) + g.left;
             let gy = y - g.top;
             for row in 0..g.h as i32 {
@@ -87,4 +89,39 @@ pub fn draw_spans(pixels: &mut [u8], stride: usize, font: &mut dyn Font, x: i32,
         pen = draw(pixels, stride, font, pen, y, &span.text, span.style, *colour);
     }
     pen
+}
+
+/// › drawn as two antialiased strokes, since the system's Latin face
+/// substitutes `>` for it. It fills the x-height, like the mockup's font.
+fn chevron(pixels: &mut [u8], stride: usize, x: i32, y: i32, style: Style, colour: u8) {
+    let size = style.size as f32;
+    let (left, w) = (x as f32 + size * 0.14, size * 0.24);
+    let (top, bottom) = (y as f32 - size * 0.52, y as f32 - size * 0.02);
+    let mid = (top + bottom) / 2.0;
+    let half = size * if style.bold { 0.065 } else { 0.045 } + 0.25;
+    let segs = [((left, top), (left + w, mid)), ((left + w, mid), (left, bottom))];
+    let rows = (pixels.len() / stride) as i32;
+    for py in (top - 2.0) as i32..=(bottom + 2.0) as i32 {
+        for px in (left - 2.0) as i32..=(left + w + 2.0) as i32 {
+            if py < 0 || py >= rows || px < 0 || px >= stride as i32 {
+                continue;
+            }
+            let p = (px as f32 + 0.5, py as f32 + 0.5);
+            let d = segs.iter().map(|&(a, b)| distance(p, a, b)).fold(f32::MAX, f32::min);
+            let a = (half + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let at = py as usize * stride + px as usize;
+                let shade = palette::text(colour, (a * 255.0) as u8);
+                if shade != palette::BG && (pixels[at] == palette::BG || shade == colour) {
+                    pixels[at] = shade;
+                }
+            }
+        }
+    }
+}
+
+fn distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    ((p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)).sqrt()
 }

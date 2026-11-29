@@ -13,6 +13,7 @@ use sdl2::controller::Button as Pad;
 use sdl2::event::Event;
 use sdl2::pixels::{Color, PixelFormatEnum};
 use sdl2::rect::Rect as SdlRect;
+use vitasdk_sys::{SceRtcTick, sceRtcConvertUtcToLocalTime, sceRtcGetCurrentTick};
 use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
 use vitdirstat_core::snapshot::{self, Meta};
 use vitdirstat_core::{DirSource, Metric, Rules, Tree, Walker};
@@ -203,7 +204,8 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
     let mut needs_layout = true;
     let mut last_layout = Instant::now();
     let mut was_done = false;
-    log!("frontend up");
+    let utc_offset = utc_offset();
+    log!("frontend up, local time is UTC{utc_offset:+} s");
 
     'frame: loop {
         for event in events.poll_iter() {
@@ -246,7 +248,7 @@ fn frontend(shared: &Arc<Mutex<Scan>>, mut usage: Usage) -> Result<(), String> {
             if needs_layout {
                 let left = if done { 0 } else { usage.used().saturating_sub(scanned) };
                 s.tree.set_unscanned(left);
-                app.relayout(&s.tree, Status { usage, progress, scanned_at: s.scanned_at });
+                app.relayout(&s.tree, Status { usage, progress, scanned_at: s.scanned_at, utc_offset });
                 needs_layout = false;
                 last_layout = Instant::now();
             }
@@ -287,6 +289,16 @@ fn rescan(shared: &Arc<Mutex<Scan>>) -> Option<Usage> {
     *lock(shared) = fresh_scan(cluster);
     start_scan(shared, usage);
     Some(usage)
+}
+
+/// The console's time zone and daylight saving, in seconds ahead of UTC.
+fn utc_offset() -> i64 {
+    let mut utc = SceRtcTick { tick: 0 };
+    let mut local = SceRtcTick { tick: 0 };
+    // SAFETY: both ticks are plain data the calls fill in.
+    let ok = unsafe { sceRtcGetCurrentTick(&mut utc) == 0 && sceRtcConvertUtcToLocalTime(&utc, &mut local) == 0 };
+    // Ticks are microseconds; round to whole minutes, as zones are.
+    if ok { ((local.tick as i64 - utc.tick as i64) / 60_000_000) * 60 } else { 0 }
 }
 
 fn map_button(b: Pad) -> Option<Button> {

@@ -24,6 +24,7 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceSqlite_stub",
   "ScePromoterUtil_stub",
   "ScePvf_stub",
+  "SceRtc_stub",
 ] }
 
 [package.metadata.vita]

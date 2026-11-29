@@ -38,7 +38,7 @@ pub fn run() {
     let mut app = App::new(&tree, Box::new(NoFont));
     let total = tree.node(tree.root()).allocated;
     let usage = Usage { total: total + total / 4, free: total / 4 };
-    app.relayout(&tree, Status { usage, progress: None, scanned_at: 0 });
+    app.relayout(&tree, Status { usage, progress: None, scanned_at: 0, utc_offset: 0 });
     let mut rgba = vec![0u8; SCREEN_W * SCREEN_H * 4];
     app.expand(&mut rgba, SCREEN_W * 4);
     if let Err(e) = write_ppm("treemap.ppm", &rgba) {
