@@ -200,9 +200,14 @@ def section(s, h, log):
         s.check("nothing listens after the stop", True)
 
     print("Settings")
-    open_row(s, h, "Settings", "Settings", settings=lambda v: v.startswith("ftp_sign_in:"))
+    open_row(s, h, "Settings", "Settings", settings=lambda v: v != "closed")
     s.shot("settings")
-    s.step("↓ → changes the port", lambda: [h.press("down"), h.press("right")], settings="ftp_port:2122")
+    # Other features' rows come first; walk down to the FTP port by name.
+    for _ in range(12):
+        if s.state.get("settings", "").startswith("ftp_port:"):
+            break
+        s.step("↓ looks for FTP port", lambda: h.press("down"), settings=lambda v: v != "closed")
+    s.step("→ changes the port", lambda: h.press("right"), settings="ftp_port:2122")
     s.step("← puts it back", lambda: h.press("left"), settings="ftp_port:2121")
     s.step("○ closes Settings", lambda: h.press("circle"), settings="closed", menu="closed")
     tailnet_section(s, h, log)
