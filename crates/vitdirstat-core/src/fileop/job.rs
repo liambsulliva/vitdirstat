@@ -284,7 +284,17 @@ impl Job {
             make_dest: false,
             expert: false,
             started_at,
-            items: sources.iter().map(|s| Item::new(s)).collect(),
+            items: sources
+                .iter()
+                .map(|s| {
+                    let mut item = Item::new(s);
+                    // Extract unpacks into a folder named after the archive.
+                    if op == Op::Extract {
+                        item.name = super::names::stem(file_name(s)).to_string();
+                    }
+                    item
+                })
+                .collect(),
             for_all: None,
             stopped: false,
             halted: None,

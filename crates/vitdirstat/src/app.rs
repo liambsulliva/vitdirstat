@@ -12,6 +12,7 @@ use crate::font::{self, Font};
 
 mod files;
 mod menu;
+use menu::{MenuItem, ROW_H as MENU_ROW_H};
 mod ops;
 mod ops_draw;
 pub mod ops_settings;
@@ -20,6 +21,8 @@ mod ops_tests;
 
 #[cfg_attr(not(target_os = "vita"), allow(unused_imports))]
 pub use ops::{ConflictView, JobView, Request, Side};
+pub mod connect;
+pub mod settings;
 
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
@@ -98,6 +101,8 @@ pub enum Action {
     Toast,
     /// File operation requests wait in [`App::take_requests`].
     Ops,
+    Connect(connect::Request),
+    Settings(crate::settings::Event),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,10 +228,17 @@ pub struct App {
     /// compose began, for the stage timings.
     text_ms: f64,
     classify_ms: f64,
+    /// FTP.
+    pub connect: connect::Connect,
+    /// The settings and their screen; derefs to [`crate::settings::Settings`].
+    pub settings: settings::Screen,
 }
 
 impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
+        let mut settings = settings::Screen::default();
+        connect::register(&mut settings);
+        ops::register(&mut settings);
         App {
             layout: Layout::default(),
             pixels: vec![palette::BG; SCREEN_W * SCREEN_H],
@@ -269,6 +281,8 @@ impl App {
             rows_key: None,
             text_ms: 0.0,
             classify_ms: 0.0,
+            connect: Default::default(),
+            settings,
         }
     }
 
@@ -405,6 +419,14 @@ impl App {
         if self.ops_open() {
             return self.press_ops(button, tree);
         }
+        if self.settings.is_open {
+            let changed = settings::press(self, button);
+            self.take_expert_confirm();
+            return changed;
+        }
+        if self.connect.is_open() {
+            return connect::press(self, button);
+        }
         if self.details_of.is_some() {
             if matches!(button, Button::Back | Button::Start) {
                 self.close_overlay();
@@ -465,11 +487,19 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
-        // An open panel takes every tap: outside it closes the panel, as
-        // the mockup's backdrop does; inside does nothing yet.
         if self.ops_open() {
             return self.tap_ops(x, y, tree);
         }
+        if self.settings.is_open {
+            let changed = settings::tap(self, x, y);
+            self.take_expert_confirm();
+            return changed;
+        }
+        if let Some(redraw) = connect::tap(self, x, y) {
+            return redraw;
+        }
+        // An open panel takes every tap: outside it closes the panel, as
+        // the mockup's backdrop does; a tap on the menu runs its row.
         if let Some(panel) = self.panel {
             if panel.contains(x, y) {
                 return self.menu.is_some() && self.tap_menu(x, y, tree);
@@ -576,7 +606,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -590,7 +620,9 @@ impl App {
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
             self.ops_trace(),
-            self.ops.settings.expert,
+            self.expert(),
+            self.connect.trace(),
+            self.settings.trace(),
         )
     }
 
@@ -617,6 +649,7 @@ impl App {
         self.menu = None;
         self.details_of = None;
         self.panel = None;
+        self.connect.overlay = None;
     }
 
     /// The node the selection stands for, if it's a real file or folder.
@@ -931,6 +964,8 @@ impl App {
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        connect::draw(self);
+        settings::draw(self);
         self.draw_ops(tree);
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
@@ -1127,7 +1162,7 @@ impl App {
         let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
         let ur0 = vitdirstat_core::fileop::device(path).eq_ignore_ascii_case(vitdirstat_core::fileop::READ_ONLY_DEVICE);
         match c.protection {
-            Protection::Never | Protection::Managed if self.ops.settings.expert && !ur0 => {
+            Protection::Never | Protection::Managed if self.expert() && !ur0 => {
                 Some(("Expert mode.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
             }
             Protection::Safe => None,
@@ -1298,10 +1333,13 @@ impl App {
         let right = SCREEN_W as i32 - MARGIN;
         let free_x = right - self.width(&free, META);
         self.text(free_x, y, &free, META, palette::FG);
+        let mut left = free_x - 16;
         if !state.is_empty() {
-            let state_x = free_x - 16 - self.width(&state, META);
-            self.text(state_x, y, &state, META, palette::FG_MUTED);
+            left -= self.width(&state, META);
+            self.text(left, y, &state, META, palette::FG_MUTED);
+            left -= 16;
         }
+        connect::draw_footer_item(self, y, left);
     }
 
     /// A 1 px circle outline of radius `r` around (`cx`, `cy`).

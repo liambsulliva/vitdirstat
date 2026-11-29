@@ -17,6 +17,7 @@ use vitdirstat_core::{Rect, Tree, format};
 use super::{App, Button, find_path};
 use crate::card::{Card, Space};
 use super::ops_settings::OpSettings;
+use crate::settings::{Choice as SettingChoice, Event, Row as SettingRow, Section, Settings};
 
 /// What the app asks the frontend to do.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -32,7 +33,6 @@ pub enum Request {
     Recover(bool),
     /// Open the system keyboard over the name dialog.
     Keyboard { title: String, text: String },
-    SaveSettings,
     /// Scan these devices again, such as `ux0`, since the card changed.
     Rescan(Vec<String>),
 }
@@ -128,7 +128,6 @@ pub(super) enum Screen {
     Progress,
     Summary { summary: Summary, scroll: usize },
     Recovery { recovery: Recovery, index: usize },
-    #[allow(dead_code)]
     Expert { index: usize },
 }
 
@@ -183,19 +182,45 @@ impl App {
         std::mem::take(&mut self.ops.requests)
     }
 
+    /// The protection rules with Expert mode, and the device USB mode
+    /// has, if any, out of reach.
     pub(super) fn access(&self) -> Access<'_> {
-        Access::new(&self.rules, self.ops.settings.expert)
+        let mut a = Access::new(&self.rules, self.expert());
+        if let Some(d) = crate::usb::lock::device() {
+            let reason = crate::usb::lock::Blocked { device: d.clone() }.to_string();
+            a.unavailable.push((d, reason));
+        }
+        a
+    }
+
+    /// Whether Expert mode is on, from its Settings row.
+    pub(super) fn expert(&self) -> bool {
+        self.settings.get(EXPERT.key) == "on"
+    }
+
+    /// Settings asks before Expert mode changes: on takes the hold
+    /// confirm, off applies at once.
+    pub(super) fn take_expert_confirm(&mut self) {
+        let mut asked = None;
+        self.actions.retain(|a| match a {
+            super::Action::Settings(Event::Confirm { key, value }) if *key == EXPERT.key => {
+                asked = Some(*value);
+                false
+            }
+            _ => true,
+        });
+        match asked {
+            Some("on") => self.ops.screens.push(Screen::Expert { index: 0 }),
+            Some(_) => {
+                self.settings.set(EXPERT.key, "off");
+                self.say("Expert mode is off. Locked items are locked again.");
+            }
+            None => {}
+        }
     }
 
     pub(super) fn access_without_expert(&self) -> Access<'_> {
         Access::new(&self.rules, false)
-    }
-
-    // Settings calls this once its row API lands.
-    #[allow(dead_code)]
-    /// Expert mode and the hold length, as Settings loaded them.
-    pub fn set_settings(&mut self, settings: OpSettings) {
-        self.ops.settings = settings;
     }
 
     pub fn set_card(&mut self, card: Box<dyn Card>) {
@@ -270,7 +295,7 @@ impl App {
             self.say(&d.sentence());
             return;
         }
-        let caution = (self.ops.settings.expert && self.access_without_expert().change(path, is_dir).is_err())
+        let caution = (self.expert() && self.access_without_expert().change(path, is_dir).is_err())
             .then(|| self.access().change(path, is_dir).ok().flatten().map(|w| w.text))
             .flatten();
         let name = file_name(path).to_string();
@@ -337,27 +362,6 @@ impl App {
         rows.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         let total = rows.iter().map(|r| r.bytes).sum();
         self.ops.screens.push(Screen::Confirm { rows, total });
-    }
-
-    // Settings calls this once its row API lands.
-    #[allow(dead_code)]
-    /// Settings' Expert mode row: off goes off at once, on asks first.
-    pub fn press_expert_row(&mut self) {
-        if self.ops.settings.expert {
-            self.ops.settings.expert = false;
-            self.request(Request::SaveSettings);
-            self.say("Expert mode is off. Locked items are locked again.");
-        } else {
-            self.ops.screens.push(Screen::Expert { index: 0 });
-        }
-    }
-
-    // Settings calls this once its row API lands.
-    #[allow(dead_code)]
-    /// Settings' hold-to-confirm row: ← and → step the length.
-    pub fn step_hold_row(&mut self, dir: i32) {
-        self.ops.settings.step_hold(dir);
-        self.request(Request::SaveSettings);
     }
 
     /// The launch screen for a job the journal says didn't finish.
@@ -571,13 +575,12 @@ impl App {
             Some(Screen::Confirm { rows, .. }) => {
                 let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
                 let mut job = Job::new(self.job_id(), Op::Delete, None, &paths, self.now());
-                job.expert = self.ops.settings.expert;
+                job.expert = self.expert();
                 self.start_job(job);
             }
             Some(Screen::Expert { .. }) => {
-                self.ops.settings.expert = true;
+                self.settings.set(EXPERT.key, "on");
                 self.ops.screens.pop();
-                self.request(Request::SaveSettings);
                 self.say("Expert mode is on. Locked items now carry a caution line instead of a lock.");
             }
             _ => {}
@@ -587,18 +590,18 @@ impl App {
         }
     }
 
-    fn start_job(&mut self, job: Job) {
+    pub(super) fn start_job(&mut self, job: Job) {
         self.ops.job = Some(JobView::new(&job));
         self.ops.screens = vec![Screen::Progress];
         self.request(Request::Start(job));
     }
 
     /// A journal id: the time in microseconds, unique enough for one card.
-    fn job_id(&self) -> u64 {
+    pub(super) fn job_id(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_micros() as u64)
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
     }
 
@@ -778,7 +781,7 @@ impl App {
         let paths: Vec<String> = d.sources.iter().map(|(s, _)| s.clone()).collect();
         let mut job = Job::new(self.job_id(), d.op, Some(Self::dest_path(d)), &paths, self.now());
         job.make_dest = d.new_folder.is_some();
-        job.expert = self.ops.settings.expert;
+        job.expert = self.expert();
         self.start_job(job);
     }
 
@@ -903,4 +906,20 @@ impl Dest {
             _ => "Extract",
         }
     }
+}
+
+/// The Expert mode row in Settings. Changing it comes back as a confirm,
+/// so turning it on can ask first.
+const EXPERT: SettingRow = SettingRow {
+    key: "expert_mode",
+    section: Section::FileOperations,
+    label: "Expert mode",
+    hint: Some("Lets you change locked items. ur0 stays read-only."),
+    choices: &[SettingChoice::new("off", "Off"), SettingChoice::new("on", "On")],
+    confirm: true,
+};
+
+/// Adds the file operations' rows to Settings.
+pub(super) fn register(settings: &mut Settings) {
+    settings.register(EXPERT);
 }

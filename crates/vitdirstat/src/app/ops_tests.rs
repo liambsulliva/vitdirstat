@@ -131,7 +131,7 @@ fn start_menu_lists_file_operations() {
     select(&mut app, &tree, "ux0:data/gamex");
     press(&mut app, &tree, &[Button::Start]);
     let items: Vec<String> = app.menu_items(&tree).iter().map(|i| format!("{i:?}")).collect();
-    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export"]);
+    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Ftp", "Settings"]);
     // → jumps to the right column, → again picks the next device there.
     press(&mut app, &tree, &[Button::Right]);
     assert_eq!(field(&app.trace(&tree), "menu"), "Device:ux0");
@@ -291,16 +291,23 @@ fn expert_mode_unlocks_after_a_long_hold() {
     assert_eq!(field(&app.trace(&tree), "marked"), "0");
     assert_eq!(field(&app.trace(&tree), "details"), "ux0:tai");
     press(&mut app, &tree, &[Button::Back]);
-    app.step_hold_row(1);
-    assert_eq!(app.ops.settings.hold_ms, 2000);
-    assert!(app.take_requests().iter().any(|r| matches!(r, Request::SaveSettings)));
-    app.step_hold_row(-1);
-    app.press_expert_row();
+    // Settings' Expert mode row asks first.
+    menu_to(&mut app, &tree, "Settings");
+    press(&mut app, &tree, &[Button::Open]);
+    for _ in 0..20 {
+        if field(&app.trace(&tree), "settings").starts_with("expert_mode:") {
+            break;
+        }
+        press(&mut app, &tree, &[Button::Down]);
+    }
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:off");
+    press(&mut app, &tree, &[Button::Open]);
     assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
     // × on Keep it off closes it.
     press(&mut app, &tree, &[Button::Open]);
-    assert_eq!(field(&app.trace(&tree), "ops"), "none");
-    app.press_expert_row();
+    assert_eq!(field(&app.trace(&tree), "expert"), "false");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Expert:0");
     press(&mut app, &tree, &[Button::Down, Button::Open]);
     assert_eq!(field(&app.trace(&tree), "ops"), "Expert:1:held");
     std::thread::sleep(std::time::Duration::from_millis(1600));
@@ -309,6 +316,9 @@ fn expert_mode_unlocks_after_a_long_hold() {
     assert!(app.tick(&tree));
     assert_eq!(field(&app.trace(&tree), "expert"), "true");
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "settings"), "expert_mode:on");
+    press(&mut app, &tree, &[Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "settings"), "closed");
     // ux0:tai now takes a mark, with a caution line.
     press(&mut app, &tree, &[Button::Mark]);
     assert_eq!(field(&app.trace(&tree), "marked"), "1");

@@ -1,0 +1,189 @@
+//! Client paths and what a client may do with them.
+//!
+//! The root `/` lists the devices. `/ux0:/data/a.txt` is `ux0:data/a.txt`
+//! on the Vita. `..` can't climb above the root.
+
+use vitdirstat_core::Rules;
+use vitdirstat_core::rules::{Protection, Subject};
+
+/// How ur0 shows over FTP. It's never writable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ur0Access {
+    #[default]
+    Hidden,
+    ReadOnly,
+}
+
+/// Why a command was refused, as the `550` reply says it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Denied {
+    NotFound,
+    Usb(String),
+    ReadOnly(String),
+    Locked,
+}
+
+impl Denied {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Denied::NotFound => "No such file or folder.".into(),
+            Denied::Usb(dev) => format!("{dev} is connected over USB."),
+            Denied::ReadOnly(dev) => format!("{dev} is read-only."),
+            Denied::Locked => "Locked. VitDirStat protects this item.".into(),
+        }
+    }
+}
+
+/// Resolves `arg` against the virtual `cwd` to a clean absolute virtual
+/// path, or `None` when it would climb above the root.
+pub(crate) fn resolve(cwd: &str, arg: &str) -> Option<String> {
+    let base = if arg.starts_with('/') { "" } else { cwd };
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in base.split('/').chain(arg.split('/')) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop()?;
+            }
+            s => segs.push(s),
+        }
+    }
+    Some(format!("/{}", segs.join("/")))
+}
+
+/// The Vita path for a virtual path: `/ux0:/a/b` is `ux0:a/b` and `/ux0:`
+/// is `ux0:`. `None` for the root, or when the first segment isn't a
+/// device.
+pub(crate) fn to_real(vpath: &str) -> Option<String> {
+    let rest = vpath.strip_prefix('/')?;
+    let (dev, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    if !is_device(dev) {
+        return None;
+    }
+    Some(format!("{dev}{tail}"))
+}
+
+/// `ux0:`, `uma0:`: one trailing colon and no other.
+pub(crate) fn is_device(seg: &str) -> bool {
+    seg.len() >= 2 && seg.ends_with(':') && !seg[..seg.len() - 1].contains(':')
+}
+
+/// The device part of a Vita path, with its colon.
+pub(crate) fn device_of(real: &str) -> &str {
+    real.find(':').map_or(real, |i| &real[..=i])
+}
+
+/// The rules for one session's paths.
+pub(crate) struct Policy<'a> {
+    pub(crate) devices: &'a [String],
+    pub(crate) ur0: Ur0Access,
+    pub(crate) usb: Option<String>,
+    pub(crate) rules: &'a Rules,
+}
+
+impl Policy<'_> {
+    /// The devices the root lists.
+    pub(crate) fn listed(&self) -> Vec<String> {
+        self.devices.iter().filter(|d| self.device_ok(d).is_ok()).cloned().collect()
+    }
+
+    fn device_ok(&self, dev: &str) -> Result<(), Denied> {
+        if !self.devices.iter().any(|d| d == dev) {
+            return Err(Denied::NotFound);
+        }
+        if dev == "ur0:" && self.ur0 == Ur0Access::Hidden {
+            return Err(Denied::NotFound);
+        }
+        if self.usb.as_deref().is_some_and(|u| u == dev) {
+            return Err(Denied::Usb(dev.trim_end_matches(':').to_string()));
+        }
+        Ok(())
+    }
+
+    /// Reading `real` (listing, downloading, changing into it).
+    pub(crate) fn read(&self, real: &str) -> Result<(), Denied> {
+        self.device_ok(device_of(real))
+    }
+
+    /// Creating something new at `real`.
+    pub(crate) fn write(&self, real: &str) -> Result<(), Denied> {
+        let dev = device_of(real);
+        self.device_ok(dev)?;
+        if dev == "ur0:" {
+            return Err(Denied::ReadOnly("ur0".into()));
+        }
+        if real == dev {
+            return Err(Denied::Locked);
+        }
+        Ok(())
+    }
+
+    /// Deleting, renaming or overwriting `real`.
+    pub(crate) fn change(&self, real: &str, is_dir: bool) -> Result<(), Denied> {
+        self.write(real)?;
+        if self.rules.classify(&Subject::new(real, is_dir)).protection == Protection::Never {
+            return Err(Denied::Locked);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_and_absolute_paths() {
+        assert_eq!(resolve("/", "ux0:").as_deref(), Some("/ux0:"));
+        assert_eq!(resolve("/ux0:", "data").as_deref(), Some("/ux0:/data"));
+        assert_eq!(resolve("/ux0:/data", "/uma0:/x").as_deref(), Some("/uma0:/x"));
+        assert_eq!(resolve("/ux0:/data", "..").as_deref(), Some("/ux0:"));
+        assert_eq!(resolve("/ux0:/data", "./a//b/").as_deref(), Some("/ux0:/data/a/b"));
+    }
+
+    #[test]
+    fn cannot_climb_above_the_root() {
+        assert_eq!(resolve("/", ".."), None);
+        assert_eq!(resolve("/ux0:", "../../x"), None);
+    }
+
+    #[test]
+    fn maps_to_vita_paths() {
+        assert_eq!(to_real("/ux0:").as_deref(), Some("ux0:"));
+        assert_eq!(to_real("/ux0:/data/a.txt").as_deref(), Some("ux0:data/a.txt"));
+        assert_eq!(to_real("/"), None);
+        assert_eq!(to_real("/data"), None);
+        assert_eq!(device_of("uma0:a/b"), "uma0:");
+    }
+
+    fn policy(rules: &Rules, ur0: Ur0Access, usb: Option<&str>) -> Vec<Result<(), Denied>> {
+        let devices = vec!["ux0:".to_string(), "uma0:".to_string(), "ur0:".to_string()];
+        let p = Policy { devices: &devices, ur0, usb: usb.map(String::from), rules };
+        vec![p.read("ur0:temp"), p.write("ur0:temp/a"), p.read("ux0:data"), p.change("ux0:tai/config.txt", false)]
+    }
+
+    #[test]
+    fn ur0_is_hidden_then_read_only() {
+        let rules = Rules::builtin();
+        let r = policy(&rules, Ur0Access::Hidden, None);
+        assert_eq!(r[0], Err(Denied::NotFound));
+        let r = policy(&rules, Ur0Access::ReadOnly, None);
+        assert_eq!(r[0], Ok(()));
+        assert_eq!(r[1], Err(Denied::ReadOnly("ur0".into())));
+    }
+
+    #[test]
+    fn locked_items_cannot_change() {
+        let rules = Rules::builtin();
+        assert_eq!(policy(&rules, Ur0Access::Hidden, None)[3], Err(Denied::Locked));
+    }
+
+    #[test]
+    fn usb_device_is_out_of_reach() {
+        let rules = Rules::builtin();
+        let devices = vec!["ux0:".to_string(), "uma0:".to_string()];
+        let p = Policy { devices: &devices, ur0: Ur0Access::Hidden, usb: Some("ux0:".into()), rules: &rules };
+        assert_eq!(p.read("ux0:data"), Err(Denied::Usb("ux0".into())));
+        assert_eq!(p.listed(), vec!["uma0:".to_string()]);
+    }
+}

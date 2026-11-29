@@ -132,8 +132,6 @@ impl FileOps {
                         out.redraw = true;
                     }
                 }
-                // Settings saves these once its row API lands.
-                Request::SaveSettings => log!("expert {}, hold {} ms", app.ops.settings.expert, app.ops.settings.hold_ms),
                 Request::Rescan(devices) => out.rescan.extend(devices),
             }
         }
@@ -175,6 +173,9 @@ impl FileOps {
         let spawned = thread::Builder::new().name("fileop".into()).stack_size(WORKER_STACK).spawn(move || {
             let started = Instant::now();
             let devices = touched(&job);
+            // USB mode can't take a device while the job uses it; one it
+            // already has fails the job's items there with the reason.
+            let _holds: Vec<_> = involved(&job).iter().filter_map(|d| crate::usb::lock::hold(&format!("{d}:")).ok()).collect();
             let summary = if dry { rehearse(&mut job, &shared) } else { work(&mut job, recover, &shared) };
             log!("{:?} job {} ended in {} ms: {}", job.op, job.id, started.elapsed().as_millis(), summary.counts);
             let (m, _) = &*shared;
@@ -187,6 +188,29 @@ impl FileOps {
             lock(&self.shared.0).running = false;
         }
     }
+}
+
+/// Every device a job reads or writes.
+fn involved(job: &Job) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for path in job.items.iter().map(|i| i.src.as_str()).chain(job.dest.as_deref()) {
+        let d = device(path).to_ascii_lowercase();
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The rules with the job's Expert mode, and USB mode's device out of
+/// reach.
+fn job_access(rules: &Rules, expert: bool) -> Access<'_> {
+    let mut a = Access::new(rules, expert);
+    if let Some(d) = crate::usb::lock::device() {
+        let reason = crate::usb::lock::Blocked { device: d.clone() }.to_string();
+        a.unavailable.push((d, reason));
+    }
+    a
 }
 
 /// The devices a job changes, to scan again afterwards.
@@ -243,15 +267,16 @@ impl Hooks for WorkerHooks<'_> {
 /// returns the finish summary.
 fn work(job: &mut Job, recover: Option<bool>, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
     let rules = Rules::builtin();
-    let access = Access::new(&rules, job.expert);
+    let access = job_access(&rules, job.expert);
     let mut fs = VitaCard;
     let mut hooks = WorkerHooks { shared, last: Instant::now() - PUBLISH_EVERY };
     if recover == Some(false) {
         job.stop(&mut fs, &mut hooks);
         return job.summary();
     }
+    let mut producer = super::produce::for_job(job);
     loop {
-        match job.run(&mut fs, &access, &mut hooks, None) {
+        match job.run(&mut fs, &access, &mut hooks, producer.as_deref_mut()) {
             Run::Conflict(i) => {
                 let view = conflict_view(job, &mut fs, &access, i);
                 let (m, cv) = &**shared;
@@ -291,7 +316,7 @@ fn rehearse(job: &mut Job, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
         }
     }
     let rules = Rules::builtin();
-    let access = Access::new(&rules, job.expert);
+    let access = job_access(&rules, job.expert);
     job.prepare(&mut DryCard, &access, &mut Dry);
     {
         let mut s = lock(&shared.0);
