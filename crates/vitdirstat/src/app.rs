@@ -2,7 +2,7 @@
 //! current view, the layout, the P8 screen buffer, the hit-test buffer and
 //! the selection.
 
-use vitdirstat_core::layout::{Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
+use vitdirstat_core::layout::{self, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
 use vitdirstat_core::rules::{Category, Classification};
 use vitdirstat_core::tree::NodeKind;
 use vitdirstat_core::{Layout, NodeId, Rect, Tree, palette};
@@ -111,6 +111,7 @@ impl App {
             self.selected = Some(tile);
             self.cursor = cursor;
             self.remember_selection();
+            self.draw_swatch(tree);
         }
         false
     }
@@ -125,6 +126,7 @@ impl App {
         self.selected = Some(tile);
         self.cursor = (x, y);
         self.remember_selection();
+        self.draw_swatch(tree);
         false
     }
 
@@ -179,16 +181,9 @@ impl App {
         self.fill(Rect::new(0, MAIN.bottom(), SCREEN_W as i32, 1), palette::BORDER);
         self.fill(Rect::new(SIDEBAR.x, SIDEBAR.y, 1, SIDEBAR.h), palette::BORDER);
 
+        self.draw_swatch(tree);
         let x = SIDEBAR.x + MARGIN;
         let width = SIDEBAR.w - 2 * MARGIN;
-        if let Some(i) = self.selected {
-            let t = self.layout.tiles[i];
-            let colour = match t.kind {
-                TileKind::Node(id) if t.has_children => palette::index_for(tree.node(id).class),
-                _ => t.colour,
-            };
-            self.fill(Rect::new(x, SIDEBAR.y + MARGIN, width, 32), colour);
-        }
         let largest = self.totals.iter().copied().max().unwrap_or(0).max(1);
         for (row, cat) in Category::ALL.into_iter().enumerate() {
             let y = SIDEBAR.y + 96 + row as i32 * 36;
@@ -204,6 +199,23 @@ impl App {
             self.fill(bar, palette::BORDER);
             self.fill(Rect::new(bar.x, bar.y, used, bar.h), palette::FG_MUTED);
         }
+        self.dirty = true;
+    }
+
+    /// The selection's colour at the top of the sidebar, redrawn on its own
+    /// when only the selection moves.
+    fn draw_swatch(&mut self, tree: &Tree) {
+        let swatch = Rect::new(SIDEBAR.x + MARGIN, SIDEBAR.y + MARGIN, SIDEBAR.w - 2 * MARGIN, 32);
+        let colour = self.selected.map_or(palette::BG, |i| {
+            let t = self.layout.tiles[i];
+            match t.kind {
+                TileKind::Node(id) if t.has_children => {
+                    palette::index_for(layout::dominant_class(tree, id, self.options.metric))
+                }
+                _ => t.colour,
+            }
+        });
+        self.fill(swatch, colour);
         self.dirty = true;
     }
 

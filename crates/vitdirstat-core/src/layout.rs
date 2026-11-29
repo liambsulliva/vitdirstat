@@ -173,7 +173,8 @@ impl Layout {
                         let n = tree.node(id);
                         tile.colour = match n.kind {
                             NodeKind::Unscanned => palette::UNSCANNED,
-                            _ => palette::index_for(n.class),
+                            NodeKind::Dir => palette::index_for(dominant_class(tree, id, opts.metric)),
+                            NodeKind::File => palette::index_for(n.class),
                         };
                         let opens = n.is_dir()
                             && n.first_child != crate::tree::NO_NODE
@@ -290,6 +291,25 @@ impl Layout {
         }
         None
     }
+}
+
+/// The colour class for a folder drawn as one block: the category with the
+/// most bytes among the files below it, with no subtype, as the mockup's
+/// `dominantCategory` does. Ties go to the earlier category; a folder with
+/// no files keeps its own class.
+pub fn dominant_class(tree: &Tree, id: NodeId, metric: Metric) -> u8 {
+    let mut totals = [0u64; 7];
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        let node = tree.node(n);
+        match node.kind {
+            NodeKind::File => totals[((node.class >> 4) as usize).min(6)] += node.measure(metric),
+            NodeKind::Dir => stack.extend(tree.children(n)),
+            NodeKind::Unscanned => {}
+        }
+    }
+    let best = (0..7).rev().max_by_key(|&c| totals[c]).unwrap_or(0);
+    if totals[best] == 0 { tree.node(id).class & 0xf0 } else { (best as u8) << 4 }
 }
 
 /// The node's children by weight, largest first, with the ones that would
@@ -625,6 +645,28 @@ mod tests {
                 assert_eq!(palette::category_of(at(x, y)), palette::category_of(base));
             }
         }
+    }
+
+    #[test]
+    fn solid_folders_take_their_largest_category() {
+        use crate::rules::{Category, Classification};
+        let mut t = Tree::new("ux0:", 0);
+        let d = t.add_dir(t.root(), "d");
+        let big = t.add_file(d, "big", 900);
+        let small = t.add_file(d, "small", 100);
+        t.node_mut(big).class = (Category::Media as u8) << 4 | 2;
+        t.node_mut(small).class = (Category::Games as u8) << 4;
+        t.node_mut(d).class = (Category::Apps as u8) << 4;
+        let media = (Category::Media as u8) << 4;
+        assert_eq!(dominant_class(&t, d, Metric::Logical), media);
+        assert_eq!(Classification::unpack(dominant_class(&t, d, Metric::Logical)).1, None);
+        let empty = t.add_dir(t.root(), "empty");
+        t.node_mut(empty).class = (Category::Saves as u8) << 4 | 1;
+        assert_eq!(dominant_class(&t, empty, Metric::Logical), (Category::Saves as u8) << 4);
+        // Too small to open, so it draws as one block in Media.
+        let l = Layout::new(&t, t.root(), MAP, &Options { frame_min: 10_000, ..no_gutters() });
+        let tile = l.tiles.iter().find(|x| x.kind == TileKind::Node(d)).unwrap();
+        assert_eq!(tile.colour, palette::index_for(media));
     }
 
     #[test]
