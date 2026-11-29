@@ -217,6 +217,9 @@ pub struct Io {
     last_tick: Option<Instant>,
     /// The on-screen keyboard is up for a search.
     pub typing: bool,
+    /// Requests from this frame's input, run at the start of the next one,
+    /// so the press itself only draws "Opening…" and stays quick.
+    pending: Vec<Request>,
 }
 
 const HEAD: usize = 512;
@@ -225,6 +228,17 @@ const MAX_SFO: u64 = 64 << 10;
 const MAX_IMAGE_FILE: u64 = 48 << 20;
 
 impl Io {
+    pub fn defer(&mut self, request: Request) {
+        self.pending.push(request);
+    }
+
+    /// Runs the requests the last frame's input made.
+    pub fn run_pending(&mut self, app: &mut App, video: &sdl2::VideoSubsystem) {
+        for request in std::mem::take(&mut self.pending) {
+            self.handle(request, app, video);
+        }
+    }
+
     pub fn handle(&mut self, request: Request, app: &mut App, video: &sdl2::VideoSubsystem) {
         match request {
             Request::Open { path, size, kind } => {

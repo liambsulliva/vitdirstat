@@ -536,7 +536,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
-                    Action::View(request) => viewers.handle(request, &mut app, &video),
+                    Action::View(request) => viewers.defer(request),
                     Action::Ops => {}
                     Action::Settings(crate::settings::Event::Close) => {
                         if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
@@ -564,6 +564,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
 
+        viewers.run_pending(&mut app, &video);
         viewers.tick(&mut app, false);
         let out = fileops.frame(&mut app);
         needs_layout |= out.redraw;

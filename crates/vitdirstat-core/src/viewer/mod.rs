@@ -63,6 +63,23 @@ pub fn kind_for(name: &str, head: &[u8]) -> Kind {
     Kind::Hex
 }
 
+/// The viewer the name alone suggests, before any bytes are read; hex
+/// when the name says nothing.
+pub fn kind_for_name(name: &str) -> Kind {
+    let e = ext(name);
+    if name.eq_ignore_ascii_case("param.sfo") {
+        Kind::Sfo
+    } else if IMAGE_EXT.contains(&e.as_str()) {
+        Kind::Image
+    } else if AUDIO_EXT.contains(&e.as_str()) {
+        Kind::Audio
+    } else if TEXT_EXT.contains(&e.as_str()) {
+        Kind::Text
+    } else {
+        Kind::Hex
+    }
+}
+
 /// The viewers a file can open in, the best first, for "Open with".
 pub fn kinds_for(name: &str, head: &[u8]) -> Vec<Kind> {
     let first = kind_for(name, head);

@@ -563,5 +563,5 @@ fn draw_sfo(app: &mut App) {
 
 /// Picks the viewer for a file from its name alone, for the menu label.
 pub fn guess(name: &str) -> Kind {
-    viewer::kind_for(name, &[])
+    viewer::kind_for_name(name)
 }

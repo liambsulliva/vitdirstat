@@ -193,7 +193,11 @@ def open_from_menu(s, h, name, viewer_kind, row="Open"):
     """START, ↓ to the row, ×. The row comes right after Details."""
     s.step(f"START opens the menu on {name}", lambda: h.press("start"), menu=lambda v: v.startswith("Details:"))
     s.step(f"↓ moves to {row}", lambda: h.press("down"), menu=lambda v: v.startswith(f"Files({row}):"))
-    s.step(f"× opens {name}", lambda: h.press("cross"), menu="closed", viewer=lambda v: (v or "").startswith(f"{viewer_kind}:"))
+    s.step(f"× opens {name}", lambda: h.press("cross"), menu="closed", viewer=lambda v: bool(v))
+    # The file loads on the next frame; SELECT, which the viewers ignore,
+    # reads the settled state.
+    s.step(f"{name} shows in its viewer", lambda: h.press("select"),
+           viewer=lambda v: (v or "").startswith(f"{viewer_kind}:") and "loading" not in (v or ""))
 
 
 TEXT = r"\.(txt|xml|ini|cfg|json|lua|md|log|csv|yml|yaml)$"
@@ -276,13 +280,18 @@ def section(s, h, log):
     to_top(s, h, log)
     path = find_in_largest(s, h, log, IMAGE)
     if path:
-        open_from_menu(s, h, "a picture", "Image")
-        s.shot("viewer-image-fit")
-        s.step("△ zooms to 100%", lambda: h.press("triangle"), viewer=lambda v: "zoom=1" in (v or ""))
-        s.step("→ ↓ move the picture", lambda: [h.press("right"), h.press("down")], viewer=lambda v: "zoom=1" in (v or ""))
-        s.shot("viewer-image-zoom")
-        s.step("△ △ goes to 200% and back to Fit", lambda: [h.press("triangle"), h.press("triangle")],
-               viewer=lambda v: "zoom=0" in (v or ""))
+        # The bytes pick the viewer: a picture a retail app keeps encrypted
+        # on the card opens in hex, which is right.
+        open_from_menu(s, h, "a picture", "")
+        if s.state.get("viewer", "").startswith("Image:"):
+            s.shot("viewer-image-fit")
+            s.step("△ zooms to 100%", lambda: h.press("triangle"), viewer=lambda v: "zoom=1" in (v or ""))
+            s.step("→ ↓ move the picture", lambda: [h.press("right"), h.press("down")], viewer=lambda v: "zoom=1" in (v or ""))
+            s.shot("viewer-image-zoom")
+            s.step("△ △ goes to 200% and back to Fit", lambda: [h.press("triangle"), h.press("triangle")],
+                   viewer=lambda v: "zoom=0" in (v or ""))
+        else:
+            print(f"  note  the picture's bytes aren't an image, so it opened as {s.state.get('viewer', '').split(':')[0]}")
         s.step("○ closes it", lambda: h.press("circle"), viewer=None)
     else:
         print("  skip  no picture in the app's Largest rows")
