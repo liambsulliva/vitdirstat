@@ -19,7 +19,7 @@ use vitdirstat_core::snapshot::{self, Meta};
 use vitdirstat_core::report::{self, DeviceScan};
 use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
 
-use crate::app::{App, Button, Status, Usage};
+use crate::app::{Action, App, Button, Status, Usage};
 use crate::log::log;
 use io::{SAFE_MODE_ERROR, VitaSource};
 
@@ -31,6 +31,9 @@ const OLD_CACHE: &str = "ux0:data/VitDirStat/cache.bin";
 /// the rest of the system's devices stay hidden.
 const DEVICES: [&str; 6] = ["ux0:", "uma0:", "imc0:", "xmc0:", "grw0:", "ur0:"];
 const REPORTS_DIR: &str = "ux0:data/VitDirStat/reports";
+/// While this file exists, the log gets a line of interface state after
+/// every input, for the end-to-end tests in `test/e2e.py`.
+const TRACE_FLAG: &str = "ux0:data/VitDirStat/trace";
 /// SDL's joystick indices for the handheld's L and R triggers
 /// (SCE_CTRL_LTRIGGER and SCE_CTRL_RTRIGGER).
 const VITA_L: u8 = 12;
@@ -287,28 +290,19 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut was_done = false;
     let mut toast_at: Option<Instant> = None;
     let utc_offset = utc_offset();
+    let tracing = std::fs::metadata(TRACE_FLAG).is_ok();
+    let mut trace_pending = false;
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
 
     'frame: loop {
         for event in events.poll_iter() {
+            if matches!(event, Event::ControllerButtonDown { .. } | Event::JoyButtonDown { .. } | Event::FingerDown { .. }) {
+                trace_pending = tracing;
+            }
             let picked = match event {
                 Event::Quit { .. } => break 'frame,
-                Event::ControllerButtonDown { button: Pad::Start, .. } => {
-                    if rescan(devices, open) {
-                        (needs_layout, needs_reset, was_done) = (true, true, false);
-                        combined = None;
-                    }
-                    continue;
-                }
-                // Select exports until the Start menu has Export report.
-                Event::ControllerButtonDown { button: Pad::Back, .. } => {
-                    app.toast = Some(export(devices, utc_offset));
-                    toast_at = Some(Instant::now());
-                    needs_layout = true;
-                    continue;
-                }
-                // L and R step through the device tabs until the Start menu
-                // has its device switcher.
+                // L and R step through the device tabs until the Library tab
+                // claims them.
                 Event::ControllerButtonDown { button: Pad::LeftShoulder, .. } => Some((open + devices.len()) % (devices.len() + 1)),
                 Event::ControllerButtonDown { button: Pad::RightShoulder, .. } => Some((open + 1) % (devices.len() + 1)),
                 Event::FingerDown { touch_id, x, y, .. } if touch_id == front => {
@@ -333,6 +327,23 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 Event::JoyButtonDown { button_idx: VITA_R, .. } => Some((open + 1) % (devices.len() + 1)),
                 _ => None,
             };
+            let mut picked = picked;
+            for action in app.take_actions() {
+                match action {
+                    Action::Device(t) => picked = Some(t),
+                    Action::Rescan => {
+                        if rescan(devices, open) {
+                            (needs_layout, needs_reset, was_done) = (true, true, false);
+                            combined = None;
+                        }
+                    }
+                    Action::Export => {
+                        app.toast = Some(export(devices, utc_offset));
+                        toast_at = Some(Instant::now());
+                        needs_layout = true;
+                    }
+                }
+            }
             if let Some(t) = picked.filter(|&t| t != open) {
                 open = t;
                 combined = None;
@@ -403,14 +414,21 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
         drop(scans);
         was_done = done;
+        if trace_pending && !needs_layout {
+            let line = with_tree_ref(devices, open, &combined, |tree| app.trace(tree));
+            if let Some(line) = line {
+                log!("ui: {line}");
+            }
+            trace_pending = false;
+        }
 
         if app.dirty {
             screen.with_lock(None, |buf, pitch| app.expand(buf, pitch))?;
             app.dirty = false;
         }
         canvas.copy(&screen, None, None)?;
-        // The toast covers the map, so the outline would cross it.
-        if let Some(r) = app.selection_rect().filter(|_| app.toast.is_none()) {
+        // A toast or the menu covers the map, so the outline would cross it.
+        if let Some(r) = app.selection_rect().filter(|_| !app.has_overlay()) {
             canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));
             canvas.draw_rect(SdlRect::new(r.x, r.y, r.w as u32, r.h as u32))?;
             canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2) as u32, (r.h - 2) as u32))?;
@@ -474,8 +492,17 @@ fn with_tree(devices: &[Arc<Device>], open: usize, combined: &Option<Combined>, 
     }
 }
 
-/// Start rescans the open device, or every device under All, until the
-/// Start menu exists. Nothing happens while one of them is still scanning.
+/// Like [`with_tree`], for reads that return anything.
+fn with_tree_ref<R>(devices: &[Arc<Device>], open: usize, combined: &Option<Combined>, f: impl FnOnce(&Tree) -> R) -> Option<R> {
+    match (devices.get(open), combined) {
+        (Some(d), _) => Some(f(&lock(&d.scan).tree)),
+        (None, Some(c)) => Some(f(&c.tree)),
+        (None, None) => None,
+    }
+}
+
+/// Rescans the open device, or every device under All. Nothing happens
+/// while one of them is still scanning.
 fn rescan(devices: &[Arc<Device>], open: usize) -> bool {
     let chosen: Vec<Arc<Device>> =
         if open < devices.len() { vec![Arc::clone(&devices[open])] } else { devices.to_vec() };
@@ -510,6 +537,8 @@ fn map_button(b: Pad) -> Option<Button> {
         Pad::A => Button::Open,
         Pad::B => Button::Back,
         Pad::Y => Button::View,
+        Pad::Start => Button::Start,
+        Pad::Back => Button::Select,
         _ => return None,
     })
 }

@@ -125,6 +125,11 @@ pub fn text(colour: u8, alpha: u8, ground: u8) -> u8 {
     if level >= TEXT_LEVELS { colour } else { TEXT_FIRST + ramp * (TEXT_LEVELS - 1) + level - 1 }
 }
 
+/// `a` moved toward `b` by `t`, from 0 (all `a`) to 1 (all `b`).
+pub fn blend(a: u32, b: u32, t: f32) -> u32 {
+    mix(a, b, t)
+}
+
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);

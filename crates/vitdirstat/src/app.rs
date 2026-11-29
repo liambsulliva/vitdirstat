@@ -56,6 +56,46 @@ pub enum Button {
     Back,
     /// △: switch between the map and the Largest list.
     View,
+    /// START: the Start menu.
+    Start,
+    /// SELECT: move focus between the main area and the sidebar.
+    Select,
+}
+
+/// What the frontend does for the app, chosen in the Start menu.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Open device tab `n`.
+    Device(usize),
+    Rescan,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Main,
+    Sidebar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuItem {
+    Device,
+    Rescan,
+    Export,
+}
+
+const MENU_ITEMS: [MenuItem; 3] = [MenuItem::Device, MenuItem::Rescan, MenuItem::Export];
+const MENU_W: i32 = 460;
+const MENU_HEADER_H: i32 = 48;
+const MENU_ROW_H: i32 = 40;
+
+/// The open Start menu: its highlighted row and the device the Device row
+/// points at.
+#[derive(Clone, Copy, Debug)]
+struct Menu {
+    index: usize,
+    device: usize,
 }
 
 /// What the main area shows.
@@ -133,6 +173,16 @@ pub struct App {
     /// A short message over the bottom of the map, such as where a report
     /// was saved.
     pub toast: Option<String>,
+    /// The category the legend solos; every other type draws grey.
+    highlight: Option<Category>,
+    focus: Focus,
+    /// The legend row the D-pad is on while the sidebar has focus.
+    legend_row: usize,
+    menu: Option<Menu>,
+    /// Requests for the frontend, taken with [`App::take_actions`].
+    actions: Vec<Action>,
+    /// The last status the footer showed, kept for redraws.
+    status: Status,
 }
 
 impl App {
@@ -159,6 +209,12 @@ impl App {
             tab: 0,
             tab_rects: Vec::new(),
             toast: None,
+            highlight: None,
+            focus: Focus::Main,
+            legend_row: 0,
+            menu: None,
+            actions: Vec::new(),
+            status: Status::default(),
         }
     }
 
@@ -223,6 +279,22 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.menu.is_some() {
+            return self.press_menu(button, tree);
+        }
+        match button {
+            Button::Start => {
+                self.menu = Some(Menu { index: 0, device: self.tab });
+                self.draw_menu(tree);
+                return false;
+            }
+            Button::Select => {
+                self.focus = if self.focus == Focus::Main { Focus::Sidebar } else { Focus::Main };
+                return true;
+            }
+            _ if self.focus == Focus::Sidebar => return self.press_sidebar(button),
+            _ => {}
+        }
         if button == Button::View {
             self.mode = if self.mode == Mode::Map { Mode::Largest } else { Mode::Map };
             self.rows.clear();
@@ -239,7 +311,7 @@ impl App {
             Button::Right => Direction::Right,
             Button::Open => return self.open(tree),
             Button::Back => return self.back(tree),
-            Button::View => return false,
+            Button::View | Button::Start | Button::Select => return false,
         };
         let Some(from) = self.selected else { return false };
         if let Some((tile, cursor)) = self.layout.step(&self.hit, SCREEN_W, from, self.cursor, dir) {
@@ -254,6 +326,10 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if let Some(cat) = legend_row_at(x, y) {
+            self.solo(cat);
+            return true;
+        }
         if self.mode == Mode::Largest {
             if x >= MAIN.w || y < LIST_TOP {
                 return false;
@@ -315,6 +391,168 @@ impl App {
         true
     }
 
+    /// Solos `cat` in the legend, or clears the highlight when it's
+    /// already soloed. Only palette entries change, so the map and the
+    /// hit-test buffer stay as they are.
+    pub fn solo(&mut self, cat: Category) {
+        self.highlight = if self.highlight == Some(cat) { None } else { Some(cat) };
+        self.palette = palette::dark();
+        if let Some(keep) = self.highlight {
+            palette::grey_out(&mut self.palette, |c, _| c == keep);
+        }
+        self.dirty = true;
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// One line of the interface's state, for the end-to-end tests to check
+    /// after each input: `key=value` pairs separated by spaces, with
+    /// values that may hold spaces quoted.
+    pub fn trace(&self, tree: &Tree) -> String {
+        let selected = match self.mode {
+            Mode::Map => self.selected.and_then(|i| self.layout.tiles.get(i)).map(|t| match t.kind {
+                TileKind::Node(id) => tree.path(id),
+                TileKind::SmallFiles { count, .. } => format!("{count} small files"),
+            }),
+            Mode::Largest => self.rows.get(self.row).map(|&id| tree.path(id)),
+        };
+        let menu = self.menu.map_or("closed".to_string(), |m| format!("{}:{}", m.index, self.tabs.get(m.device).cloned().unwrap_or_default()));
+        format!(
+            "tab={} view={:?} mode={:?} selected={:?} focus={:?} legend={} highlight={} menu={} toast={:?}",
+            self.tabs.get(self.tab).cloned().unwrap_or_default(),
+            tree.path(self.view),
+            self.mode,
+            selected.unwrap_or_default(),
+            self.focus,
+            Category::ALL[self.legend_row].name(),
+            self.highlight.map_or("none", |c| c.name()),
+            menu,
+            self.toast.clone().unwrap_or_default(),
+        )
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// The frontend's to-do list from the Start menu, emptied.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Whether an overlay covers the screen, so the frontend leaves out
+    /// the selection outline.
+    pub fn has_overlay(&self) -> bool {
+        self.menu.is_some() || self.toast.is_some()
+    }
+
+    /// The legend with focus: ↑ and ↓ pick a row, × solos it, ○ clears the
+    /// highlight and hands focus back to the main area.
+    fn press_sidebar(&mut self, button: Button) -> bool {
+        match button {
+            Button::Up => self.legend_row = self.legend_row.saturating_sub(1),
+            Button::Down => self.legend_row = (self.legend_row + 1).min(Category::ALL.len() - 1),
+            Button::Open => self.solo(Category::ALL[self.legend_row]),
+            Button::Back => {
+                if self.highlight.is_some() {
+                    self.solo(self.highlight.unwrap());
+                }
+                self.focus = Focus::Main;
+            }
+            _ => return false,
+        }
+        self.draw_legend();
+        true
+    }
+
+    /// The Start menu: ↑ and ↓ move, ← and → pick a device on the Device
+    /// row, × runs the row, ○ or START closes it.
+    fn press_menu(&mut self, button: Button, tree: &Tree) -> bool {
+        let Some(mut menu) = self.menu else { return false };
+        let n = MENU_ITEMS.len();
+        let devices = self.tabs.len().max(1);
+        let scanning = self.status.progress.is_some();
+        match button {
+            Button::Up => menu.index = (menu.index + n - 1) % n,
+            Button::Down => menu.index = (menu.index + 1) % n,
+            Button::Left if MENU_ITEMS[menu.index] == MenuItem::Device => menu.device = (menu.device + devices - 1) % devices,
+            Button::Right if MENU_ITEMS[menu.index] == MenuItem::Device => menu.device = (menu.device + 1) % devices,
+            Button::Back | Button::Start => {
+                self.menu = None;
+                return true;
+            }
+            Button::Open => {
+                let action = match MENU_ITEMS[menu.index] {
+                    MenuItem::Device => Action::Device(menu.device),
+                    MenuItem::Rescan if scanning => return false,
+                    MenuItem::Rescan => Action::Rescan,
+                    MenuItem::Export if scanning => return false,
+                    MenuItem::Export => Action::Export,
+                };
+                self.actions.push(action);
+                self.menu = None;
+                return true;
+            }
+            _ => return false,
+        }
+        self.menu = Some(menu);
+        self.draw_menu(tree);
+        false
+    }
+
+    /// The Start menu as the mockup's `StartMenu.svelte` draws it: a 460 px
+    /// panel in the middle of the screen, the selection in its header, then
+    /// the device switcher, Rescan and Export report.
+    fn draw_menu(&mut self, tree: &Tree) {
+        let Some(menu) = self.menu else { return };
+        let h = MENU_HEADER_H + 1 + MENU_ITEMS.len() as i32 * MENU_ROW_H + 2;
+        let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
+        self.fill(panel, palette::BORDER);
+        self.fill(Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), palette::BG);
+        let header = match self.details(tree) {
+            Some(d) => format!("{} · {}", d.name, d.size.split(" · ").next().unwrap_or("")) + &format!(" · {}", d.category),
+            None => "Menu".to_string(),
+        };
+        let (x, w) = (panel.x + 1 + 20, panel.w - 2 - 40);
+        let header = self.truncate(&header, META.bold(), w);
+        let y = self.baseline(panel.y + 1 + 12, 22.5, META.bold());
+        self.text(x, y, &header, META.bold(), palette::FG);
+        self.fill(Rect::new(panel.x + 1, panel.y + 1 + MENU_HEADER_H - 1, panel.w - 2, 1), palette::BORDER);
+        let scanning = self.status.progress.is_some();
+        let mut top = panel.y + 1 + MENU_HEADER_H;
+        for (i, item) in MENU_ITEMS.iter().enumerate() {
+            let ground = if i == menu.index { palette::HOVER } else { palette::BG };
+            self.fill(Rect::new(panel.x + 1, top, panel.w - 2, MENU_ROW_H), ground);
+            let y = self.baseline(top, MENU_ROW_H as f32, BODY);
+            match item {
+                MenuItem::Device => {
+                    self.text_on(x, y, "Device", BODY, palette::FG, ground);
+                    let ty = self.baseline(top, MENU_ROW_H as f32, META);
+                    let mut tx = x + 72 + 16;
+                    for d in 0..self.tabs.len() {
+                        let label = self.tabs[d].clone();
+                        let on = d == menu.device;
+                        let style = if on { META.bold() } else { META };
+                        let end = self.text_on(tx, ty, &label, style, if on { palette::FG } else { palette::FG_MUTED }, ground);
+                        if on {
+                            self.fill(Rect::new(tx, top + (MENU_ROW_H + 28) / 2 - 2, end - tx, 2), palette::FG);
+                        }
+                        tx = end + 16;
+                    }
+                }
+                MenuItem::Rescan | MenuItem::Export => {
+                    let label = if *item == MenuItem::Rescan { "Rescan" } else { "Export report" };
+                    let colour = if scanning { palette::FG_MUTED } else { palette::FG };
+                    self.text_on(x, y, label, BODY, colour, ground);
+                }
+            }
+            top += MENU_ROW_H;
+        }
+        self.dirty = true;
+    }
+
+    /// Whether `class` is greyed out by the legend highlight.
+    fn is_dimmed(&self, class: u8) -> bool {
+        self.highlight.is_some_and(|keep| Classification::unpack(class).0 != keep)
+    }
+
     /// D-pad and buttons in the Largest list. × opens a folder on the map;
     /// ○ goes up a level and stays in the list.
     fn press_list(&mut self, button: Button, tree: &Tree) -> bool {
@@ -328,7 +566,7 @@ impl App {
                 (self.row, self.scroll) = (0, 0);
                 return self.back(tree);
             }
-            Button::Left | Button::Right | Button::View => return false,
+            Button::Left | Button::Right | Button::View | Button::Start | Button::Select => return false,
         };
         if row != self.row {
             self.row = row;
@@ -375,6 +613,7 @@ impl App {
     /// Draws the frame, the map, the header, the sidebar and the footer
     /// into the P8 buffer, laid out as the mockup's `Screen.svelte`.
     fn compose(&mut self, tree: &Tree, status: Status) {
+        self.status = status;
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
         if self.mode == Mode::Map {
@@ -395,6 +634,7 @@ impl App {
         self.draw_legend();
         self.draw_footer(status);
         self.draw_toast();
+        self.draw_menu(tree);
         self.dirty = true;
     }
 
@@ -607,17 +847,18 @@ impl App {
             let class = if n.is_dir() { layout::dominant_class(tree, id, self.options.metric) } else { n.class };
             self.fill(Rect::new(MARGIN, top + (ROW_H - 12) / 2, 12, 12), palette::index_for(class));
 
+            let ink = if self.is_dimmed(class) { palette::FG_MUTED } else { palette::FG };
             let size = format::size(n.measure(self.options.metric));
             let size_x = MAIN.w - MARGIN - self.width(&size, META);
             let size_y = self.baseline(top, ROW_H as f32, META);
-            self.text_on(size_x, size_y, &size, META, palette::FG, ground);
+            self.text_on(size_x, size_y, &size, META, ink, ground);
 
             let x = MARGIN + 12 + 12;
             let max = MAIN.w - MARGIN - 88 - 12 - x;
             let name = format!("{}{}", tree.name(id), if n.is_dir() { "/" } else { "" });
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
-            self.text_on(x, name_y, &name, META, palette::FG, ground);
+            self.text_on(x, name_y, &name, META, ink, ground);
             let parent = tree.parent(id).map(|p| tree.path(p)).unwrap_or_default();
             let parent = self.truncate(&parent, SMALL, max);
             let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
@@ -630,25 +871,37 @@ impl App {
     fn draw_legend(&mut self) {
         let mut top = DETAILS.bottom() + 4;
         let size_right = SCREEN_W as i32 - 16;
-        for cat in Category::ALL {
+        self.fill(Rect::new(SIDEBAR.x + 1, top - 4, SIDEBAR.w - 1, MAIN.bottom() - top + 4), palette::BG);
+        for (row, cat) in Category::ALL.into_iter().enumerate() {
+            let ground = if self.focus == Focus::Sidebar && row == self.legend_row { palette::HOVER } else { palette::BG };
+            self.fill(Rect::new(SIDEBAR.x + 1, top, SIDEBAR.w - 1, 36), ground);
             let colour = palette::index_for((cat as u8) << 4);
             self.fill(Rect::new(SIDEBAR.x + 1 + 32, top + 12, 12, 12), colour);
             let y = self.baseline(top + 7, 22.5, META);
             let size = format::size(self.totals[cat as usize]);
             let size_w = self.width(&size, META);
-            self.text(size_right - size_w, y, &size, META, palette::FG_MUTED);
+            self.text_on(size_right - size_w, y, &size, META, palette::FG_MUTED, ground);
             let name_x = SIDEBAR.x + 1 + 32 + 12 + 10;
-            let name = self.truncate(cat.name(), META, size_right - size_w - 8 - name_x);
-            self.text(name_x, y, &name, META, palette::FG);
+            // The soloed row reads bold; the others mute while one is soloed.
+            let style = if self.highlight == Some(cat) { META.bold() } else { META };
+            let name_colour = if self.is_dimmed((cat as u8) << 4) { palette::FG_MUTED } else { palette::FG };
+            let name = self.truncate(cat.name(), style, size_right - size_w - 8 - name_x);
+            self.text_on(name_x, y, &name, style, name_colour, ground);
             top += 36;
         }
+        self.dirty = true;
     }
 
     /// Button hints on the left; the scan state and free space on the right.
     fn draw_footer(&mut self, status: Status) {
         let y = self.baseline(MAIN.bottom() + 1 + (FOOTER_H - 1 - 22) / 2, 22.5, META);
         let mut x = MARGIN;
-        for (glyph, label) in [("×", "Open"), ("○", "Up"), ("△", "View"), ("START", "Rescan")] {
+        let hints: &[(&str, &str)] = if self.focus == Focus::Sidebar {
+            &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")]
+        } else {
+            &[("×", "Open"), ("○", "Up"), ("△", "View"), ("START", "Menu")]
+        };
+        for &(glyph, label) in hints {
             // The system's Latin face has neither ○ nor △; draw them the size
             // of a capital.
             x = match glyph {
@@ -728,14 +981,40 @@ impl App {
     }
 
     /// Expands the P8 buffer to 32-bit ARGB for an SDL streaming texture.
+    /// Dimmed areas show through a palette faded toward the background:
+    /// everything outside the open Start menu by 70%, the mockup's
+    /// `bg-bg/70` backdrop, or the main area by 30% while the sidebar has
+    /// focus, its `bg-bg/30`.
     pub fn expand(&self, out: &mut [u8], pitch: usize) {
+        let full = Rect::new(0, 0, SCREEN_W as i32, SCREEN_H as i32);
+        let (keep, dimmed, amount) = match self.menu {
+            Some(_) => {
+                let h = MENU_HEADER_H + 1 + MENU_ITEMS.len() as i32 * MENU_ROW_H + 2;
+                (Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h), full, 0.7)
+            }
+            None if self.focus == Focus::Sidebar => (Rect::default(), MAIN, 0.3),
+            None => (full, Rect::default(), 0.0),
+        };
+        let bg = self.palette[palette::BG as usize];
+        let dim = self.palette.map(|c| palette::blend(c, bg, amount));
         for (y, row) in self.pixels.chunks_exact(SCREEN_W).enumerate() {
             let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
-            for (px, &p) in line.chunks_exact_mut(4).zip(row) {
-                px.copy_from_slice(&(0xff00_0000 | self.palette[p as usize]).to_le_bytes());
+            for (x, (px, &p)) in line.chunks_exact_mut(4).zip(row).enumerate() {
+                let (x, y) = (x as i32, y as i32);
+                let colours = if dimmed.contains(x, y) && !keep.contains(x, y) { &dim } else { &self.palette };
+                px.copy_from_slice(&(0xff00_0000 | colours[p as usize]).to_le_bytes());
             }
         }
     }
+}
+
+/// The legend row under a touch: 36 px rows below the details panel.
+fn legend_row_at(x: i32, y: i32) -> Option<Category> {
+    let top = DETAILS.bottom() + 4;
+    if x <= SIDEBAR.x || y < top {
+        return None;
+    }
+    Category::ALL.get(((y - top) / 36) as usize).copied()
 }
 
 /// The biggest files and folders below `view`, without `view` itself or
