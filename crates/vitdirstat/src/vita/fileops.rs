@@ -68,6 +68,8 @@ impl FileOps {
         } else {
             app.set_card(Box::new(VitaCard));
         }
+        // Finds the mounted devices now, so the picker opens fast.
+        let _ = crate::card::Card::devices(&mut VitaCard);
         let mut ops = FileOps { shared: Arc::default(), seen: 0, ime: Ime::new(), recovered: None, dry };
         let valid = |b: &[u8]| Job::decode(b).is_ok();
         match store::read(&mut store::Disk, JOURNAL, &valid).map(|b| Job::decode(&b)) {

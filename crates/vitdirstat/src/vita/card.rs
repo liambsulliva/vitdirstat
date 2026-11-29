@@ -167,9 +167,14 @@ impl Fs for VitaCard {
     }
 }
 
+/// The devices that answered at launch. Asking an unmounted one costs
+/// tens of milliseconds, too much for each time the picker opens.
+static MOUNTED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
 impl Card for VitaCard {
     fn devices(&mut self) -> Vec<Space> {
-        DEVICES
+        let mounted = MOUNTED.get_or_init(|| DEVICES.iter().copied().filter(|d| io::device_info(d).is_ok_and(|i| i.total > 0)).collect());
+        mounted
             .iter()
             .filter_map(|d| {
                 let info = io::device_info(d).ok().filter(|i| i.total > 0)?;

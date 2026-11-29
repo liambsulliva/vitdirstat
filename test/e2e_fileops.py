@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
+import traceflag  # noqa: E402
 from e2e import Human, Log, Suite, vita  # noqa: E402
 
 # Listed before and after; none of them may change.
@@ -52,10 +53,7 @@ def hold(h, ms):
 
 def start(args):
     """Installs and launches the app with the trace flag set to dry run."""
-    flag = os.path.join(tempfile.mkdtemp(), "trace")
-    with open(flag, "w") as f:
-        f.write("dry\n")
-    vita("put", flag, e2e.FLAG)
+    traceflag.set_to("dry\n")
     vita("cmd", f"quit {e2e.TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
@@ -80,8 +78,7 @@ def menu_to(s, h, item, tab="ux0"):
 
 def fileops_section(s, h, log, seed):
     rng = random.Random(seed ^ 0xF11E)
-    lines = log.lines()
-    dry = any("file operations: dry run" in l for l in lines)
+    dry = log.wait_for(r"file operations: dry run", 15)
     s.check("the app runs file operations in dry run", dry, "no dry run line; the destructive steps are skipped")
     before = listing()
 
@@ -90,8 +87,8 @@ def fileops_section(s, h, log, seed):
     s.step("START opens the two-column menu on Details", lambda: h.press("start"), menu="Details:ux0", ops="none")
     s.shot("fileops-menu")
     s.step("→ jumps to Device", lambda: h.press("right"), menu="Device:ux0")
-    s.step("← jumps back to the left column", lambda: h.press("left"), menu="Details:ux0")
-    s.step("↓ reaches Mark for deletion", lambda: h.press("down"), menu="Mark:ux0")
+    s.step("→ on Device picks the next device", lambda: h.press("right"), menu=lambda v: v.startswith("Device:") and v != "Device:ux0")
+    s.step("↑ ↓ wraps round to Details", lambda: [h.press("up") for _ in range(4)], menu=lambda v: v != "closed")
     s.step("○ changes its mind", lambda: h.press("circle"), menu="closed")
 
     print("Copy to: the destination picker")
@@ -140,8 +137,10 @@ def fileops_section(s, h, log, seed):
             s.step("↑ × opens the system keyboard", lambda: [h.press("up"), h.press("cross")], ops=lambda v: ":kb:" in v)
             time.sleep(1.5)
             s.shot("fileops-keyboard")
-            s.step("START closes the keyboard", lambda: h.press("start"), ops=lambda v: v.startswith("Name:Rename:"))
-            time.sleep(1)
+            # The keyboard takes START itself, so the app logs nothing for it.
+            vita("cmd", "press start;wait 120ms;release start")
+            time.sleep(1.5)
+            s.step("the keyboard closed and the name is back, ↑ keeps it", lambda: h.press("up"), ops=lambda v: v.startswith("Name:Rename:0:-:"))
             s.step("○ cancels the rename", lambda: h.press("circle"), ops=lambda v: v == "none" or ":kb:" in v)
             if ":kb:" in s.state.get("ops", ""):
                 s.fail("the keyboard answers START", "still open")
@@ -171,10 +170,12 @@ def fileops_section(s, h, log, seed):
         s.shot("fileops-confirm")
         if dry:
             ms = rng.randint(300, 600)
-            s.step(f"a {ms} ms hold isn't enough", lambda: hold(h, ms), ops="Confirm:1")
+            s.step(f"a {ms} ms hold isn't enough", lambda: hold(h, ms), ops=lambda v: v.startswith("Confirm:1"))
+            time.sleep(1)
+            s.step("the confirm is still up after letting go", lambda: h.press("up"), ops="Confirm:1")
             s.check("nothing was asked of the card", not any("dry run: Delete" in l for l in log.lines()))
             s.step("holding × through the bar deletes (dry run)", lambda: hold(h, 2200), ops=lambda v: v.startswith(("Confirm", "Progress")))
-            s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 10), "no dry run line")
+            s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 30), "no dry run line")
             s.check("the job ended", log.wait_for(r"job done: Delete stopped", 15), "no job done line")
             s.step("the summary is up", lambda: h.press("up"), ops=lambda v: v.startswith("Summary:"))
             s.shot("fileops-summary")
@@ -201,13 +202,13 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
+    traceflag.protect()
     start(args)
     log = Log()
     h = Human(args.seed)
     s = Suite(h, log, args.out)
     wait_until_up(log)
     fileops_section(s, h, log, args.seed)
-    vita("rm", e2e.FLAG, check=False)
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:

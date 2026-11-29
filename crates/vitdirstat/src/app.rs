@@ -949,6 +949,14 @@ impl App {
         (self.text_ms, self.classify_ms) = (0.0, 0.0);
         self.pixels.fill(palette::BG);
         self.hit.fill(NO_TILE);
+        // A full-screen file operation hides everything else; drawing the
+        // map under it costs a press over 200 ms on the Vita.
+        if self.ops_covers_screen() {
+            self.panel = None;
+            self.draw_ops(tree);
+            self.dirty = true;
+            return;
+        }
         if self.mode == Mode::Map {
             let t = std::time::Instant::now();
             self.layout.rasterize(&mut self.pixels, &mut self.hit, SCREEN_W);
