@@ -29,7 +29,16 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceProcessmgr_stub",
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
+  "SceSysmem_stub",
+  "SceAudio_stub",
+  "SceCommonDialog_stub",
 ] }
+# Only for the `memprobe` measurement build.
+lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "encoder"] }
+
+[features]
+# Logs how large a dictionary unpacks, at start-up, in memory only.
+memprobe = ["dep:lzma-rust2"]
 
 [package.metadata.vita]
 title_id = "VDST00001"

@@ -5,8 +5,10 @@
 //! iteration on the layout without a Vita.
 
 mod app;
+mod card;
 mod font;
 mod log;
+mod settings;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod store;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -24,13 +26,15 @@ mod vita;
 pub static sceUserMainThreadStackSize: u32 = 1024 * 1024;
 
 /// newlib takes its whole heap as one block at start-up. A 300k-entry
-/// card needs about 20 MB of tree; the rest of the 365 MiB budget
-/// (ATTRIBUTE2=12) stays free for SDL's GPU memory.
+/// card needs about 20 MB of tree, and archive dictionaries take the rest.
+/// With a 192 MiB heap, 152 MiB of the 365 MiB budget (ATTRIBUTE2=12) was
+/// still free once SDL was up, so 288 MiB leaves about 56 MiB for SDL's
+/// textures and thread stacks.
 #[cfg(target_os = "vita")]
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
 #[used]
-pub static _newlib_heap_size_user: u32 = 192 * 1024 * 1024;
+pub static _newlib_heap_size_user: u32 = 288 * 1024 * 1024;
 
 fn main() {
     #[cfg(target_os = "vita")]

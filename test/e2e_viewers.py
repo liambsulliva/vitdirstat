@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""End-to-end tests of the read-only viewers on a real PS Vita.
+
+Opens files already on the card in the text, hex, param.sfo, image and
+audio viewers from the Start menu, with human-timed buttons and taps:
+scrolling, paging, zooming, pausing, backing out of the menu and changing
+its mind. The viewers only read, so nothing on the card changes; the
+suite lists the app's data folder before and after to show it.
+
+The files it opens are VitDirStat's own log and cache, the param.sfo of
+the first installed app, and, when the card has them, the first
+screenshot under ux0:picture and the first track under ux0:music. Their
+names are looked up at run time and never written into the repo.
+
+Runs on its own (python3 test/e2e_viewers.py) or as a section of
+test/e2e.py.
+
+Usage: python3 test/e2e_viewers.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e  # noqa: E402
+from e2e import vita  # noqa: E402
+
+DATA = "ux0:data/VitDirStat"
+MAX_ROWS = 300
+
+
+def listing():
+    """The app's data folder without its log, to show nothing changed."""
+    return sorted(l for l in vita("ls", DATA, check=False).splitlines() if "log.txt" not in l and not l.startswith("vita:"))
+
+
+def first_file(folder, pattern):
+    """The first file under `folder` (one level of subfolders) whose name
+    matches `pattern`, or None."""
+    names = [l.split()[-1] for l in vita("ls", folder, check=False).splitlines() if l.strip() and not l.startswith("vita:")]
+    for name in sorted(names):
+        if re.search(pattern, name, re.I):
+            return f"{folder}/{name}"
+    for name in sorted(names):
+        sub = [l.split()[-1] for l in vita("ls", f"{folder}/{name}", check=False).splitlines() if l.strip() and not l.startswith("vita:")]
+        for leaf in sorted(sub):
+            if re.search(pattern, leaf, re.I):
+                return f"{folder}/{name}/{leaf}"
+    return None
+
+
+def state(s, h, log, n=1):
+    s.state = log.next_state(n)
+    return s.state
+
+
+def to_root(s, h, log):
+    """○ until the map shows ux0:."""
+    for _ in range(8):
+        h.press("circle")
+        if state(s, h, log).get("view") == "ux0:" and s.state.get("mode") == "Map":
+            return True
+    return False
+
+
+def ui_lines(log):
+    return [l for l in log.lines() if "] ui: " in l]
+
+
+def fields(line):
+    raw = dict(e2e.FIELD.findall(line.split("] ui: ", 1)[1]))
+    return {k: v[1:-1].replace('\\"', '"') if v.startswith('"') else v for k, v in raw.items()}
+
+
+def select_in_largest(s, h, log, target, run=8):
+    """△ into Largest if needed, then ↓ in runs of `run` presses, reading
+    every state line of a run with one log pull. If the target went by,
+    ↑ steps back to it."""
+    if s.state.get("mode") != "Largest":
+        h.press("triangle")
+        state(s, h, log)
+    if s.state.get("selected") == target:
+        return True
+    for _ in range(MAX_ROWS // run):
+        for _ in range(run):
+            h.press("down")
+        lines = []
+        for _ in range(20):
+            lines = ui_lines(log)
+            if len(lines) >= log.seen + run:
+                break
+        new = [fields(l) for l in lines[log.seen:log.seen + run]]
+        log.seen += len(new)
+        if new:
+            s.state = new[-1]
+        seen = [f.get("selected") for f in new]
+        if target in seen:
+            for _ in range(len(seen) - 1 - seen.index(target)):
+                h.press("up")
+                state(s, h, log)
+            return s.state.get("selected") == target
+        if len(set(seen)) == 1:
+            return False
+    return False
+
+
+def goto(s, h, log, path):
+    """Opens each folder on the way to `path`, then selects it in Largest."""
+    if not to_root(s, h, log):
+        return False
+    device, rest = path.split(":", 1)
+    parts = [p for p in rest.split("/") if p]
+    prefix = f"{device}:"
+    for i, part in enumerate(parts):
+        prefix = f"{prefix}{part}" if prefix.endswith(":") else f"{prefix}/{part}"
+        if not select_in_largest(s, h, log, prefix):
+            return False
+        if i < len(parts) - 1:
+            h.press("cross")
+            if state(s, h, log).get("view") != prefix:
+                return False
+    return True
+
+
+def open_from_menu(s, h, name, viewer_kind, row="Open"):
+    """START, ↓ to the row, ×. The row comes right after Details."""
+    s.step(f"START opens the menu on {name}", lambda: h.press("start"), menu=lambda v: v.startswith("Details:"))
+    s.step(f"↓ moves to {row}", lambda: h.press("down"), menu=lambda v: v.startswith(f"Files({row}):"))
+    s.step(f"× opens {name}", lambda: h.press("cross"), menu="closed", viewer=lambda v: (v or "").startswith(f"{viewer_kind}:"))
+
+
+def section(s, h, log):
+    print("viewers")
+    before = listing()
+
+    # Text: the app's own log.
+    if goto(s, h, log, f"{DATA}/log.txt"):
+        s.step("START then ○ changes its mind", lambda: [h.press("start"), h.press("circle")], menu="closed", viewer=None)
+        open_from_menu(s, h, "the log", "Text")
+        s.shot("viewer-text")
+        s.step("↓ scrolls a line", lambda: h.press("down"), viewer=lambda v: "top=1 " in (v or "") or "top=0 " in (v or ""))
+        s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: (v or "").startswith("Text:"))
+        s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: (v or "").startswith("Text:"))
+        s.step("a double tap on the lower half pages twice", lambda: [h.tap(480, 420), h.tap(480, 420)], viewer=lambda v: (v or "").startswith("Text:"))
+        s.step("L and R don't switch tabs under the viewer", lambda: [h.press("r"), h.press("l")], tab="ux0", viewer=lambda v: (v or "").startswith("Text:"))
+        s.step("○ closes the viewer", lambda: h.press("circle"), viewer=None, mode="Largest")
+    else:
+        s.fail("find the log in Largest", "it wasn't in the first rows")
+
+    # Hex: the ux0 cache, a binary file.
+    if goto(s, h, log, f"{DATA}/cache-ux0.bin"):
+        open_from_menu(s, h, "the cache", "Hex")
+        s.shot("viewer-hex")
+        s.step("↓ moves the cursor", lambda: h.press("down"), viewer=lambda v: "cursor=1" in (v or ""))
+        s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: re.search(r"cursor=\d{2}", v or "") is not None)
+        s.step("← and ↑ come back", lambda: [h.press("left"), h.press("up")], viewer=lambda v: "cursor=0" in (v or ""))
+        s.step("○ closes it", lambda: h.press("circle"), viewer=None)
+    else:
+        s.fail("find the cache in Largest", "it wasn't in the first rows")
+
+    # param.sfo: the first installed app.
+    apps = sorted(l.split()[-1] for l in vita("ls", "ux0:app", check=False).splitlines() if re.search(r"\b[A-Z]{4}\d{5}$", l))
+    if apps and goto(s, h, log, f"ux0:app/{apps[0]}"):
+        open_from_menu(s, h, "an app's param.sfo", "Sfo", row="ShowSfo")
+        s.shot("viewer-sfo")
+        s.step("↓ moves down the keys", lambda: h.press("down"), viewer=lambda v: "index=1" in (v or ""))
+        s.step("↑ comes back", lambda: h.press("up"), viewer=lambda v: "index=0" in (v or ""))
+        s.step("○ closes it", lambda: h.press("circle"), viewer=None)
+    else:
+        s.fail("find an installed app", "ux0:app had none the Largest list reached")
+
+    # Image: a screenshot, if the card has one.
+    shot = first_file("ux0:picture", r"\.(jpe?g|png|bmp)$")
+    if shot and goto(s, h, log, shot):
+        open_from_menu(s, h, "a picture", "Image")
+        s.shot("viewer-image-fit")
+        s.step("△ zooms to 100%", lambda: h.press("triangle"), viewer=lambda v: "zoom=1" in (v or ""))
+        s.step("→ ↓ move the picture", lambda: [h.press("right"), h.press("down")], viewer=lambda v: "zoom=1" in (v or ""))
+        s.shot("viewer-image-zoom")
+        s.step("△ △ goes to 200% and back to Fit", lambda: [h.press("triangle"), h.press("triangle")], viewer=lambda v: "zoom=0" in (v or ""))
+        s.step("○ closes it", lambda: h.press("circle"), viewer=None)
+    else:
+        print("  skip  no picture under ux0:picture")
+
+    # Audio: a track, if the card has one.
+    track = first_file("ux0:music", r"\.(mp3|ogg|flac|wav|m4a)$")
+    if track and goto(s, h, log, track):
+        open_from_menu(s, h, "a track", "Audio")
+        s.shot("viewer-audio")
+        s.step("× pauses", lambda: h.press("cross"), viewer=lambda v: "playing=false" in (v or ""))
+        s.step("× plays again", lambda: h.press("cross"), viewer=lambda v: "playing=true" in (v or ""))
+        s.step("○ stops and closes", lambda: h.press("circle"), viewer=None)
+    else:
+        print("  skip  no track under ux0:music")
+
+    lines = log.lines()
+    s.check("no viewer failed to open", not any("viewer: " in l and " failed: " in l for l in lines),
+            "; ".join(l for l in lines if " failed: " in l))
+    s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
+    s.check("the card's data folder is unchanged", listing() == before, "the listing changed")
+    to_root(s, h, log)
+
+
+def main():
+    import argparse
+    import random
+    import tempfile
+    import time
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--seed", type=int, default=random.randrange(1 << 30))
+    ap.add_argument("--skip-install", action="store_true")
+    ap.add_argument("--vpk", default=e2e.VPK)
+    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "vitdirstat-e2e-viewers"))
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    print(f"seed {args.seed}; screens in {args.out}")
+    flag = os.path.join(tempfile.mkdtemp(), "trace")
+    open(flag, "w").close()
+    vita("put", flag, e2e.FLAG)
+    vita("cmd", f"quit {e2e.TITLE}", check=False)
+    if not args.skip_install:
+        vita("install", args.vpk)
+    vita("launch", e2e.TITLE)
+    log = e2e.Log()
+    if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
+        raise SystemExit("the app didn't come up")
+    time.sleep(2)
+    h = e2e.Human(args.seed)
+    s = e2e.Suite(h, log, args.out)
+    section(s, h, log)
+    vita("rm", e2e.FLAG, check=False)
+    print(f"{s.passed} passed, {len(s.failed)} failed, max lag {s.max_lag} ms")
+    sys.exit(1 if s.failed else 0)
+
+
+if __name__ == "__main__":
+    main()
