@@ -439,6 +439,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
 
     'frame: loop {
+        // Viewer reads the last frame's input asked for, after its trace
+        // line, so the press that asked stays quick.
+        viewers.run_pending(&mut app, &video);
         let frame_start = Instant::now();
         let mut had_input = false;
         let mut tab_changed = false;
@@ -564,7 +567,6 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
 
-        viewers.run_pending(&mut app, &video);
         viewers.tick(&mut app, false);
         let out = fileops.frame(&mut app);
         needs_layout |= out.redraw;

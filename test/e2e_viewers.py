@@ -197,7 +197,7 @@ def open_from_menu(s, h, name, viewer_kind, row="Open"):
     # The file loads on the next frame; SELECT, which the viewers ignore,
     # reads the settled state.
     s.step(f"{name} shows in its viewer", lambda: h.press("select"),
-           viewer=lambda v: (v or "").startswith(f"{viewer_kind}:") and "loading" not in (v or ""))
+           viewer=lambda v: (v or "").startswith(f"{viewer_kind}:" if viewer_kind else "") and "loading" not in (v or ""))
 
 
 TEXT = r"\.(txt|xml|ini|cfg|json|lua|md|log|csv|yml|yaml)$"
