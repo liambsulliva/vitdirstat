@@ -19,10 +19,12 @@ handled within 250 ms, with no ghost or lost inputs.
 Usage: python3 test/e2e.py --usb [--seed N] [--skip-install] [--vpk PATH]
 """
 
+import atexit
 import os
 import re
 import time
 
+import traceflag
 from e2e import LOG, TITLE, Human, Log, Suite, relaunch, vita
 
 CONNECTED = "USB connected!"
@@ -186,8 +188,10 @@ def run(s, h, log):
 def main(args):
     os.makedirs(args.out, exist_ok=True)
     print(f"USB suite, seed {args.seed}; screens in {args.out}")
-    if "trace" not in vita("ls", "ux0:data/VitDirStat", check=False):
-        raise SystemExit("ux0:data/VitDirStat/trace is missing; the suite needs the trace flag the main suite uses")
+    # "dry", as in the main suite; the flag goes back to how it was found
+    # when the run ends, however it ends.
+    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.set_to("dry\n")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
