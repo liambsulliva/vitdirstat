@@ -131,10 +131,26 @@ impl Producer for Installer {
 
     fn install(&mut self, fs: &mut dyn Fs, item: &Item, staged: &str) -> Result<(), Failure> {
         if fs.stat(&join(staged, HEAD_BIN)).is_err() {
-            return Err(Failure::new(&item.src, "It has no sce_sys/package/head.bin, and VitDirStat can't make one yet."));
+            write_head_bin(fs, staged).map_err(|why| Failure::new(&item.src, &why))?;
         }
         promote(staged).map_err(|why| Failure::new(&item.src, &why))
     }
+}
+
+/// Builds the head.bin the promoter needs, as VitaCompanion does for
+/// every `vita install`.
+fn write_head_bin(fs: &mut dyn Fs, staged: &str) -> Result<(), String> {
+    use std::io::Write;
+    let sfo = read_all(&join(staged, SFO), MAX_SFO).ok_or("It has no sce_sys/param.sfo.")?;
+    let head = vitdirstat_core::headbin::build(&sfo).map_err(|e| e.to_string())?;
+    let package = join(staged, "sce_sys/package");
+    if let Err(e) = fs.make_dir(&package) {
+        if !e.is_exists() {
+            return Err(e.describe());
+        }
+    }
+    let mut f = super::produce::NewFile::create(&join(staged, HEAD_BIN)).map_err(|e| e.to_string())?;
+    f.write_all(&head).map_err(|e| e.to_string())
 }
 
 /// Hands a staged app folder to the system's promoter, which moves it to

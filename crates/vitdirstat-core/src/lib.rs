@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod fileop;
 pub mod format;
+pub mod headbin;
 pub mod journal;
 pub mod layout;
 pub mod owner;
