@@ -282,7 +282,9 @@ fn usb_device_is_hidden_and_refused() {
 #[test]
 fn a_download_holds_its_device_against_usb_mode() {
     let card = Card::new(Some("123456"), Ur0Access::Hidden);
-    std::fs::write(card.path("ux0/data/big.bin"), vec![1u8; 4 * 1024 * 1024]).unwrap();
+    // Bigger than any loopback socket buffer, so the server can't hand the
+    // whole file to the kernel and finish while nobody reads.
+    std::fs::write(card.path("ux0/data/big.bin"), vec![1u8; 48 * 1024 * 1024]).unwrap();
     let mut c = card.signed_in();
     let mut d = c.data();
     assert_eq!(c.cmd("RETR /ux0:/data/big.bin").0, 150);
