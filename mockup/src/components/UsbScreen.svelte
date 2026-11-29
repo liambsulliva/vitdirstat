@@ -3,33 +3,23 @@
 	import Panel from './Panel.svelte';
 
 	const usb = $derived(app.usb);
+	// One line that each step replaces as it finishes.
+	const line = $derived.by(() => {
+		if (!usb) return null;
+		if (usb.state === 'connected') return { text: 'USB connected!', reason: '' };
+		const failed = usb.steps.find((s) => s.state === 'failed');
+		if (failed) return { text: `${failed.text} failed`, reason: failed.reason ?? '' };
+		const done = usb.steps.filter((s) => s.state === 'done');
+		return { text: done.at(-1)?.text ?? 'USB mode started', reason: '' };
+	});
 </script>
 
 <Panel label="USB mode" width={520}>
-	{#if usb}
-		<div class="flex flex-col gap-3 px-6 py-5">
-			<h2 class="text-heading font-bold tracking-[-0.02em]">USB mode started</h2>
-			<ul class="flex flex-col gap-1 text-meta tabular-nums">
-				{#each usb.steps as step, i (i)}
-					<li class="flex flex-col">
-						<span class="flex gap-2 {step.state === 'running' ? 'text-muted' : ''}">
-							<span class="w-[16px] shrink-0 font-bold" aria-hidden="true">
-								{step.state === 'done' ? '✓' : step.state === 'failed' ? '✕' : '…'}
-							</span>
-							<span class={step.state === 'failed' ? 'font-bold' : ''}>
-								{step.text}{step.state === 'failed' ? ' failed' : ''}
-							</span>
-						</span>
-						{#if step.reason}
-							<span class="pl-[24px] text-muted">{step.reason}</span>
-						{/if}
-					</li>
-				{/each}
-			</ul>
-			{#if usb.state === 'connected'}
-				<p class="text-heading font-bold tracking-[-0.02em]">USB connected!</p>
-			{:else if usb.state === 'failed'}
-				<p class="text-body font-bold">USB mode didn't start.</p>
+	{#if line}
+		<div class="flex flex-col gap-1 px-6 py-5" aria-live="polite">
+			<p class="text-heading font-bold tracking-[-0.02em]">{line.text}</p>
+			{#if line.reason}
+				<p class="text-meta text-muted">{line.reason}</p>
 			{/if}
 		</div>
 	{/if}
