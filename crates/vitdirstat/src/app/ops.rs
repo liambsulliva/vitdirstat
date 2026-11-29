@@ -603,18 +603,18 @@ impl App {
         }
     }
 
-    fn start_job(&mut self, job: Job) {
+    pub(super) fn start_job(&mut self, job: Job) {
         self.ops.job = Some(JobView::new(&job));
         self.ops.screens = vec![Screen::Progress];
         self.request(Request::Start(job));
     }
 
     /// A journal id: the time in microseconds, unique enough for one card.
-    fn job_id(&self) -> u64 {
+    pub(super) fn job_id(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_micros() as u64)
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
     }
 

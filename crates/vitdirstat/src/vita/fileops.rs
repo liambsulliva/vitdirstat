@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vitdirstat_core::fileop::{
-    Access, Choice, Hooks, Job, Op, Progress, Run, STAGING, Summary, device, join, keep_both_name, measure, names_in, remove_all,
+    Access, Choice, Hooks, Job, Op, Producer, Progress, Run, STAGING, Summary, device, join, keep_both_name, measure, names_in, remove_all,
 };
 use vitdirstat_core::{Rules, format, journal::DecodeError};
 
@@ -254,8 +254,9 @@ fn work(job: &mut Job, recover: Option<bool>, shared: &Arc<(Mutex<Shared>, Condv
         job.stop(&mut fs, &mut hooks);
         return job.summary();
     }
+    let mut producer = super::produce::for_job(job);
     loop {
-        match job.run(&mut fs, &access, &mut hooks, None) {
+        match job.run(&mut fs, &access, &mut hooks, producer.as_mut().map(|p| &mut **p as &mut dyn Producer)) {
             Run::Conflict(i) => {
                 let view = conflict_view(job, &mut fs, &access, i);
                 let (m, cv) = &**shared;

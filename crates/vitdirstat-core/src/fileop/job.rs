@@ -17,7 +17,7 @@
 
 use super::access::{Access, Denied};
 use super::fs::{DirEntry, Fs, FsError, TEMP_SUFFIX};
-use super::names::{keep_both_name, same_name};
+use super::names::{keep_both_name, same_name, stem};
 use super::paths::{device, file_name, is_inside, join, parent};
 
 /// Where extract and install unpack before anything is put in place.
@@ -284,7 +284,17 @@ impl Job {
             make_dest: false,
             expert: false,
             started_at,
-            items: sources.iter().map(|s| Item::new(s)).collect(),
+            items: sources
+                .iter()
+                .map(|s| {
+                    let mut item = Item::new(s);
+                    // Extract unpacks into a folder named after the archive.
+                    if op == Op::Extract {
+                        item.name = stem(&item.name).to_string();
+                    }
+                    item
+                })
+                .collect(),
             for_all: None,
             stopped: false,
             halted: None,

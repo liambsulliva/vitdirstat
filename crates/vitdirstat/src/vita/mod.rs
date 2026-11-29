@@ -7,6 +7,8 @@ mod font;
 mod ime;
 mod io;
 mod memory;
+mod install;
+mod produce;
 mod viewer;
 
 use std::io::{Seek, SeekFrom, Write};
@@ -538,7 +540,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
             // One tab change a frame, whatever reported it.
             // L and R don't switch tabs under an open viewer.
-            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && app.viewers.open.is_none()) {
+            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && !app.viewers.is_open()) {
                 tab_changed = true;
                 open = t;
                 combined = None;

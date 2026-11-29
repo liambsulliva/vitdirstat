@@ -139,3 +139,16 @@ pub fn write_zip<W: Write + Seek>(
     }
     Ok(zip.finish()?)
 }
+
+/// One member's bytes, for small files such as a VPK's `param.sfo`.
+/// `None` when the zip has no member by that name or it's over `max`.
+pub fn read_member<R: Read + Seek>(reader: R, name: &str, max: u64) -> Result<Option<Vec<u8>>, Error> {
+    let mut zip = ZipArchive::new(reader)?;
+    let Ok(mut file) = zip.by_name(name) else { return Ok(None) };
+    if file.size() > max {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(file.size() as usize);
+    file.read_to_end(&mut out)?;
+    Ok(Some(out))
+}

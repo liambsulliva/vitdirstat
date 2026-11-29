@@ -406,7 +406,7 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
-        if self.viewers.open.is_some() {
+        if self.viewers.is_open() {
             return viewer::press(self, button);
         }
         if self.ops_open() {
@@ -472,7 +472,7 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
-        if self.viewers.open.is_some() {
+        if self.viewers.is_open() {
             return viewer::tap(self, x, y);
         }
         // An open panel takes every tap: outside it closes the panel, as
@@ -615,7 +615,7 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.open.is_some()
+        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.is_open()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]

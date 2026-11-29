@@ -173,6 +173,14 @@ fn zip_round_trips_through_write_list_and_extract() {
 }
 
 #[test]
+fn read_member_reads_one_small_file() {
+    let bytes = make_zip(&fixture());
+    assert_eq!(read_member(Cursor::new(bytes.clone()), "readme.txt", 1024).unwrap().unwrap(), b"made-up fixture\n");
+    assert_eq!(read_member(Cursor::new(bytes.clone()), "missing.txt", 1024).unwrap(), None);
+    assert_eq!(read_member(Cursor::new(bytes), "game/eboot.bin", 1024).unwrap(), None, "over the limit");
+}
+
+#[test]
 fn zip_stores_files_that_are_already_compressed() {
     let png = sample(4000, 9);
     let bytes = make_zip(&[("shot.png", png.clone()), ("notes.txt", png.clone())]);

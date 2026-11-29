@@ -20,7 +20,7 @@ mod zip;
 
 pub use produce::{Files, Source, Unpacker};
 pub use tree::ArchiveTree;
-pub use zip::{ZipInput, ZipItem, write_zip};
+pub use zip::{ZipInput, ZipItem, read_member, write_zip};
 
 use std::io::{self, Read, Seek, Write};
 use std::sync::Arc;
