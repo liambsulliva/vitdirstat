@@ -30,6 +30,7 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
   "SceSysmem_stub",
+  "SceAudio_stub",
 ] }
 # Only for the `memprobe` measurement build.
 lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "encoder"] }

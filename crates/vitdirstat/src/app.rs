@@ -10,6 +10,8 @@ use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette
 
 use crate::font::{self, Font};
 
+pub mod viewer;
+
 pub const HEADER_H: i32 = 48;
 pub const FOOTER_H: i32 = 40;
 pub const SIDEBAR_W: i32 = 260;
@@ -77,7 +79,7 @@ pub enum Button {
 
 /// What the frontend does for the app, chosen in the Start menu.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Open device tab `n`.
     Device(usize),
@@ -85,6 +87,7 @@ pub enum Action {
     Export,
     /// A toast went up; start its timer.
     Toast,
+    View(viewer::Request),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +99,8 @@ enum Focus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuItem {
     Details,
+    Open,
+    Sfo,
     Device,
     Rescan,
     Export,
@@ -226,6 +231,8 @@ pub struct App {
     /// compose began, for the stage timings.
     text_ms: f64,
     classify_ms: f64,
+    /// The open viewer, and what the Start menu offers to open.
+    pub viewers: viewer::Viewers,
 }
 
 impl App {
@@ -270,6 +277,7 @@ impl App {
             rows_key: None,
             text_ms: 0.0,
             classify_ms: 0.0,
+            viewers: Default::default(),
         }
     }
 
@@ -403,6 +411,9 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        if self.viewers.open.is_some() {
+            return viewer::press(self, button);
+        }
         if self.details_of.is_some() {
             if matches!(button, Button::Back | Button::Start) {
                 self.close_overlay();
@@ -464,6 +475,9 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        if self.viewers.open.is_some() {
+            return viewer::tap(self, x, y);
+        }
         // An open panel takes every tap: outside it closes the panel, as
         // the mockup's backdrop does; inside does nothing yet.
         if let Some(panel) = self.panel {
@@ -572,7 +586,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?}{}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -585,6 +599,7 @@ impl App {
             menu,
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
+            self.viewers.trace(),
         )
     }
 
@@ -598,7 +613,7 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some()
+        self.panel.is_some() || self.toast.is_some() || self.viewers.open.is_some()
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -631,6 +646,7 @@ impl App {
         let mut items = Vec::new();
         if self.target().is_some() {
             items.push(MenuItem::Details);
+            items.extend(viewer::menu_items(self));
         }
         items.extend([MenuItem::Device, MenuItem::Rescan, MenuItem::Export]);
         items
@@ -772,6 +788,10 @@ impl App {
                     MenuItem::Rescan => Action::Rescan,
                     MenuItem::Export if scanning => return false,
                     MenuItem::Export => Action::Export,
+                    item @ (MenuItem::Open | MenuItem::Sfo) => {
+                        viewer::run(self, item);
+                        return false;
+                    }
                 };
                 self.actions.push(action);
                 self.close_overlay();
@@ -789,8 +809,9 @@ impl App {
     /// the device switcher, Rescan and Export report.
     fn draw_menu(&mut self, tree: &Tree) {
         let Some(menu) = self.menu else { return };
+        viewer::note_target(self, tree);
         let items = self.menu_items();
-        let context = items.iter().filter(|i| **i == MenuItem::Details).count() as i32;
+        let context = items.iter().filter(|i| matches!(i, MenuItem::Details | MenuItem::Open | MenuItem::Sfo)).count() as i32;
         let h = MENU_HEADER_H + items.len() as i32 * MENU_ROW_H + 2 + (context > 0) as i32;
         let panel = Rect::new((SCREEN_W as i32 - MENU_W) / 2, (SCREEN_H as i32 - h) / 2, MENU_W, h);
         self.panel = Some(panel);
@@ -849,6 +870,7 @@ impl App {
                     let colour = if scanning { palette::FG_MUTED } else { palette::FG };
                     self.text_on(x, y, label, BODY, colour, ground);
                 }
+                MenuItem::Open | MenuItem::Sfo => viewer::draw_menu_row(self, *item, x, y, ground),
             }
             top += MENU_ROW_H;
         }
@@ -1048,6 +1070,7 @@ impl App {
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
+        viewer::draw(self);
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
         self.record("rule lookups", classify_ms);

@@ -4,6 +4,7 @@
 mod font;
 mod io;
 mod memory;
+mod viewer;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -401,6 +402,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
     };
     let mut app = App::new(&lock(&devices[0].scan).tree, font);
+    let mut viewers = viewer::Io::default();
     app.set_tabs(app_labels(devices), 0);
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
@@ -499,6 +501,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 // buttons; SDL's controller mapping has the PS TV's L1 and R1.
                 Event::JoyButtonDown { button_idx: VITA_L, .. } => Some((open + devices.len()) % (devices.len() + 1)),
                 Event::JoyButtonDown { button_idx: VITA_R, .. } => Some((open + 1) % (devices.len() + 1)),
+                Event::TextInput { text, .. } => {
+                    viewers.text(&text, &mut app, &video);
+                    None
+                }
                 _ => None,
             };
             let mut picked = picked;
@@ -516,10 +522,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    Action::View(request) => viewers.handle(request, &mut app, &video),
                 }
             }
             // One tab change a frame, whatever reported it.
-            if let Some(t) = picked.filter(|&t| t != open && !tab_changed) {
+            // L and R don't switch tabs under an open viewer.
+            if let Some(t) = picked.filter(|&t| t != open && !tab_changed && app.viewers.open.is_none()) {
                 tab_changed = true;
                 open = t;
                 combined = None;
@@ -527,6 +535,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
 
+        viewers.tick(&mut app, false);
         // Messages from background work and failed saves, one at a time.
         let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
         for d in devices {
@@ -622,7 +631,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let bar = progress.map_or(0, |p| (p * SCREEN_W as f64).round() as u32);
         let redraw = app.dirty || had_input || bar != last_bar;
         if app.dirty {
-            screen.with_lock(None, |buf, pitch| app.expand(buf, pitch))?;
+            screen.with_lock(None, |buf, pitch| {
+                app.expand(buf, pitch);
+                viewers.draw_image(&app, buf, pitch);
+            })?;
             app.dirty = false;
         }
         let work = frame_start.elapsed();
