@@ -1,5 +1,5 @@
 //! File operations on the Vita: the worker thread that runs a job, the
-//! journal and settings files, the system keyboard, and the launch check
+//! journal, the system keyboard, and the launch check
 //! for a job that didn't finish.
 
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,7 +16,6 @@ use super::ime::Ime;
 use super::lock;
 use crate::app::{App, ConflictView, JobView, Request, Side};
 use crate::log::log;
-use crate::settings::{SETTINGS_PATH, Settings};
 use crate::store;
 
 const JOURNAL: &str = "ux0:data/VitDirStat/journal.bin";
@@ -57,16 +56,13 @@ pub struct Outcome {
 }
 
 impl FileOps {
-    /// Reads the settings, gives the app the card, clears staging nobody
+    /// Gives the app the card, clears staging nobody
     /// needs and opens the launch screen for an unfinished job.
     pub fn start(app: &mut App, utc_offset: i64) -> FileOps {
         let dry = std::fs::read_to_string(super::TRACE_FLAG).is_ok_and(|t| t.contains("dry"));
         if dry {
             log!("file operations: dry run, nothing on the card changes");
         }
-        let settings = std::fs::read_to_string(SETTINGS_PATH).map(|t| Settings::parse(&t)).unwrap_or_default();
-        log!("settings: expert {}, hold {} ms", settings.expert, settings.hold_ms);
-        app.set_settings(settings);
         if dry {
             app.set_card(Box::new(DryCard));
         } else {
@@ -136,8 +132,6 @@ impl FileOps {
                         out.redraw = true;
                     }
                 }
-                Request::SaveSettings if self.dry => log!("dry run: save settings"),
-                Request::SaveSettings => save_settings(&app.ops.settings),
                 Request::Rescan(devices) => out.rescan.extend(devices),
             }
         }
@@ -179,6 +173,9 @@ impl FileOps {
         let spawned = thread::Builder::new().name("fileop".into()).stack_size(WORKER_STACK).spawn(move || {
             let started = Instant::now();
             let devices = touched(&job);
+            // USB mode can't take a device while the job uses it; one it
+            // already has fails the job's items there with the reason.
+            let _holds: Vec<_> = involved(&job).iter().filter_map(|d| crate::usb::lock::hold(&format!("{d}:")).ok()).collect();
             let summary = if dry { rehearse(&mut job, &shared) } else { work(&mut job, recover, &shared) };
             log!("{:?} job {} ended in {} ms: {}", job.op, job.id, started.elapsed().as_millis(), summary.counts);
             let (m, _) = &*shared;
@@ -191,6 +188,29 @@ impl FileOps {
             lock(&self.shared.0).running = false;
         }
     }
+}
+
+/// Every device a job reads or writes.
+fn involved(job: &Job) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for path in job.items.iter().map(|i| i.src.as_str()).chain(job.dest.as_deref()) {
+        let d = device(path).to_ascii_lowercase();
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The rules with the job's Expert mode, and USB mode's device out of
+/// reach.
+fn job_access(rules: &Rules, expert: bool) -> Access<'_> {
+    let mut a = Access::new(rules, expert);
+    if let Some(d) = crate::usb::lock::device() {
+        let reason = crate::usb::lock::Blocked { device: d.clone() }.to_string();
+        a.unavailable.push((d, reason));
+    }
+    a
 }
 
 /// The devices a job changes, to scan again afterwards.
@@ -247,7 +267,7 @@ impl Hooks for WorkerHooks<'_> {
 /// returns the finish summary.
 fn work(job: &mut Job, recover: Option<bool>, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
     let rules = Rules::builtin();
-    let access = Access::new(&rules, job.expert);
+    let access = job_access(&rules, job.expert);
     let mut fs = VitaCard;
     let mut hooks = WorkerHooks { shared, last: Instant::now() - PUBLISH_EVERY };
     if recover == Some(false) {
@@ -296,7 +316,7 @@ fn rehearse(job: &mut Job, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
         }
     }
     let rules = Rules::builtin();
-    let access = Access::new(&rules, job.expert);
+    let access = job_access(&rules, job.expert);
     job.prepare(&mut DryCard, &access, &mut Dry);
     {
         let mut s = lock(&shared.0);
@@ -356,12 +376,6 @@ pub fn rescan_devices(devices: &[Arc<super::Device>], names: &[String], open: us
 fn clear_journal() {
     for p in [JOURNAL.to_string(), format!("{JOURNAL}.tmp"), format!("{JOURNAL}.bak")] {
         let _ = std::fs::remove_file(p);
-    }
-}
-
-fn save_settings(settings: &Settings) {
-    if let Err(e) = store::write(&mut store::Disk, SETTINGS_PATH, settings.to_text().as_bytes()) {
-        log!("can't save {SETTINGS_PATH}: {e}");
     }
 }
 

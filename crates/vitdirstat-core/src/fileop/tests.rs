@@ -581,7 +581,7 @@ fn extract_stages_then_places_and_clears_staging() {
         let mut fs = card();
         fs.file("ux0:downloads/pack.zip", 20);
         let mut job = Job::new(40, Op::Extract, Some(dest.into()), &sources(&["ux0:downloads/pack.zip"]), 0);
-        job.items[0].name = stem("pack.zip").into();
+        assert_eq!(job.items[0].name, "pack");
         job.items[0].bytes = 20;
         let rules = rules();
         let access = Access::new(&rules, false);

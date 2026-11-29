@@ -17,7 +17,7 @@
 
 use super::access::{Access, Denied};
 use super::fs::{DirEntry, Fs, FsError, TEMP_SUFFIX};
-use super::names::{keep_both_name, same_name, stem};
+use super::names::{keep_both_name, same_name};
 use super::paths::{device, file_name, is_inside, join, parent};
 
 /// Where extract and install unpack before anything is put in place.
@@ -290,7 +290,7 @@ impl Job {
                     let mut item = Item::new(s);
                     // Extract unpacks into a folder named after the archive.
                     if op == Op::Extract {
-                        item.name = stem(&item.name).to_string();
+                        item.name = super::names::stem(file_name(s)).to_string();
                     }
                     item
                 })
@@ -467,7 +467,7 @@ impl Job {
     /// Works through the items until they all end, a conflict needs an
     /// answer, the person stops it or the job halts. Run it again after
     /// [`Job::resolve`]. `producer` fills staging for extract and install.
-    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut dyn Producer>) -> Run {
+    pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut (dyn Producer + '_)>) -> Run {
         self.prepare(fs, access, hooks);
         if self.halted.is_some() {
             return Run::Halted;
