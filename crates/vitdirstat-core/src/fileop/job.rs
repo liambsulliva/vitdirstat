@@ -192,11 +192,12 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Share done, by files for a delete and by bytes otherwise.
+    /// Share done, by files for a delete and by bytes otherwise; 0 until
+    /// the job is measured.
     pub fn share(&self, op: Op) -> f64 {
         let (done, total) =
             if op == Op::Delete { (self.done_files, self.total_files) } else { (self.done_bytes, self.total_bytes) };
-        if total == 0 { 1.0 } else { (done as f64 / total as f64).min(1.0) }
+        if total == 0 { 0.0 } else { (done as f64 / total as f64).min(1.0) }
     }
 }
 
