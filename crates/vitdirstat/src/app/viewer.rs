@@ -135,8 +135,12 @@ pub(super) fn menu_items(app: &App) -> Vec<MenuItem> {
 
 pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, y: i32, ground: u8) {
     let label = if item == MenuItem::Sfo { "Show param.sfo" } else { "Open" };
-    let end = app.text_on(x, y, label, vitdirstat_core::text::BODY, palette::FG, ground);
-    if item == MenuItem::Open {
+    let blocked = app.viewers.target.as_ref().and_then(|t| crate::usb::lock::check(&t.path).err());
+    let colour = if blocked.is_some() { palette::FG_MUTED } else { palette::FG };
+    let end = app.text_on(x, y, label, vitdirstat_core::text::BODY, colour, ground);
+    if let Some(why) = blocked {
+        app.text_on(end + 12, y, &why.to_string(), META, palette::FG_MUTED, ground);
+    } else if item == MenuItem::Open {
         if let Some(t) = &app.viewers.target {
             let kind = guess(&t.path).label();
             app.text_on(end + 12, y, kind, META, palette::FG_MUTED, ground);
@@ -146,6 +150,11 @@ pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, y: i32, groun
 
 pub(super) fn run(app: &mut App, item: MenuItem) {
     let Some(t) = app.viewers.target.clone() else { return };
+    if let Err(why) = crate::usb::lock::check(&t.path) {
+        app.close_overlay();
+        app.say(&why.to_string());
+        return;
+    }
     match item {
         MenuItem::Sfo => {
             if let Some((path, size)) = t.sfo {

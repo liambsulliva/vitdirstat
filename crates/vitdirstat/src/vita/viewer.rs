@@ -197,6 +197,8 @@ pub struct Io {
     /// filter for the Fit zoom.
     image: Option<(image::Image, image::Image)>,
     audio: Option<AudioRun>,
+    /// Keeps USB mode off the file's device while the viewer has it open.
+    hold: Option<crate::usb::lock::Hold>,
     last_tick: Option<Instant>,
     /// The on-screen keyboard is up for a search.
     pub typing: bool,
@@ -256,9 +258,7 @@ impl Io {
                 }
             }
             Request::Close => {
-                self.file = None;
-                self.image = None;
-                self.audio = None;
+                self.handle_close();
                 if self.typing {
                     video.text_input().stop();
                     self.typing = false;
@@ -282,6 +282,7 @@ impl Io {
 
     fn open(&mut self, path: &str, size: u64, kind: Kind, app: &mut App) -> Result<(), String> {
         self.handle_close();
+        self.hold = Some(crate::usb::lock::hold(path).map_err(|e| e.to_string())?);
         let mut f = VitaFile::open(path).map_err(|e| e.to_string())?;
         let size = if f.len() > 0 { f.len() } else { size };
         let head = f.read_at(0, HEAD).map_err(|e| e.to_string())?;
@@ -369,7 +370,9 @@ impl Io {
     fn handle_close(&mut self) {
         self.file = None;
         self.image = None;
+        // The audio thread holds the file, so it stops before the hold drops.
         self.audio = None;
+        self.hold = None;
     }
 
     /// Brings the player's position up to date a few times a second.
