@@ -18,7 +18,6 @@ screen is captured.
 """
 
 import argparse
-import atexit
 import os
 import random
 import re
@@ -203,7 +202,7 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     print(f"seed {args.seed}; screens in {args.out}")
-    atexit.register(traceflag.restore, traceflag.save())
+    traceflag.protect()
     start(args)
     log = Log()
     h = Human(args.seed)
