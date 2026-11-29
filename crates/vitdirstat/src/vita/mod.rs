@@ -854,9 +854,15 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     // copying them all on the frame that pressed × took over 300 ms.
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
         below_the_frame();
+        let started = Instant::now();
+        log!("export thread running");
         let copies: Vec<(Tree, Usage)> = devices.iter().map(|d| {
-            let s = lock(&d.scan);
-            (s.tree.clone(), s.usage)
+            let copy = {
+                let s = lock(&d.scan);
+                (s.tree.clone(), s.usage)
+            };
+            log!("export copied {} ({} nodes) at {} ms", d.name, copy.0.len(), started.elapsed().as_millis());
+            copy
         }).collect();
         let message = write_report(&copies, utc_offset);
         drop(held);
@@ -890,12 +896,15 @@ fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
     let date = format::iso_date(now.saturating_add_signed(utc_offset));
     let list: Vec<DeviceScan> = copies.iter().map(|(t, u)| DeviceScan { tree: t, total: u.total, free: u.free }).collect();
     let md = report::markdown(&list, &date, Metric::Allocated);
+    log!("export: markdown at {} ms", started.elapsed().as_millis());
     let rules = Rules::builtin();
     let titles: Vec<_> = copies.iter().map(|(t, _)| ownership::read_titles(t, &mut read_unless_on_usb)).collect();
+    log!("export: titles read at {} ms", started.elapsed().as_millis());
     let owner = |path: &str| {
         titles.iter().map(|t| ownership::owner_name(path, t, &rules)).find(|n| !n.is_empty()).unwrap_or_default()
     };
     let csv = report::csv(&list, Metric::Allocated, &owner);
+    log!("export: {} bytes of CSV at {} ms", csv.len(), started.elapsed().as_millis());
     let base = format!("{REPORTS_DIR}/{date}");
     let written = std::fs::create_dir_all(REPORTS_DIR)
         .and_then(|()| store::write(&mut store::Disk, &format!("{base}.md"), md.as_bytes()))
