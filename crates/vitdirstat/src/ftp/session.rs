@@ -11,6 +11,7 @@ use super::command::{self, Command};
 use super::vfs::{self, Denied, Policy};
 use super::{Ctx, FtpEntry, PASSIVE_PORTS};
 use crate::log::log;
+use crate::usb::lock;
 
 /// How often a blocked read looks at the stop flag.
 const POLL: Duration = Duration::from_millis(250);
@@ -109,8 +110,7 @@ impl Session<'_> {
     }
 
     fn policy(&self) -> Policy<'_> {
-        let usb = self.ctx.usb.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        Policy { devices: &self.ctx.cfg.devices, ur0: self.ctx.cfg.ur0, usb, rules: &self.ctx.rules }
+        Policy { devices: &self.ctx.cfg.devices, ur0: self.ctx.cfg.ur0, rules: &self.ctx.rules }
     }
 
     fn dispatch(&mut self, cmd: Command) -> Flow {
@@ -335,6 +335,12 @@ impl Session<'_> {
         if !self.lookup(&real).is_some_and(|e| !e.is_dir) {
             return self.deny(Denied::NotFound);
         }
+        // USB mode waits for the transfer, or fails, rather than take the
+        // device from under an open file.
+        let _hold = match lock::hold(&real) {
+            Ok(h) => h,
+            Err(b) => return self.deny(Denied::Usb(b.device)),
+        };
         let mut file = match self.ctx.fs.open(&real) {
             Ok(f) => f,
             Err(_) => return self.deny(Denied::NotFound),
@@ -373,6 +379,10 @@ impl Session<'_> {
         }
         // The upload lands under a temporary name next to the target, so a
         // dropped connection never leaves a partial file under the real name.
+        let _hold = match lock::hold(&real) {
+            Ok(h) => h,
+            Err(b) => return self.deny(Denied::Usb(b.device)),
+        };
         let seq = self.ctx.upload_seq.fetch_add(1, Ordering::Relaxed);
         let partial = format!("{real}.{seq}.vdst-upload");
         let mut file = match self.ctx.fs.create(&partial) {

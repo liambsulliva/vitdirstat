@@ -348,7 +348,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 - With Wi-Fi off, the dialog reads "Connect to Wi-Fi first" and nothing starts. If the port is taken, it reads "Port 2121 is busy". In open mode the dialog shows a warning box in place of the PIN.
 - A random 6-digit PIN from `sceKernelGetRandomNumber`, new each session, is the password, with any username. Each wrong PIN waits a second, and the fifth on one connection drops it. Open mode (no PIN, like VitaShell) is a setting.
 - Settings has three rows under Connections: FTP sign-in (PIN or open), FTP port (2121, 2122 or 21; 1337 stays free for VitaCompanion) and ur0 over FTP (Hidden by default, or Read-only). They apply the next time FTP starts.
-- The root lists the devices as `ux0:`, `uma0:` and so on; a client path is `/ux0:/data/...`. ur0 is left out unless Settings shows it, and then refuses every write. A device the computer has over USB isn't listed, and every command on it answers "ux0 is connected over USB."
+- The root lists the devices as `ux0:`, `uma0:` and so on; a client path is `/ux0:/data/...`. ur0 is left out unless Settings shows it, and then refuses every write. A device the computer has over USB isn't listed, and every command on it answers "ux0 is connected over USB." The server asks `usb::lock` on every command, and each transfer holds its device, so USB mode can't take it during a download or upload.
 - The protection rules apply: a Never item can't be deleted, renamed or uploaded over, and a device's root can't be removed. New files may still go into a locked folder, such as a plugin into `ux0:tai`.
 - Uploads go to `<name>.<n>.vdst-upload` next to the target and are renamed on success; a dropped upload or a stop removes the partial file. Every transfer streams in 64 KiB chunks, so it holds at most 64 KiB of the file in memory. Listings read sizes through `sceIoDread`.
 - Passive mode only (PASV and EPSV), with data ports 50100 to 50119. A data connection must come from the control connection's address. Up to 8 clients at once.
@@ -358,9 +358,17 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 
 ### Tailnet
 
-- Shown only when the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`), and greyed with a reason when the daemon isn't running or the tailnet is offline. The app never reads the daemon's config, which holds the auth key.
-- "Start FTP over Tailnet" works like "Start FTP server": the same dialog, background running, "Stop FTP over Tailnet" and the stop confirm. One FTP session runs at a time, over Wi-Fi or over Tailnet.
-- VitDirStat's FTP server is reached over the user's tailnet through the daemon. VitDirStat asks the daemon to forward its port with a loopback HTTP request carrying a token from a file, under the same lockdown as the daemon's other local endpoints. Those changes live in the tailvita-mcp repository.
+- "Start FTP over Tailnet" shows in the Connect group only while the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`). A background thread checks the daemon every 3 seconds. The app never reads the daemon's config, which holds the auth key.
+- The row greys with the reason on a line under it, as the mockup draws it, and pressing it says the reason as a toast:
+  - "Open the Tailnet Daemon bubble first.": no token file, a refused connection or a 401.
+  - "Tailnet offline.": `GET /node` reports the tailnet down.
+  - "FTP is running on Wi-Fi.": one FTP session runs at a time, and the Wi-Fi row greys with "FTP is running over Tailnet." the same way.
+  - "Port 21 can't go over Tailnet.": the daemon only forwards ports from 1024 up.
+- Either start row reads "Wait for FTP to start." while a start is under way. The server starts on its own thread, so the dialog opens at once and reads "Starting…" until the address and PIN are ready.
+- Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
+- The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name) and the line "Only devices on your tailnet can reach this address." The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
+- The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.
+- While the session runs, the thread checks `GET /forward` and adds the forward again when a daemon restart dropped it. Stopping sends `DELETE /forward?port=2121`.
 - Tailnet and USB can't run at once: the daemon writes to the memory card.
 
 ### USB

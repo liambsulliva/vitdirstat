@@ -31,10 +31,12 @@ pub(super) enum MenuItem {
     Device,
     Rescan,
     Export,
-    /// Start or stop the FTP server (app/connect.rs).
+    /// Start or stop the FTP server, over Wi-Fi or over Tailnet
+    /// (app/connect.rs).
     Ftp,
     /// Start or stop USB mode (app/usb_ui.rs).
     Usb,
+    Tailnet,
     Settings,
     /// Viewer, archive and install rows (app/files.rs).
     Files(super::files::Item),
@@ -151,9 +153,9 @@ impl App {
             }
         }
         let mut global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
-        global.extend(super::connect::menu_items().into_iter().map(|item| Row::new(item, "")));
+        global.extend(super::connect::menu_items(self).into_iter().map(|item| Row::new(item, "").blocked(super::connect::note(self, item))));
         if self.has_usb_item() {
-            // In the Connect group, after FTP and before Settings.
+            // In the Connect group, after FTP and Tailnet and before Settings.
             global.insert(global.len() - 1, Row::new(MenuItem::Usb, ""));
         }
         (context, global)
@@ -265,7 +267,7 @@ impl App {
             }
             MenuItem::Delete => self.open_delete(tree),
             MenuItem::Files(item) => self.run_file_item(item, tree),
-            item @ (MenuItem::Ftp | MenuItem::Settings) => super::connect::run(self, item),
+            item @ (MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) => super::connect::run(self, item),
             MenuItem::Usb => self.toggle_usb(),
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
             MenuItem::Rescan => self.actions.push(Action::Rescan),
@@ -371,16 +373,16 @@ impl App {
             }
             return;
         }
-        if matches!(row.item, MenuItem::Ftp | MenuItem::Settings) {
-            super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
-            return;
-        }
         if row.item == MenuItem::Usb {
             self.draw_usb_row(x, r.right() - 20, r.y, ROW_H, ground);
             return;
         }
-        let label = self.truncate(&row.label, BODY, r.w - 40);
-        self.text_on(x, y, &label, BODY, ink, ground);
+        if matches!(row.item, MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) {
+            super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
+        } else {
+            let label = self.truncate(&row.label, BODY, r.w - 40);
+            self.text_on(x, y, &label, BODY, ink, ground);
+        }
         if let Some(note) = &row.note {
             let note = self.truncate(note, SMALL, r.w - 40);
             let ny = self.baseline(r.y + 34, 18.0, SMALL);

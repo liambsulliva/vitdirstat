@@ -262,10 +262,21 @@ mod tests {
     #[test]
     fn taps_select_then_change() {
         let (mut app, tree) = app_with_rows(2);
+        // Rows other features add under Connections push k1 off the screen.
+        for key in ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"] {
+            app.settings.register(Row { key, section: Section::Connections, label: "Row", hint: None, choices: MANY, confirm: false });
+        }
         app.settings.open();
-        app.relayout(&tree, app.status);
+        // Other features' rows may push k1 below the screen, so bring it
+        // into view with the D-pad, then step back up one row.
         let i = app.settings.rows().iter().position(|r| r.key == "k1").unwrap();
+        while app.settings.row != i {
+            app.press(Button::Down, &tree);
+        }
+        app.press(Button::Up, &tree);
+        app.relayout(&tree, app.status);
         let y = row_y(&app, i);
+        assert!(y > LIST.y && y < LIST.bottom(), "k1 at {y}");
         assert!(app.tap(100, y, &tree));
         assert_eq!(app.settings.row, i);
         assert_eq!(app.settings.get("k1"), "a");
@@ -273,7 +284,13 @@ mod tests {
         assert_eq!(app.settings.get("k1"), "b");
         // The value at the right edge changes a row without selecting it first.
         let port = app.settings.rows().iter().position(|r| r.key == "ftp_port").unwrap();
-        app.tap(SCREEN_W as i32 - 40, row_y(&app, port), &tree);
+        while app.settings.row != port {
+            app.press(Button::Up, &tree);
+        }
+        app.press(Button::Down, &tree);
+        let y = row_y(&app, port);
+        assert!(y > LIST.y && y < LIST.bottom(), "ftp_port at {y}");
+        app.tap(SCREEN_W as i32 - 40, y, &tree);
         assert_eq!(app.settings.get("ftp_port"), "2122");
         app.tap(100, SCREEN_H as i32 - 10, &tree);
         assert!(!app.settings.is_open);

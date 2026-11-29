@@ -2,24 +2,27 @@
 //! stand in for ux0, uma0 and ur0.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use super::*;
+use crate::usb::lock;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 struct Card {
     dir: PathBuf,
     server: Option<Server>,
-    usb: Arc<Mutex<Option<String>>>,
+    /// USB mode's lock is process-wide; cards take turns with its tests.
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Card {
     fn new(pin: Option<&str>, ur0: Ur0Access) -> Card {
+        let serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vdst-ftp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["ux0", "uma0", "ur0"] {
@@ -31,15 +34,15 @@ impl Card {
         std::fs::write(dir.join("ux0/data/sample/notes.txt"), b"hello").unwrap();
         std::fs::write(dir.join("ur0/temp.txt"), b"system").unwrap();
         let roots = ["ux0:", "uma0:", "ur0:"].iter().map(|d| (d.to_string(), dir.join(d.trim_end_matches(':')))).collect();
-        let usb = Arc::new(Mutex::new(None));
         let cfg = Config {
+            bind: Ipv4Addr::LOCALHOST,
             port: 0,
             pin: pin.map(String::from),
             devices: vec!["ux0:".into(), "uma0:".into(), "ur0:".into()],
             ur0,
         };
-        let server = Server::start(cfg, Arc::new(HostFs { roots }), Arc::new(Rules::builtin()), Arc::clone(&usb)).unwrap();
-        Card { dir, server: Some(server), usb }
+        let server = Server::start(cfg, Arc::new(HostFs { roots }), Arc::new(Rules::builtin())).unwrap();
+        Card { dir, server: Some(server), _serial: serial }
     }
 
     fn client(&self) -> Client {
@@ -267,13 +270,33 @@ fn delete_rename_and_folders() {
 #[test]
 fn usb_device_is_hidden_and_refused() {
     let card = Card::new(Some("123456"), Ur0Access::Hidden);
-    *card.usb.lock().unwrap() = Some("ux0:".into());
+    let claim = lock::claim("ux0").unwrap();
     let mut c = card.signed_in();
     assert_eq!(String::from_utf8(c.fetch("NLST").1).unwrap(), "uma0:\r\n");
     assert_eq!(c.cmd("CWD /ux0:/data"), (550, "ux0 is connected over USB.".into()));
     assert_eq!(c.cmd("SIZE /ux0:/data/sample/notes.txt").0, 550);
-    *card.usb.lock().unwrap() = None;
+    drop(claim);
     assert_eq!(c.cmd("CWD /ux0:/data").0, 250);
+}
+
+#[test]
+fn a_download_holds_its_device_against_usb_mode() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    // Bigger than any loopback socket buffer, so the server can't hand the
+    // whole file to the kernel and finish while nobody reads.
+    std::fs::write(card.path("ux0/data/big.bin"), vec![1u8; 48 * 1024 * 1024]).unwrap();
+    let mut c = card.signed_in();
+    let mut d = c.data();
+    assert_eq!(c.cmd("RETR /ux0:/data/big.bin").0, 150);
+    // Read a little so the transfer is under way, then let it stall.
+    let mut first = [0u8; 1024];
+    d.read_exact(&mut first).unwrap();
+    let claim = lock::claim("ux0").unwrap();
+    assert!(claim.drain(Duration::from_millis(200)).is_err(), "USB took the device during a download");
+    let mut rest = Vec::new();
+    d.read_to_end(&mut rest).unwrap();
+    assert_eq!(c.read().0, 226);
+    assert!(claim.drain(Duration::from_secs(2)).is_ok());
 }
 
 #[test]
