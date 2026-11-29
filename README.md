@@ -1,5 +1,7 @@
 # VitDirStat
 
+<img src="docs/images/readme-banner.png" alt="VitDirStat on a PS Vita: the treemap of ux0, the selected folder's details and the category legend" width="100%">
+
 A disk usage analyzer for the PS Vita that draws your storage as a block treemap, in the tradition of WinDirStat and GrandPerspective. Written in Rust.
 
 Work in progress. The design is in [docs/spec.md](docs/spec.md) and the research behind it in [docs/research.md](docs/research.md).
