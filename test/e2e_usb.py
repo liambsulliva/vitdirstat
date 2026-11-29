@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""USB mode on a real PS Vita, against the stub backend.
+
+Build the VPK with the stub first:
+
+    cargo vita build vpk --release -p vitdirstat --features usb-stub
+
+The stub loads no kernel module, never touches Sony's USB driver and
+unmounts nothing. It shows the real steps and failures, and its starts
+cycle through the outcomes in a fixed order from each launch: the first
+start connects, the second fails at the module, the third at the unmount,
+the fourth finds no computer, and the fifth connects again.
+
+The suite drives the app with human timing, as test/e2e.py does, and checks
+the popup's heading and line, background running, the footer item, the
+blocked Start menu actions and the stop confirm. Every press must be
+handled within 250 ms, with no ghost or lost inputs.
+
+Usage: python3 test/e2e.py --usb [--seed N] [--skip-install] [--vpk PATH]
+"""
+
+import os
+import re
+import time
+
+from e2e import LOG, TITLE, Human, Log, Suite, relaunch, vita
+
+CONNECTED = "USB connected!"
+CONNECTING = "USB connecting…"
+FAILED = "USB mode didn't start"
+# The popup's step lines, in order; the first two show only when they apply.
+STEPS = [
+    "Stopping scan…",
+    "Closing Tailnet…",
+    "Loading kernel module…",
+    "Stopping MTP driver…",
+    "Unmounting ux0…",
+    "Waiting for the computer…",
+]
+
+
+def usb_lines(log):
+    """The popup's changes since launch, as logged: `heading | line` or `off`."""
+    return [l.split("] usb: ", 1)[1] for l in log.lines() if "] usb: " in l and ("|" in l or l.endswith("usb: off"))]
+
+
+def wait_usb(log, pattern, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(re.search(pattern, l) for l in usb_lines(log)[-3:]):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def open_usb_row(h):
+    """START, then ↑ from the first row wraps to USB, the menu's last row."""
+    h.press("start")
+    h.press("up")
+
+
+def run(s, h, log):
+    print("menu row")
+    s.step("START, ↑ reaches the USB row", lambda: open_usb_row(h), menu="Usb:ux0", usb="off")
+    s.shot("usb-menu")
+    s.step("○ backs out without starting", lambda: h.press("circle"), menu="closed", usb="off", usbpanel="none")
+
+    print("a start that connects")
+    seen_before = len(usb_lines(log))
+    s.step("START, ↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")],
+           menu="closed", usbpanel="popup", usbheading=CONNECTING)
+    time.sleep(0.5)
+    s.shot("usb-connecting")
+    s.check("the popup connects", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!' in the log")
+    seq = [l.split(" | ", 1) for l in usb_lines(log)[seen_before:]]
+    lines = [line for heading, line in seq if heading == CONNECTING and line]
+    s.check("each step's line replaces the last, in order", lines == [x for x in STEPS if x in lines] and lines[-3:] == STEPS[-3:],
+            f"lines were {lines}")
+    s.check("the heading stays on connecting until the end",
+            all(head == CONNECTING for head, _ in seq[:-1]) and seq[-1] == [CONNECTED, ""], f"saw {seq}")
+    s.step("the popup reads connected", lambda: h.press("up"), usb="connected", usbpanel="popup",
+           usbheading=CONNECTED, usbline="")
+    s.shot("usb-connected")
+    s.step("× closes the popup and the mode keeps running", lambda: h.press("cross"),
+           usbpanel="none", usb="connected", usbfooter=lambda v: v not in ("none", None))
+    s.shot("usb-footer")
+
+    print("the map stays browsable")
+    s.step("→ moves on the map", lambda: h.press("right"), usb="connected", mode="Map")
+    s.step("← and → again, changing its mind", lambda: [h.press("left"), h.press("right")], usb="connected")
+    s.step("△ opens Largest from memory", lambda: h.press("triangle"), mode="Largest", usb="connected")
+    s.step("△ △ back to the map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
+
+    print("blocked actions")
+    s.step("START, ↑↑ reaches Export report", lambda: [open_usb_row(h), h.press("up")], menu="Export:ux0")
+    s.shot("usb-menu-blocked")
+    s.step("× on Export says ux0 is on USB", lambda: h.press("cross"), menu="closed", toast="ux0 is connected over USB.")
+    s.step("START, ↑↑↑, × on Rescan says the same",
+           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")],
+           menu="closed", toast="ux0 is connected over USB.")
+    s.shot("usb-blocked-toast")
+    time.sleep(4.5)
+
+    print("footer item")
+    footer = s.state.get("usbfooter", "none")
+    if footer != "none":
+        x, y = (int(v) for v in footer.split(","))
+        s.step("tapping USB ux0 in the footer reopens the popup", lambda: h.tap(x, y), usbpanel="popup", usbheading=CONNECTED)
+        s.step("○ closes it again", lambda: h.press("circle"), usbpanel="none", usb="connected")
+        s.step("tapping it again opens it", lambda: h.tap(x, y), usbpanel="popup")
+        s.step("tapping outside the popup closes it", lambda: h.tap(120, 120), usbpanel="none", usb="connected")
+    else:
+        s.fail("the footer shows USB ux0", "no footer item")
+
+    print("stop confirm")
+    s.step("START, ↑ shows Stop USB mode", lambda: open_usb_row(h), menu="Usb:ux0")
+    s.step("× asks before stopping", lambda: h.press("cross"), usbpanel="stop", menu="closed")
+    s.shot("usb-stop-confirm")
+    s.step("○ keeps it running", lambda: h.press("circle"), usbpanel="none", usb="connected")
+    s.step("START, ↑, × asks again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="stop")
+    s.step("× stops it", lambda: h.press("cross"), usbpanel="none")
+    s.check("the mode stops and the device comes back", wait_usb(log, r"^off$", 15), "no 'usb: off' in the log")
+    s.check("the stop toast went up", log.wait_for(r"usb: Stopped", 5), "no stop in the log")
+    s.step("the footer item is gone", lambda: h.press("up"), usb="off", usbfooter="none")
+    s.shot("usb-stopped")
+
+    failures = [
+        ("the module", "Module missing. Reinstall VitDirStat.", 15, "cross"),
+        ("the unmount", "Another app has a file open.", 15, "circle"),
+        ("no computer", "No computer found. Check the cable.", 60, "tap"),
+    ]
+    for name, reason, timeout, close in failures:
+        print(f"a start that fails at {name}")
+        s.step("START, ↑, × starts USB mode", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup", usbheading=CONNECTING)
+        s.check(f"it fails with '{reason}'", wait_usb(log, re.escape(f"{FAILED} | {reason}"), timeout), f"last lines {usb_lines(log)[-3:]}")
+        s.step("the popup shows the reason", lambda: h.press("up"), usb="failed", usbheading=FAILED, usbline=reason, usbfooter="none")
+        s.shot("usb-failed-" + name.replace(" ", "-"))
+        if close == "tap":
+            s.step("tapping outside closes it", lambda: h.tap(120, 120), usbpanel="none", usb="off")
+        else:
+            s.step(f"{'×' if close == 'cross' else '○'} closes it", lambda: h.press(close), usbpanel="none", usb="off")
+        s.step("the menu offers Start USB mode again", lambda: open_usb_row(h), menu="Usb:ux0")
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+
+    print("background start")
+    s.step("START, ↑, × starts USB mode again", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
+    s.step("× right away leaves it starting in the background", lambda: h.press("cross"),
+           usbpanel="none", usb="connecting", usbfooter=lambda v: v != "none")
+    s.shot("usb-footer-starting")
+    s.check("it connects in the background", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
+    s.step("the footer reads USB ux0 once connected", lambda: h.press("left"), usb="connected", usbpanel="none")
+    s.step("START, ↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
+    s.check("it stops", wait_usb(log, r"^off$", 15), "no 'usb: off'")
+
+    # A fresh launch starts the stub's outcomes over, so the next start connects.
+    relaunch(h, log)
+
+    print("stopping a scan first")
+    s.step("START, ↑↑↑, × rescans ux0",
+           lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")], menu="closed", toast="")
+    seen_before = len(usb_lines(log))
+    s.step("START, ↑, × starts USB mode mid-scan", lambda: [open_usb_row(h), h.press("cross")], usbpanel="popup")
+    s.check("the first line is Stopping scan…", wait_usb(log, re.escape(f"{CONNECTING} | Stopping scan…"), 5),
+            f"saw {usb_lines(log)[seen_before:]}")
+    s.check("the scan stops for USB mode", log.wait_for(r"ux0: scan stopped for USB mode", 15), "no 'scan stopped' line")
+    s.check("then it connects", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!'")
+    s.step("× closes the popup", lambda: h.press("cross"), usbpanel="none")
+    s.step("START, ↑, ×, × stops it", lambda: [open_usb_row(h), h.press("cross"), h.press("cross")], usbpanel="none")
+    s.check("it stops", wait_usb(log, r"^off$", 15), "no 'usb: off'")
+    s.step("START, ↑↑↑, × rescans ux0 to put it back", lambda: [open_usb_row(h), h.press("up"), h.press("up"), h.press("cross")],
+           menu="closed")
+    s.check("the rescan finishes", log.wait_for(r"ux0: scan done", 900), "no 'ux0: scan done'")
+
+    lines = log.lines()
+    s.check("the stub loaded no module and touched no driver",
+            not any(re.search(r"usb: (load|unload|unmount|mount|expose|stop USB storage|stop MTP|start MTP|close)", l) for l in lines),
+            "a real backend line is in the log")
+    s.check("the log says the stub ran", any("stub backend" in l for l in lines), "no 'stub backend' at startup")
+    s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
+
+
+def main(args):
+    os.makedirs(args.out, exist_ok=True)
+    print(f"USB suite, seed {args.seed}; screens in {args.out}")
+    if "trace" not in vita("ls", "ux0:data/VitDirStat", check=False):
+        raise SystemExit("ux0:data/VitDirStat/trace is missing; the suite needs the trace flag the main suite uses")
+    vita("cmd", f"quit {TITLE}", check=False)
+    if not args.skip_install:
+        vita("install", args.vpk)
+    vita("launch", TITLE)
+    log = Log()
+    if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
+        raise SystemExit("the app didn't come up; see " + LOG)
+    if not log.wait_for(r"usb: real firmware .*supported, stub backend", 5):
+        raise SystemExit("this build hides USB mode or isn't a usb-stub build; check the log's 'usb:' line")
+    time.sleep(2)
+    h = Human(args.seed)
+    s = Suite(h, log, args.out)
+    run(s, h, log)
+    print(f"\nlongest input lag {s.max_lag} ms")
+    print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
+    for name in s.failed:
+        print(f"  failed: {name}")
+    return 1 if s.failed else 0
+
+

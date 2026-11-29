@@ -22,6 +22,7 @@ use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
 
 use crate::app::{Action, App, Button, Status, Usage};
 use crate::store;
+use crate::usb::lock as usb_lock;
 use crate::log::log;
 use io::{SAFE_MODE_ERROR, VitaSource};
 
@@ -243,6 +244,10 @@ fn save_cache(device: &Device, bytes: &[u8]) -> Option<String> {
     let _held = lock(&device.saving);
     let started = Instant::now();
     let path = device.cache_path();
+    let Ok(_on_card) = usb_lock::hold(&path) else {
+        log!("not saving {path}: its device is on USB");
+        return None;
+    };
     if let Err(e) = store::write(&mut store::Disk, &path, bytes) {
         log!("can't save {path}: {e}");
         return Some(format!("Couldn't save the {} scan. {}", device.label(), write_problem(&e)));
@@ -289,6 +294,15 @@ fn scan(device: &Device) {
     loop {
         let next = lock(&device.scan).walker.next_dir();
         let Some((dir, path)) = next else { break };
+        // USB mode took the device: stop here and keep what was read.
+        let Ok(_held) = usb_lock::hold(&path) else {
+            let mut s = lock(&device.scan);
+            s.tree.sort_children(Metric::Allocated);
+            s.tree.set_unscanned(0);
+            s.done = true;
+            log!("{} scan stopped for USB mode after {} folders", device.name, s.walker.dirs_read());
+            return;
+        };
         entries.clear();
         let result = source.read_dir(&path, &mut entries);
         Walker::classify(&path, &mut entries, &rules);
@@ -325,7 +339,7 @@ fn scan(device: &Device) {
     // back and saved with the cache.
     let mut tree = tree;
     let owned = Instant::now();
-    let titles = ownership::read_titles(&tree, &mut |p| std::fs::read(p).ok());
+    let titles = ownership::read_titles(&tree, &mut read_unless_on_usb);
     let changes = ownership::reclassify(&tree, &rules, &titles, Metric::Allocated);
     for &(id, class) in &changes {
         tree.node_mut(id).class = class;
@@ -396,6 +410,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     };
     let mut app = App::new(&lock(&devices[0].scan).tree, font);
     app.set_tabs(app_labels(devices), 0);
+    let mut usb = crate::usb::vita::Control::new();
+    app.set_usb_support(usb.supported, usb.device);
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
     let mut combined: Option<Combined> = None;
@@ -510,6 +526,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    Action::UsbStart => {
+                        let scanned: Vec<Arc<Device>> = devices.to_vec();
+                        usb.start(move |name| scanned.iter().any(|d| d.label() == name && !lock(&d.scan).done));
+                    }
+                    Action::UsbStop => usb.stop(),
+                    Action::UsbDismiss => usb.dismiss(),
                 }
             }
             // One tab change a frame, whatever reported it.
@@ -521,6 +543,15 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
 
+        let usb_view = usb.view();
+        if app.set_usb(usb_view.clone()) {
+            needs_layout = true;
+            log!("usb: {}", usb_view.as_ref().map_or("off".to_string(), |v| format!("{} | {}", v.heading(), v.line())));
+        }
+        if let Some(ending) = usb.take_ending() {
+            log!("usb: {ending:?}");
+            jobs.say(ending.message());
+        }
         // Messages from background work and failed saves, one at a time.
         let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
         for d in devices {
@@ -601,7 +632,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         was_done = done;
         let laid_out = frame_start.elapsed();
 
-        let busy = !done || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) || devices.iter().any(|d| !lock(&d.scan).done);
+        let busy = !done
+            || jobs.exporting.load(std::sync::atomic::Ordering::Acquire)
+            || usb.is_busy()
+            || devices.iter().any(|d| !lock(&d.scan).done);
         if busy && last_power_tick.elapsed() >= Duration::from_secs(1) {
             // Keep the Vita awake through a scan or an export, but let the
             // screen dim as usual.
@@ -694,6 +728,10 @@ impl Jobs {
 /// while one runs is ignored.
 fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     use std::sync::atomic::Ordering;
+    let held = match usb_lock::hold(REPORTS_DIR) {
+        Ok(h) => h,
+        Err(blocked) => return jobs.say(blocked.to_string()),
+    };
     let copies = {
         let scans: Vec<MutexGuard<Scan>> = devices.iter().map(|d| lock(&d.scan)).collect();
         if scans.iter().any(|s| !s.done) {
@@ -708,6 +746,7 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     let jobs = Arc::clone(jobs);
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
         let message = write_report(&copies, utc_offset);
+        drop(held);
         jobs.exporting.store(false, Ordering::Release);
         jobs.say(message);
     });
@@ -725,7 +764,7 @@ fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
     let list: Vec<DeviceScan> = copies.iter().map(|(t, u)| DeviceScan { tree: t, total: u.total, free: u.free }).collect();
     let md = report::markdown(&list, &date, Metric::Allocated);
     let rules = Rules::builtin();
-    let titles: Vec<_> = copies.iter().map(|(t, _)| ownership::read_titles(t, &mut |p| std::fs::read(p).ok())).collect();
+    let titles: Vec<_> = copies.iter().map(|(t, _)| ownership::read_titles(t, &mut read_unless_on_usb)).collect();
     let owner = |path: &str| {
         titles.iter().map(|t| ownership::owner_name(path, t, &rules)).find(|n| !n.is_empty()).unwrap_or_default()
     };
@@ -775,7 +814,7 @@ fn with_tree_ref<R>(devices: &[Arc<Device>], open: usize, combined: &Option<Comb
 fn rescan(devices: &[Arc<Device>], open: usize) -> bool {
     let chosen: Vec<Arc<Device>> =
         if open < devices.len() { vec![Arc::clone(&devices[open])] } else { devices.to_vec() };
-    if chosen.iter().any(|d| !lock(&d.scan).done) {
+    if chosen.iter().any(|d| !lock(&d.scan).done || usb_lock::is_on_usb(d.name)) {
         return false;
     }
     for d in &chosen {
@@ -785,6 +824,12 @@ fn rescan(devices: &[Arc<Device>], open: usize) -> bool {
     }
     start_scan(chosen);
     true
+}
+
+/// Reads a file for the owner pass, unless USB mode has its device.
+fn read_unless_on_usb(path: &str) -> Option<Vec<u8>> {
+    let _held = usb_lock::hold(path).ok()?;
+    std::fs::read(path).ok()
 }
 
 /// The console's time zone and daylight saving, in seconds ahead of UTC.

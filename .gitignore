@@ -13,3 +13,6 @@ vitdirstat.log
 
 # Python
 __pycache__/
+
+# Built by crates/vitdirstat/build.rs from kmod/
+crates/vitdirstat/static/module/

@@ -1,0 +1,627 @@
+//! USB mode's steps, in order, and how they're undone. The steps run on
+//! their own thread against a [`Backend`]: the Vita's real one, the stub the
+//! device tests use, or a fake in the host tests. The popup reads the
+//! progress from [`Shared`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use super::lock::{self, ClaimError};
+use super::spool;
+
+/// How often the waits look again.
+pub const POLL: Duration = Duration::from_millis(250);
+/// How long the scan, the Tailnet Daemon and the app's own open files get
+/// to let go of the device.
+const LET_GO_POLLS: u32 = 40;
+const DRAIN_WAIT: Duration = Duration::from_secs(3);
+/// How long to wait for the computer: 30 s.
+const CONNECT_POLLS: u32 = 120;
+
+/// One line of the popup. Closing other apps runs with no line of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    StopScan,
+    CloseTailnet,
+    CloseApps,
+    LoadModule,
+    StopMtp,
+    Unmount,
+    Connect,
+}
+
+impl Step {
+    /// The muted line under the heading while this step runs.
+    pub fn line(self, device: &str) -> Option<String> {
+        Some(match self {
+            Step::StopScan => "Stopping scan…".into(),
+            Step::CloseTailnet => "Closing Tailnet…".into(),
+            Step::CloseApps => return None,
+            Step::LoadModule => "Loading kernel module…".into(),
+            Step::StopMtp => "Stopping MTP driver…".into(),
+            Step::Unmount => format!("Unmounting {device}…"),
+            Step::Connect => "Waiting for the computer…".into(),
+        })
+    }
+}
+
+/// Why USB mode didn't start, as the popup's reason line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// USB mode is already running.
+    Running,
+    ScanStuck,
+    TailnetStuck,
+    ModuleMissing,
+    DriverMissing,
+    ModuleRefused,
+    Mtp,
+    /// The app's own file work didn't let go of the device in time.
+    AppFileOpen,
+    /// The system refused to unmount: another app has a file open.
+    FileOpen,
+    Driver,
+    NoComputer,
+}
+
+impl Failure {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Failure::Running => "USB mode is already running.",
+            Failure::ScanStuck => "The scan didn't stop.",
+            Failure::TailnetStuck => "Tailnet didn't close.",
+            Failure::ModuleMissing => "Module missing. Reinstall VitDirStat.",
+            Failure::DriverMissing => "USB storage driver not found.",
+            Failure::ModuleRefused => "This USB driver isn't supported.",
+            Failure::Mtp => "The MTP driver didn't stop.",
+            Failure::AppFileOpen => "A file is still open.",
+            Failure::FileOpen => "Another app has a file open.",
+            Failure::Driver => "The USB driver didn't start.",
+            Failure::NoComputer => "No computer found. Check the cable.",
+        }
+    }
+}
+
+/// What the Vita does for each step. Every call returns once its step is
+/// done or has failed.
+pub trait Backend {
+    fn scan_running(&mut self, device: &str) -> bool;
+    fn tailnet_running(&mut self) -> bool;
+    fn close_tailnet(&mut self) -> Result<(), Failure>;
+    fn close_apps(&mut self);
+    fn load_module(&mut self) -> Result<(), Failure>;
+    fn unload_module(&mut self);
+    fn stop_mtp(&mut self) -> Result<(), Failure>;
+    fn start_mtp(&mut self);
+    fn unmount(&mut self, device: &str) -> Result<(), Failure>;
+    fn mount(&mut self, device: &str);
+    /// Hands the device to the USB storage driver.
+    fn expose(&mut self, device: &str) -> Result<(), Failure>;
+    fn unexpose(&mut self);
+    /// Whether a computer has picked up the storage device.
+    fn computer_connected(&mut self) -> bool;
+    fn cable_connected(&mut self) -> bool;
+    fn sleep(&mut self, d: Duration);
+}
+
+/// What the popup and footer show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The running step's line.
+    Starting(String),
+    Connected,
+    /// The reason line.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub device: String,
+    pub phase: Phase,
+}
+
+impl View {
+    pub fn heading(&self) -> &'static str {
+        match self.phase {
+            Phase::Starting(_) => "USB connecting…",
+            Phase::Connected => "USB connected!",
+            Phase::Failed(_) => "USB mode didn't start",
+        }
+    }
+
+    pub fn line(&self) -> &str {
+        match &self.phase {
+            Phase::Starting(line) | Phase::Failed(line) => line,
+            Phase::Connected => "",
+        }
+    }
+
+    /// Whether the mode runs or starts; a failed start has handed the
+    /// device back already.
+    pub fn is_on(&self) -> bool {
+        !matches!(self.phase, Phase::Failed(_))
+    }
+}
+
+/// How a session that got going ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Stopped from the menu, before or after the computer connected.
+    Stopped { device: String },
+    /// The cable came out.
+    Unplugged { device: String },
+}
+
+impl Ending {
+    /// The toast once the device is back.
+    pub fn message(&self) -> String {
+        match self {
+            Ending::Stopped { device } => {
+                format!("USB mode stopped. {device} is mounted again; rescan to see what the computer changed.")
+            }
+            Ending::Unplugged { device } => {
+                format!("Cable unplugged. {device} is mounted again; rescan to see what the computer changed.")
+            }
+        }
+    }
+}
+
+/// The state the session thread and the UI share.
+#[derive(Default)]
+pub struct Shared {
+    view: Mutex<Option<View>>,
+    ending: Mutex<Option<Ending>>,
+    stop: AtomicBool,
+}
+
+fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    pub fn view(&self) -> Option<View> {
+        guard(&self.view).clone()
+    }
+
+    /// Asks the session to hand the device back, whatever step it's on.
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    /// Forgets a failed start once its popup closes.
+    pub fn dismiss_failure(&self) {
+        let mut v = guard(&self.view);
+        if v.as_ref().is_some_and(|v| !v.is_on()) {
+            *v = None;
+        }
+    }
+
+    /// How the last session ended, once.
+    pub fn take_ending(&self) -> Option<Ending> {
+        guard(&self.ending).take()
+    }
+
+    fn set(&self, view: Option<View>) {
+        *guard(&self.view) = view;
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// What has to be undone, in the order it was done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Done {
+    Module,
+    Mtp,
+    Spool,
+    Unmounted,
+    Exposed,
+}
+
+enum Stop {
+    Failed(Failure),
+    Asked,
+    Unplugged,
+}
+
+/// Runs USB mode on `device` from the first step until it stops or fails,
+/// then gives everything back. Blocks; the frontend runs it on a thread.
+pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
+    let device = device.trim_end_matches(':').to_ascii_lowercase();
+    shared.stop.store(false, Ordering::Release);
+    let starting = |step: Step| View { device: device.clone(), phase: Phase::Starting(step.line(&device).unwrap_or_default()) };
+    let claim = match lock::claim(&device) {
+        Ok(c) => c,
+        Err(_) => {
+            shared.set(Some(View { device: device.clone(), phase: Phase::Failed(Failure::Running.reason().into()) }));
+            return;
+        }
+    };
+    // The popup shows a line from the first moment.
+    let first = if backend.scan_running(&device) {
+        Step::StopScan
+    } else if backend.tailnet_running() {
+        Step::CloseTailnet
+    } else {
+        Step::LoadModule
+    };
+    shared.set(Some(starting(first)));
+    let mut done = Vec::new();
+    let result = start(&device, backend, shared, &claim, &mut done, &starting);
+    let result = match result {
+        Ok(()) => {
+            shared.set(Some(View { device: device.clone(), phase: Phase::Connected }));
+            hold_until_stopped(backend, shared)
+        }
+        Err(stop) => stop,
+    };
+    for step in done.iter().rev() {
+        match step {
+            Done::Exposed => backend.unexpose(),
+            Done::Unmounted => backend.mount(&device),
+            Done::Spool => {}
+            Done::Mtp => backend.start_mtp(),
+            Done::Module => backend.unload_module(),
+        }
+    }
+    drop(claim);
+    if done.contains(&Done::Spool) {
+        spool::release();
+    }
+    match result {
+        Stop::Failed(f) => shared.set(Some(View { device: device.clone(), phase: Phase::Failed(f.reason().into()) })),
+        Stop::Asked => {
+            shared.set(None);
+            *guard(&shared.ending) = Some(Ending::Stopped { device });
+        }
+        Stop::Unplugged => {
+            shared.set(None);
+            *guard(&shared.ending) = Some(Ending::Unplugged { device });
+        }
+    }
+}
+
+fn start(
+    device: &str,
+    backend: &mut dyn Backend,
+    shared: &Shared,
+    claim: &lock::Claim,
+    done: &mut Vec<Done>,
+    starting: &dyn Fn(Step) -> View,
+) -> Result<(), Stop> {
+    let check = |shared: &Shared| if shared.stopping() { Err(Stop::Asked) } else { Ok(()) };
+    if backend.scan_running(device) {
+        shared.set(Some(starting(Step::StopScan)));
+        // The claim already stops the scanner at its next folder.
+        wait_for(backend, LET_GO_POLLS, |b| !b.scan_running(device)).map_err(|()| Stop::Failed(Failure::ScanStuck))?;
+    }
+    check(shared)?;
+    if backend.tailnet_running() {
+        shared.set(Some(starting(Step::CloseTailnet)));
+        backend.close_tailnet().map_err(Stop::Failed)?;
+        wait_for(backend, LET_GO_POLLS, |b| !b.tailnet_running()).map_err(|()| Stop::Failed(Failure::TailnetStuck))?;
+    }
+    check(shared)?;
+    backend.close_apps();
+    shared.set(Some(starting(Step::LoadModule)));
+    backend.load_module().map_err(Stop::Failed)?;
+    done.push(Done::Module);
+    check(shared)?;
+    shared.set(Some(starting(Step::StopMtp)));
+    backend.stop_mtp().map_err(Stop::Failed)?;
+    done.push(Done::Mtp);
+    check(shared)?;
+    shared.set(Some(starting(Step::Unmount)));
+    claim.drain(DRAIN_WAIT).map_err(|e| match e {
+        ClaimError::Busy | ClaimError::Taken => Stop::Failed(Failure::AppFileOpen),
+    })?;
+    spool::hold(device);
+    done.push(Done::Spool);
+    backend.unmount(device).map_err(Stop::Failed)?;
+    done.push(Done::Unmounted);
+    check(shared)?;
+    shared.set(Some(starting(Step::Connect)));
+    backend.expose(device).map_err(Stop::Failed)?;
+    done.push(Done::Exposed);
+    for _ in 0..CONNECT_POLLS {
+        check(shared)?;
+        if backend.computer_connected() {
+            return Ok(());
+        }
+        backend.sleep(POLL);
+    }
+    Err(Stop::Failed(Failure::NoComputer))
+}
+
+fn wait_for(backend: &mut dyn Backend, polls: u32, mut ready: impl FnMut(&mut dyn Backend) -> bool) -> Result<(), ()> {
+    for _ in 0..polls {
+        if ready(backend) {
+            return Ok(());
+        }
+        backend.sleep(POLL);
+    }
+    if ready(backend) { Ok(()) } else { Err(()) }
+}
+
+fn hold_until_stopped(backend: &mut dyn Backend, shared: &Shared) -> Stop {
+    loop {
+        if shared.stopping() {
+            return Stop::Asked;
+        }
+        if !backend.cable_connected() {
+            return Stop::Unplugged;
+        }
+        backend.sleep(POLL);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Records every call; `fail` names the call that fails.
+    #[derive(Default)]
+    pub struct Fake {
+        pub calls: Vec<String>,
+        pub fail: Option<(&'static str, Failure)>,
+        pub scan_polls: u32,
+        pub tailnet_polls: Option<u32>,
+        pub connect_after: Option<u32>,
+        pub unplug_after: Option<u32>,
+        pub stop_after: Option<u32>,
+        pub shared: Option<Arc<Shared>>,
+        pub lines: Vec<String>,
+        polls: u32,
+    }
+
+    impl Fake {
+        fn call(&mut self, name: &'static str) -> Result<(), Failure> {
+            self.calls.push(name.into());
+            match self.fail {
+                Some((n, f)) if n == name => Err(f),
+                _ => Ok(()),
+            }
+        }
+
+        fn note_line(&mut self) {
+            if let Some(v) = self.shared.as_ref().and_then(|s| s.view()) {
+                let l = format!("{}|{}", v.heading(), v.line());
+                if self.lines.last() != Some(&l) {
+                    self.lines.push(l);
+                }
+            }
+        }
+    }
+
+    impl Backend for Fake {
+        fn scan_running(&mut self, _: &str) -> bool {
+            self.scan_polls > 0
+        }
+        fn tailnet_running(&mut self) -> bool {
+            self.tailnet_polls.is_some_and(|n| n > 0)
+        }
+        fn close_tailnet(&mut self) -> Result<(), Failure> {
+            self.note_line();
+            self.call("close_tailnet")
+        }
+        fn close_apps(&mut self) {
+            let _ = self.call("close_apps");
+        }
+        fn load_module(&mut self) -> Result<(), Failure> {
+            self.note_line();
+            self.call("load_module")
+        }
+        fn unload_module(&mut self) {
+            let _ = self.call("unload_module");
+        }
+        fn stop_mtp(&mut self) -> Result<(), Failure> {
+            self.note_line();
+            self.call("stop_mtp")
+        }
+        fn start_mtp(&mut self) {
+            let _ = self.call("start_mtp");
+        }
+        fn unmount(&mut self, _: &str) -> Result<(), Failure> {
+            self.note_line();
+            self.call("unmount")
+        }
+        fn mount(&mut self, _: &str) {
+            let _ = self.call("mount");
+        }
+        fn expose(&mut self, _: &str) -> Result<(), Failure> {
+            self.note_line();
+            self.call("expose")
+        }
+        fn unexpose(&mut self) {
+            let _ = self.call("unexpose");
+        }
+        fn computer_connected(&mut self) -> bool {
+            self.connect_after.is_some_and(|n| self.polls >= n)
+        }
+        fn cable_connected(&mut self) -> bool {
+            !self.unplug_after.is_some_and(|n| self.polls >= n)
+        }
+        fn sleep(&mut self, _: Duration) {
+            self.note_line();
+            self.polls += 1;
+            self.scan_polls = self.scan_polls.saturating_sub(1);
+            if let Some(n) = &mut self.tailnet_polls {
+                *n = n.saturating_sub(1);
+            }
+            if self.stop_after.is_some_and(|n| self.polls >= n) {
+                self.shared.as_ref().unwrap().request_stop();
+            }
+        }
+    }
+
+    fn serial() -> MutexGuard<'static, ()> {
+        lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn session(mut fake: Fake) -> (Fake, Arc<Shared>) {
+        let shared = Arc::new(Shared::default());
+        fake.shared = Some(Arc::clone(&shared));
+        run("ux0:", &mut fake, &shared);
+        (fake, shared)
+    }
+
+    #[test]
+    fn a_clean_start_runs_every_step_then_stops_and_undoes_in_reverse() {
+        let _s = serial();
+        let fake = Fake { connect_after: Some(2), stop_after: Some(5), ..Default::default() };
+        let (fake, shared) = session(fake);
+        assert_eq!(
+            fake.calls,
+            ["close_apps", "load_module", "stop_mtp", "unmount", "expose", "unexpose", "mount", "start_mtp", "unload_module"]
+        );
+        assert_eq!(
+            fake.lines,
+            [
+                "USB connecting…|Loading kernel module…",
+                "USB connecting…|Stopping MTP driver…",
+                "USB connecting…|Unmounting ux0…",
+                "USB connecting…|Waiting for the computer…",
+                "USB connected!|",
+            ]
+        );
+        assert_eq!(shared.view(), None);
+        assert_eq!(shared.take_ending(), Some(Ending::Stopped { device: "ux0".into() }));
+        assert_eq!(shared.take_ending(), None);
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn scan_and_tailnet_lines_come_first_only_when_they_apply() {
+        let _s = serial();
+        let fake = Fake { scan_polls: 2, tailnet_polls: Some(5), connect_after: Some(8), stop_after: Some(9), ..Default::default() };
+        let (fake, _) = session(fake);
+        assert_eq!(fake.lines[0], "USB connecting…|Stopping scan…");
+        assert_eq!(fake.lines[1], "USB connecting…|Closing Tailnet…");
+        assert_eq!(fake.calls[0], "close_tailnet");
+    }
+
+    #[test]
+    fn the_device_is_locked_from_the_first_step_until_it_is_back() {
+        let _s = serial();
+        let shared = Arc::new(Shared::default());
+        struct Probe(Fake, Vec<bool>);
+        impl Backend for Probe {
+            fn scan_running(&mut self, d: &str) -> bool { self.0.scan_running(d) }
+            fn tailnet_running(&mut self) -> bool { self.0.tailnet_running() }
+            fn close_tailnet(&mut self) -> Result<(), Failure> { self.0.close_tailnet() }
+            fn close_apps(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.close_apps() }
+            fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
+            fn unload_module(&mut self) { self.1.push(lock::is_on_usb("ux0:a")); self.0.unload_module() }
+            fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
+            fn start_mtp(&mut self) { self.0.start_mtp() }
+            fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.0.unmount(d) }
+            fn mount(&mut self, d: &str) { self.1.push(lock::is_on_usb("ux0:a")); self.0.mount(d) }
+            fn expose(&mut self, d: &str) -> Result<(), Failure> { self.0.expose(d) }
+            fn unexpose(&mut self) { self.0.unexpose() }
+            fn computer_connected(&mut self) -> bool { self.0.computer_connected() }
+            fn cable_connected(&mut self) -> bool { self.0.cable_connected() }
+            fn sleep(&mut self, d: Duration) { self.0.sleep(d) }
+        }
+        let mut p = Probe(Fake { connect_after: Some(1), stop_after: Some(2), shared: Some(Arc::clone(&shared)), ..Default::default() }, vec![]);
+        run("ux0", &mut p, &shared);
+        assert_eq!(p.1, [true, true, true]);
+        assert!(!lock::is_on_usb("ux0:a"));
+    }
+
+    #[test]
+    fn each_failure_shows_its_reason_and_undoes_only_what_was_done() {
+        let _s = serial();
+        let cases: [(&str, Failure, &[&str]); 4] = [
+            ("load_module", Failure::ModuleMissing, &["close_apps", "load_module"]),
+            ("stop_mtp", Failure::Mtp, &["close_apps", "load_module", "stop_mtp", "unload_module"]),
+            ("unmount", Failure::FileOpen, &["close_apps", "load_module", "stop_mtp", "unmount", "start_mtp", "unload_module"]),
+            (
+                "expose",
+                Failure::Driver,
+                &["close_apps", "load_module", "stop_mtp", "unmount", "expose", "mount", "start_mtp", "unload_module"],
+            ),
+        ];
+        for (call, failure, calls) in cases {
+            let (fake, shared) = session(Fake { fail: Some((call, failure)), connect_after: Some(0), ..Default::default() });
+            assert_eq!(fake.calls, calls, "{call}");
+            let v = shared.view().unwrap();
+            assert_eq!(v.heading(), "USB mode didn't start");
+            assert_eq!(v.line(), failure.reason());
+            assert!(!v.is_on());
+            assert!(lock::check("ux0:x").is_ok(), "{call}");
+            assert_eq!(shared.take_ending(), None);
+            shared.dismiss_failure();
+            assert_eq!(shared.view(), None);
+        }
+    }
+
+    #[test]
+    fn no_computer_times_out_and_hands_the_device_back() {
+        let _s = serial();
+        let (fake, shared) = session(Fake::default());
+        assert_eq!(shared.view().unwrap().line(), "No computer found. Check the cable.");
+        assert_eq!(fake.calls.last().map(String::as_str), Some("unload_module"));
+        assert!(fake.calls.contains(&"mount".to_string()));
+    }
+
+    #[test]
+    fn a_pulled_cable_remounts_without_asking() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { connect_after: Some(1), unplug_after: Some(4), ..Default::default() });
+        assert!(fake.calls.ends_with(&["unexpose".into(), "mount".into(), "start_mtp".into(), "unload_module".into()]));
+        let ending = shared.take_ending().unwrap();
+        assert_eq!(ending, Ending::Unplugged { device: "ux0".into() });
+        assert!(ending.message().starts_with("Cable unplugged. ux0 is mounted again"));
+    }
+
+    #[test]
+    fn stopping_while_waiting_for_the_computer_hands_back_at_once() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { stop_after: Some(3), ..Default::default() });
+        assert!(fake.calls.ends_with(&["unexpose".into(), "mount".into(), "start_mtp".into(), "unload_module".into()]));
+        assert_eq!(shared.view(), None);
+        assert!(matches!(shared.take_ending(), Some(Ending::Stopped { .. })));
+    }
+
+    #[test]
+    fn a_stuck_scan_fails_before_anything_is_loaded() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { scan_polls: 1000, ..Default::default() });
+        assert!(fake.calls.is_empty());
+        assert_eq!(shared.view().unwrap().line(), "The scan didn't stop.");
+    }
+
+    #[test]
+    fn an_open_file_of_the_apps_own_fails_the_unmount_step() {
+        let _s = serial();
+        let held = lock::hold("ux0:data/a").unwrap();
+        let (fake, shared) = session(Fake { connect_after: Some(0), ..Default::default() });
+        drop(held);
+        assert_eq!(shared.view().unwrap().line(), "A file is still open.");
+        assert!(!fake.calls.contains(&"unmount".to_string()));
+        assert!(fake.calls.ends_with(&["start_mtp".into(), "unload_module".into()]));
+    }
+
+    #[test]
+    fn a_second_start_while_one_runs_is_refused() {
+        let _s = serial();
+        let held = lock::claim("uma0").unwrap();
+        let (fake, shared) = session(Fake::default());
+        drop(held);
+        assert!(fake.calls.is_empty());
+        assert_eq!(shared.view().unwrap().line(), "USB mode is already running.");
+    }
+
+    #[test]
+    fn every_line_has_no_middle_dot_and_ends_with_an_ellipsis() {
+        for s in [Step::StopScan, Step::CloseTailnet, Step::LoadModule, Step::StopMtp, Step::Unmount, Step::Connect] {
+            let l = s.line("ux0").unwrap();
+            assert!(l.ends_with('…') && !l.contains('·'), "{l}");
+        }
+        assert_eq!(Step::CloseApps.line("ux0"), None);
+    }
+}

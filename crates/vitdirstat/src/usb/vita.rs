@@ -1,0 +1,278 @@
+//! The Vita's side of USB mode: the real backend, which loads `vdsusb` and
+//! drives Sony's USB storage driver, and the control the frontend uses to
+//! start, stop and show a session.
+//!
+//! Builds with the `usb-stub` feature use [`super::stub::Stub`] instead, so
+//! the device tests never load the module, touch the USB driver or unmount
+//! anything.
+
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use vitasdk_sys as sce;
+
+use super::devices::{self, Exposable};
+use super::session::{self, Backend, Ending, Failure, Shared, View};
+use super::{firmware, stub};
+use crate::log::log;
+
+const MODULE_PATH: &str = "ux0:app/VDST00001/module/vdsusb.skprx";
+const VSTOR_DRIVER: &str = "SceUsbstorVStorDriver";
+const TAILNET_DAEMON: &str = "TVIT00013";
+/// What the computer shows as the disk's maker and revision.
+const DISK_NAME: &str = "PS Vita";
+const DISK_VERSION: &str = "1.00";
+
+#[repr(C)]
+struct TaiModuleArgs {
+    size: usize,
+    pid: sce::SceUID,
+    args: usize,
+    argp: *mut c_void,
+    flags: c_int,
+}
+
+impl TaiModuleArgs {
+    fn new() -> TaiModuleArgs {
+        TaiModuleArgs { size: std::mem::size_of::<TaiModuleArgs>(), pid: 0, args: 0, argp: std::ptr::null_mut(), flags: 0 }
+    }
+}
+
+unsafe extern "C" {
+    fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
+    fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
+}
+
+fn c(s: &str) -> CString {
+    CString::new(s).unwrap_or_default()
+}
+
+fn tailnet_running() -> bool {
+    let mut pid: sce::SceUID = 0;
+    let name = c(TAILNET_DAEMON);
+    // SAFETY: `pid` is written, `name` is NUL-terminated.
+    unsafe { sce::sceAppMgrGetIdByName(&mut pid, name.as_ptr()) >= 0 }
+}
+
+pub struct Real {
+    scan_running: Box<dyn FnMut(&str) -> bool + Send>,
+    device: Exposable,
+    module: Option<sce::SceUID>,
+}
+
+impl Real {
+    fn udcd() -> Option<sce::SceUdcdDeviceState> {
+        // SAFETY: plain data the call fills in.
+        let mut state: sce::SceUdcdDeviceState = unsafe { std::mem::zeroed() };
+        let r = unsafe { sce::sceUdcdGetDeviceState(&mut state) };
+        (r >= 0).then_some(state)
+    }
+}
+
+impl Backend for Real {
+    fn scan_running(&mut self, device: &str) -> bool {
+        (self.scan_running)(device)
+    }
+
+    fn tailnet_running(&mut self) -> bool {
+        tailnet_running()
+    }
+
+    fn close_tailnet(&mut self) -> Result<(), Failure> {
+        let name = c(TAILNET_DAEMON);
+        // SAFETY: NUL-terminated title ID.
+        let r = unsafe { sce::sceAppMgrDestroyAppByName(name.as_ptr()) };
+        log!("usb: close {TAILNET_DAEMON}: {r:#010x}");
+        if r < 0 { Err(Failure::TailnetStuck) } else { Ok(()) }
+    }
+
+    fn close_apps(&mut self) {
+        // SAFETY: no arguments.
+        let r = unsafe { sce::sceAppMgrDestroyOtherApp() };
+        log!("usb: close other apps: {r:#010x}");
+    }
+
+    fn load_module(&mut self) -> Result<(), Failure> {
+        let driver = c(VSTOR_DRIVER);
+        let buf = [0u8; 8];
+        // SAFETY: the name is NUL-terminated and the buffer is the 8 bytes the call asks for.
+        let found = unsafe { sce::_vshKernelSearchModuleByName(driver.as_ptr(), buf.as_ptr().cast()) };
+        if found < 0 {
+            log!("usb: {VSTOR_DRIVER} not loaded: {found:#010x}");
+            return Err(Failure::DriverMissing);
+        }
+        if std::fs::metadata(MODULE_PATH).is_err() {
+            log!("usb: {MODULE_PATH} is missing");
+            return Err(Failure::ModuleMissing);
+        }
+        let path = c(MODULE_PATH);
+        let mut args = TaiModuleArgs::new();
+        // SAFETY: the path is NUL-terminated and `args` is the struct taiHEN expects.
+        let id = unsafe { taiLoadStartKernelModuleForUser(path.as_ptr(), &mut args) };
+        log!("usb: load {MODULE_PATH}: {id:#010x}");
+        if id < 0 {
+            return Err(Failure::ModuleRefused);
+        }
+        self.module = Some(id);
+        Ok(())
+    }
+
+    fn unload_module(&mut self) {
+        let Some(id) = self.module.take() else { return };
+        let mut args = TaiModuleArgs::new();
+        let mut res = 0;
+        // SAFETY: `id` came from the load; the pointers are valid for the call.
+        let r = unsafe { taiStopUnloadKernelModuleForUser(id, &mut args, std::ptr::null_mut(), &mut res) };
+        log!("usb: unload module: {r:#010x} ({res:#x})");
+    }
+
+    fn stop_mtp(&mut self) -> Result<(), Failure> {
+        // SAFETY: plain call. An error here usually means MTP wasn't running.
+        let r = unsafe { sce::sceMtpIfStopDriver(1) };
+        log!("usb: stop MTP: {r:#010x}");
+        Ok(())
+    }
+
+    fn start_mtp(&mut self) {
+        // SAFETY: plain call.
+        let r = unsafe { sce::sceMtpIfStartDriver(1) };
+        log!("usb: start MTP: {r:#010x}");
+    }
+
+    fn unmount(&mut self, device: &str) -> Result<(), Failure> {
+        // SAFETY: plain call with a mount ID from the table.
+        let r = unsafe { sce::vshIoUmount(self.device.mount_id, 0, 0, 0) };
+        log!("usb: unmount {device}: {r:#010x}");
+        if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
+    }
+
+    fn mount(&mut self, device: &str) {
+        let mut work = [0u8; 0x100];
+        // SAFETY: the work buffer is the zeroed 0x100 bytes the call asks for; 2 is read-write.
+        let r = unsafe { sce::_vshIoMount(self.device.mount_id, std::ptr::null(), 2, work.as_mut_ptr().cast()) };
+        log!("usb: mount {device}: {r:#010x}");
+    }
+
+    fn expose(&mut self, device: &str) -> Result<(), Failure> {
+        let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(self.device.block));
+        // SAFETY: NUL-terminated strings that outlive the calls.
+        let (a, b, s) = unsafe {
+            (
+                sce::sceUsbstorVStorSetDeviceInfo(name.as_ptr(), version.as_ptr()),
+                sce::sceUsbstorVStorSetImgFilePath(block.as_ptr()),
+                sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT),
+            )
+        };
+        log!("usb: expose {device} as {}: info {a:#010x}, path {b:#010x}, start {s:#010x}", self.device.block);
+        if a < 0 || b < 0 || s < 0 {
+            if s >= 0 {
+                self.unexpose();
+            }
+            return Err(Failure::Driver);
+        }
+        Ok(())
+    }
+
+    fn unexpose(&mut self) {
+        // SAFETY: plain call.
+        let r = unsafe { sce::sceUsbstorVStorStop() };
+        log!("usb: stop USB storage: {r:#010x}");
+    }
+
+    fn computer_connected(&mut self) -> bool {
+        Real::udcd().is_some_and(|s| s.connection & sce::SCE_UDCD_STATUS_CONNECTION_ESTABLISHED as i32 != 0)
+    }
+
+    fn cable_connected(&mut self) -> bool {
+        // If the state can't be read, the cable counts as in, so a failed
+        // read never pulls the device from under the computer.
+        Real::udcd().is_none_or(|s| s.cable & sce::SCE_UDCD_STATUS_CABLE_CONNECTED as i32 != 0)
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        thread::sleep(d);
+    }
+}
+
+/// The frontend's handle on USB mode.
+pub struct Control {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    /// Whether this console gets USB mode at all.
+    pub supported: bool,
+    /// The device the "USB exposes" setting names.
+    pub device: &'static str,
+}
+
+impl Control {
+    pub fn new() -> Control {
+        use vitasdk_sys::{SceKernelFwInfo, _vshSblGetSystemSwVersion, sceKernelIsPSVitaTV};
+        // SAFETY: plain data the call fills in; `size` says how big.
+        let mut real: SceKernelFwInfo = unsafe { std::mem::zeroed() };
+        real.size = std::mem::size_of::<SceKernelFwInfo>() as u32;
+        let ok = unsafe { _vshSblGetSystemSwVersion(&mut real) } >= 0;
+        // SAFETY: plain query.
+        let is_pstv = unsafe { sceKernelIsPSVitaTV() } != 0;
+        let supported = ok && firmware::usb_supported(real.version, is_pstv);
+        log!(
+            "usb: real firmware {:#010x}, PS TV {is_pstv}, {}{}",
+            real.version,
+            if supported { "supported" } else { "hidden" },
+            if cfg!(feature = "usb-stub") { ", stub backend" } else { "" }
+        );
+        Control { shared: Arc::new(Shared::default()), thread: None, supported, device: devices::EXPOSABLE[0].name }
+    }
+
+    /// Starts a session on its own thread. `scan_running` says whether the
+    /// app still scans a device.
+    pub fn start(&mut self, scan_running: impl FnMut(&str) -> bool + Send + 'static) {
+        if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.shared.dismiss_failure();
+        let shared = Arc::clone(&self.shared);
+        let device = self.device;
+        let Some(exposable) = devices::find(device) else { return };
+        let spawned = thread::Builder::new().name("usb".into()).stack_size(64 * 1024).spawn(move || {
+            log!("usb: start on {device}");
+            if cfg!(feature = "usb-stub") {
+                let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
+                session::run(device, &mut b, &shared);
+            } else {
+                let mut b = Real { scan_running: Box::new(scan_running), device: exposable, module: None };
+                session::run(device, &mut b, &shared);
+            }
+            log!("usb: session over: {:?}", shared.view());
+        });
+        match spawned {
+            Ok(t) => self.thread = Some(t),
+            Err(e) => log!("usb: can't start the session thread: {e}"),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.shared.request_stop();
+    }
+
+    pub fn dismiss(&self) {
+        self.shared.dismiss_failure();
+    }
+
+    pub fn view(&self) -> Option<View> {
+        self.shared.view()
+    }
+
+    pub fn take_ending(&self) -> Option<Ending> {
+        self.shared.take_ending()
+    }
+
+    /// Whether the Vita should stay awake: the mode runs or starts.
+    pub fn is_busy(&self) -> bool {
+        self.view().is_some_and(|v| v.is_on())
+    }
+}

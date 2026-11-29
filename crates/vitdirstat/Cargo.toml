@@ -7,6 +7,11 @@ license-file = "../../LICENSE"
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# USB mode with the stub backend: the device tests' builds load no kernel
+# module and never touch the USB driver or unmount anything.
+usb-stub = []
+
 [dependencies]
 vitdirstat-core = { path = "../vitdirstat-core" }
 
@@ -29,6 +34,11 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceProcessmgr_stub",
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
+  "SceAppMgr_stub",
+  "SceMtpIfDriver_stub",
+  "SceUdcd_stub",
+  "SceUsbstorVStorDriver_stub",
+  "SceSysmem_stub",
 ] }
 
 [package.metadata.vita]
