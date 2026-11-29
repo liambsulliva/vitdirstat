@@ -362,16 +362,16 @@ pub fn rescan_devices(devices: &[Arc<super::Device>], names: &[String], open: us
     }
     let chosen: Vec<Arc<super::Device>> = devices
         .iter()
-        .filter(|d| names.iter().any(|n| n.eq_ignore_ascii_case(&d.label())) && lock(&d.scan).done)
+        .filter(|d| {
+            names.iter().any(|n| n.eq_ignore_ascii_case(&d.label())) && lock(&d.scan).done && !crate::usb::lock::is_on_usb(d.name)
+        })
         .cloned()
         .collect();
     for d in &chosen {
         log!("rescan {} after a file operation", d.name);
-        let (usage, cluster) = super::device_state(d.name).unwrap_or((crate::app::Usage::default(), super::FALLBACK_CLUSTER));
-        *lock(&d.scan) = super::fresh_scan(d.name, usage, cluster);
     }
     let shown = open >= devices.len() || chosen.iter().any(|d| Arc::ptr_eq(d, &devices[open]));
-    super::start_scan(chosen);
+    super::restart_scans(chosen);
     shown
 }
 
