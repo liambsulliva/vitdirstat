@@ -10,6 +10,8 @@ mod font;
 mod log;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod store;
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+pub mod usb;
 
 #[cfg(not(target_os = "vita"))]
 mod host;
