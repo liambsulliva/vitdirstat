@@ -210,7 +210,7 @@ def main():
     s = Suite(h, log, args.out)
     wait_until_up(log)
     fileops_section(s, h, log, args.seed)
-    vita("rm", e2e.FLAG, check=False)
+    # The flag stays; the next suite writes its own.
     print(f"\nlongest input lag {s.max_lag} ms")
     print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
