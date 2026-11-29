@@ -13,7 +13,15 @@ The app writes a line of interface state to its log after every input
 while ux0:data/VitDirStat/trace exists. Each step checks that line. Key
 screens are also captured for review.
 
-Only non-destructive flows run here. Nothing is marked or deleted.
+Only non-destructive flows run here. Nothing on the card is marked for
+deletion or deleted, except the stress-test folder this suite uploads to
+uma0 and removes again.
+
+Every step also checks for ghost inputs (the app must have acted on
+exactly as many inputs as were sent) and input lag (each input must be
+handled within LAG_LIMIT_MS). Later sections spam inputs from a seed, kill
+the app mid-export to check crash recovery, and load folders of thousands
+of tiny files and of a few large ones.
 
 Usage: python3 test/e2e.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
 """
@@ -33,6 +41,8 @@ LOG = "ux0:data/VitDirStat/log.txt"
 FLAG = "ux0:data/VitDirStat/trace"
 REPORTS = "ux0:data/VitDirStat/reports"
 VPK = "target/armv7-sony-vita-newlibeabihf/release/vitdirstat.vpk"
+LAG_LIMIT_MS = 250
+STRESS = "uma0:VitDirStat-stress"
 FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
 
 # Screen positions, in the app's 960×544 pixels (app.rs).
@@ -119,6 +129,7 @@ class Suite:
         self.human, self.log, self.out = human, log, out
         self.passed, self.failed = 0, []
         self.state = {}
+        self.max_lag = 0
 
     def step(self, name, gesture, **expect):
         """Runs `gesture`, then checks the interface state against
@@ -131,6 +142,12 @@ class Suite:
             self.fail(name, str(e))
             return
         wrong = []
+        if self.state.get("inputs") != str(self.human.sent):
+            wrong.append(f"ghost or lost input: the app acted on {self.state.get('inputs')} of {self.human.sent} inputs")
+        lag = int(self.state.get("lag", "0ms").rstrip("ms") or 0)
+        self.max_lag = max(self.max_lag, lag)
+        if lag > LAG_LIMIT_MS:
+            wrong.append(f"input lag {lag} ms")
         for key, want in expect.items():
             got = self.state.get(key)
             ok = want(got) if callable(want) else got == want
@@ -142,6 +159,13 @@ class Suite:
             self.passed += 1
             print(f"  pass  {name}")
 
+    def check(self, name, ok, why=""):
+        if ok:
+            self.passed += 1
+            print(f"  pass  {name}")
+        else:
+            self.fail(name, why)
+
     def fail(self, name, why):
         self.failed.append(name)
         print(f"  FAIL  {name}: {why}")
@@ -149,6 +173,225 @@ class Suite:
     def shot(self, name):
         path = os.path.join(self.out, f"{name}.png")
         vita("screenshot", "--system", path, check=False)
+
+
+def relaunch(h, log):
+    """Quits and starts the app again; inputs count from zero after."""
+    vita("cmd", f"quit {TITLE}", check=False)
+    vita("launch", TITLE)
+    log.seen = 0
+    h.sent = 0
+    if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
+        raise SystemExit("the app didn't come back after a relaunch")
+    time.sleep(2)
+
+
+def data_listing():
+    """Every file under the app's data folder, as `vita ls` lines."""
+    out = vita("ls", "ux0:data/VitDirStat", check=False) + "\n" + vita("ls", REPORTS, check=False)
+    return [l for l in out.splitlines() if l.strip() and not l.startswith("vita:")]
+
+
+def spam_section(s, h, log, seed):
+    """Hundreds of presses from a seed: human-paced runs, fast bursts that
+    land several inputs in one frame, and two senders at once so commands
+    overlap. No input may be lost or doubled, the app must keep answering,
+    and nothing may be left half-written."""
+    import threading
+    print("input spam")
+    rng = random.Random(seed ^ 0x5EED)
+    buttons = ["up", "down", "left", "right", "cross", "circle", "triangle", "square", "select", "start", "l", "r"]
+    before = data_listing()
+
+    def burst(seq, hold, gap):
+        chain = ";".join(f"press {b};wait {hold}ms;release {b};wait {gap}ms" for b in seq)
+        vita("cmd", chain)
+
+    # h.press counts its own inputs; bursts are added to h.sent by hand.
+    for _ in range(60):
+        h.press(rng.choice(buttons))
+    for _ in range(25):
+        seq = [rng.choice(buttons) for _ in range(rng.randint(2, 6))]
+        burst(seq, rng.randint(35, 60), rng.randint(30, 50))
+        h.sent += len(seq)
+    lock = threading.Lock()
+    counter = [0]
+
+    # The two senders use separate buttons: the same button held by both
+    # at once is one press to the Vita, which would read as a lost input.
+    def sender(seed2, own):
+        r = random.Random(seed2)
+        for _ in range(10):
+            seq = [r.choice(own) for _ in range(r.randint(2, 4))]
+            burst(seq, r.randint(35, 60), r.randint(30, 50))
+            with lock:
+                counter[0] += len(seq)
+
+    halves = (["up", "down", "left", "right", "cross", "select"], ["circle", "triangle", "square", "l", "r", "start"])
+    threads = [threading.Thread(target=sender, args=(seed + i, halves[i])) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    h.sent += counter[0]
+
+    # Two senders can interleave their presses, so two buttons may be down
+    # at once; each still counts once. Wait for the app to catch up.
+    deadline = time.monotonic() + 30
+    acted = dropped = None
+    while time.monotonic() < deadline:
+        lines = log.lines()
+        ui = [l for l in lines if "] ui: " in l]
+        dropped = sum(1 for l in lines if "dropped an input" in l)
+        acted = int(dict(FIELD.findall(ui[-1].split("] ui: ", 1)[1])).get("inputs", "0")) if ui else 0
+        if acted + dropped >= h.sent:
+            break
+        time.sleep(1)
+    lines = log.lines()
+    s.check("no input was lost or doubled", acted + dropped == h.sent, f"acted on {acted}, dropped {dropped} as stale, sent {h.sent}")
+    s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
+    h.press("circle")
+    s.check("the app still answers", log.next_state(1) is not None)
+    leftovers = [l for l in data_listing() if l.rstrip().endswith((".tmp", ".bak"))]
+    s.check("no half-written files are left", not leftovers, "; ".join(leftovers))
+    new = [l for l in data_listing() if l not in before and not re.search(r"(log\.txt|\.md|\.csv|cache-\w+\.bin)$", l.rstrip())]
+    s.check("spam created nothing unexpected", not new, "; ".join(new))
+    relaunch(h, log)
+    lines = log.lines()
+    s.check("every cache still loads after the spam", not any("ignoring" in l for l in lines), "a cache was ignored")
+
+
+def crash_section(s, h, log, seed):
+    """Kills the app at a random moment while an export writes its 15 MB
+    report, then checks the next launch: recovery runs, no partial report
+    sits under its real name, and no .tmp or .bak is left behind."""
+    print("crash during export")
+    rng = random.Random(seed ^ 0xC4A5)
+    for round_ in range(4):
+        # START, ↓↓↓ to Export report (Details is first while something is
+        # selected), ×.
+        for b in ("start", "down", "down", "down", "cross"):
+            h.press(b)
+        time.sleep(rng.uniform(0.2, 6.0))
+        vita("cmd", f"quit {TITLE}", check=False)
+        vita("launch", TITLE)
+        log.seen = 0
+        h.sent = 0
+        if not log.wait_for(r"frontend up", 60):
+            s.fail(f"round {round_ + 1}: the app comes back after the kill", "no frontend up")
+            return
+        listing = vita("ls", REPORTS, check=False)
+        stray = [l for l in listing.splitlines() if l.rstrip().endswith((".tmp", ".bak"))]
+        s.check(f"round {round_ + 1}: nothing half-written is left", not stray, "; ".join(stray))
+        names = re.findall(r"(\d{4}-\d{2}-\d{2}\.(?:md|csv))", listing)
+        for name in sorted(set(names)):
+            local = os.path.join(log.dir, name)
+            vita("get", f"{REPORTS}/{name}", local)
+            with open(local, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if name.endswith(".md"):
+                ok = text.startswith("# VitDirStat report") and text.endswith("\n")
+            else:
+                rows = text.split("\n")
+                ok = text.endswith("\n") and rows[0] == "path,size,category,subtype,owner"
+            s.check(f"round {round_ + 1}: {name} is complete", ok, "the file is cut short")
+        if not log.wait_for(r"loaded .*cache-ux0", 60):
+            s.fail(f"round {round_ + 1}: the caches still load", "ux0's cache didn't load")
+        time.sleep(2)
+
+
+def vita_ftp():
+    """The vita tool's own FTP connection, for many files in one session,
+    with a timeout so a reply that never comes fails instead of hanging."""
+    from importlib.machinery import SourceFileLoader
+    tool = SourceFileLoader("vita_tool", VITA).load_module()
+    conn = tool.ftp()
+    conn.sock.settimeout(20)
+    return conn, tool.remote
+
+
+MANY = 600
+
+
+def remove_stress():
+    """Removes the stress folder this suite uploaded, and nothing else:
+    only the names it created."""
+    conn, remote = vita_ftp()
+    base = remote(STRESS)
+    names = [f"{base}/many/f{i:04}.bin" for i in range(MANY)] + [f"{base}/few/big{i}.bin" for i in range(3)]
+    try:
+        for name in names:
+            try:
+                conn.delete(name)
+            except Exception:
+                pass
+        for d in (f"{base}/many", f"{base}/few", base):
+            try:
+                conn.rmd(d)
+            except Exception:
+                pass
+    finally:
+        try:
+            conn.quit()
+        except Exception:
+            pass
+
+
+def stress_section(s, h, log):
+    """A folder of 600 tiny files beside one of three large files, on uma0,
+    which rescans in moments. Opening each must stay within the lag limit.
+    The folder is removed afterwards; it's the only thing this suite deletes."""
+    import io
+    print("stress loading")
+    conn, remote = vita_ftp()
+    base = remote(STRESS)
+    try:
+        for d in (base, f"{base}/many", f"{base}/few"):
+            try:
+                conn.mkd(d)
+            except Exception:
+                pass
+        for i in range(MANY):
+            conn.storbinary(f"STOR {base}/many/f{i:04}.bin", io.BytesIO(b"x" * 512))
+        for i in range(3):
+            conn.storbinary(f"STOR {base}/few/big{i}.bin", io.BytesIO(bytes(8 << 20)))
+    except Exception as e:
+        s.fail("the stress folder uploads", f"{type(e).__name__}: {e}")
+        remove_stress()
+        return
+    finally:
+        try:
+            conn.quit()
+        except Exception:
+            pass
+    relaunch(h, log)
+    s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
+    s.step("START, ↓↓, × rescans it", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
+    if not log.wait_for(r"uma0: scan done", 120):
+        s.fail("uma0 rescans with the stress folder", "no scan done")
+        return
+    time.sleep(2)
+    for _ in range(4):
+        if s.state.get("selected", "").endswith("VitDirStat-stress"):
+            break
+        s.step("→ looks for the stress folder", lambda: h.press("right"), tab="uma0")
+    s.step("× opens the stress folder", lambda: h.press("cross"), view="uma0:VitDirStat-stress")
+    for _ in range(2):
+        child = s.state.get("selected", "")
+        s.step(f"× opens {child.rsplit('/', 1)[-1]}", lambda: h.press("cross"), view=child)
+        s.shot(f"stress-{child.rsplit('/', 1)[-1]}")
+        s.step("△ lists it in Largest", lambda: h.press("triangle"), mode="Largest")
+        s.step("△ △ back to its map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
+        s.step("○ goes back up", lambda: h.press("circle"), view="uma0:VitDirStat-stress")
+        s.step("→ moves to the other folder", lambda: h.press("right"), view="uma0:VitDirStat-stress")
+    slow = [l for l in log.lines() if "slow frame" in l]
+    s.check("no slow frames while loading", not slow, "; ".join(slow[:3]))
+    remove_stress()
+    relaunch(h, log)
+    s.step("R opens uma0", lambda: h.press("r"), tab="uma0")
+    s.step("a rescan drops the removed folder", lambda: [h.press("start"), h.press("down"), h.press("down"), h.press("cross")], menu="closed")
+    log.wait_for(r"uma0: scan done", 120)
+    s.step("L comes back to ux0", lambda: h.press("l"), tab="ux0")
 
 
 def main():
@@ -192,7 +435,7 @@ def main():
     s.step("△ opens Largest on the same item", lambda: h.press("triangle"), mode="Largest", selected=first)
     s.step("↓ moves down the list", lambda: h.press("down"), mode="Largest", selected=lambda v: v != first)
     s.shot("largest")
-    s.step("△ goes back to the map", lambda: h.press("triangle"), mode="Map")
+    s.step("△ △ goes on to Marked and back to the map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
 
     print("touch")
     s.step("tap selects a tile", lambda: h.tap(*MAP_RIGHT_TILE), view="ux0:", selected=lambda v: v.startswith("ux0:"))
@@ -248,7 +491,35 @@ def main():
         s.step("○ closes them", lambda: h.press("circle"), details="", mode="Largest")
     else:
         s.fail("× on a file opens its details", "no file in the first 40 rows")
+    s.step("△ △ goes back to the map", lambda: [h.press("triangle"), h.press("triangle")], mode="Map")
+
+    print("marking")
+    s.step("△ △ opens the empty Marked view", lambda: [h.press("triangle"), h.press("triangle")], mode="Marked", marked="0", selected="")
+    s.shot("marked-empty")
     s.step("△ goes back to the map", lambda: h.press("triangle"), mode="Map")
+    # Locked and uninstall-only items refuse a mark, so try tiles until one
+    # takes it.
+    for _ in range(8):
+        s.step("□ tries to mark the selection", lambda: h.press("square"), mode="Map")
+        if s.state.get("marked") == "1" or s.state.get("details"):
+            break
+        s.step("→ moves on", lambda: h.press("right"), mode="Map")
+    if s.state.get("details"):
+        s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+    if s.state.get("marked") == "1":
+        path = s.state["selected"]
+        s.shot("marked-tile")
+        s.step("△ △ lists it in Marked", lambda: [h.press("triangle"), h.press("triangle")], mode="Marked", selected=path)
+        s.step("↓ reaches the Delete row", lambda: h.press("down"), mode="Marked", selected="")
+        s.shot("marked-list")
+        s.step("↑ and □ unmark it", lambda: [h.press("up"), h.press("square")], marked="0")
+        s.step("○ goes back to the map", lambda: h.press("circle"), mode="Map")
+    else:
+        s.fail("□ marks an item", "none of the first tiles could be marked")
+
+    spam_section(s, h, log, args.seed)
+    crash_section(s, h, log, args.seed)
+    stress_section(s, h, log)
 
     listing = vita("ls", REPORTS, check=False)
     today = re.findall(r"(\d{4}-\d{2}-\d{2})\.md", listing)
@@ -259,7 +530,8 @@ def main():
         s.fail("the report files exist", listing or "no listing")
 
     vita("rm", FLAG, check=False)
-    print(f"\n{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
+    print(f"\nlongest input lag {s.max_lag} ms")
+    print(f"{s.passed} passed, {len(s.failed)} failed (seed {args.seed})")
     for name in s.failed:
         print(f"  failed: {name}")
     sys.exit(1 if s.failed else 0)

@@ -10,3 +10,6 @@ mockup/data/local/
 # Host runner output
 treemap.ppm
 vitdirstat.log
+
+# Python
+__pycache__/
