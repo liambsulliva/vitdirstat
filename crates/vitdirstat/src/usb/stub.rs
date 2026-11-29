@@ -6,7 +6,8 @@
 //! answers, then it starts over.
 //!
 //! Stopping the scan is real, since the scan is the app's own. Closing the
-//! Tailnet Daemon and other apps is only shown.
+//! Tailnet Daemon and other apps is only shown. The log and settings keep
+//! writing, since the device never leaves the Vita.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -120,6 +121,10 @@ impl Backend for Stub {
 
     fn sleep(&mut self, d: Duration) {
         std::thread::sleep(d.mul_f32(self.pace));
+    }
+
+    fn hands_over(&self) -> bool {
+        false
     }
 }
 

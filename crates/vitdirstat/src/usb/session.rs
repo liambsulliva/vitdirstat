@@ -103,6 +103,12 @@ pub trait Backend {
     fn computer_connected(&mut self) -> bool;
     fn cable_connected(&mut self) -> bool;
     fn sleep(&mut self, d: Duration);
+    /// Whether the device really leaves the Vita, so the app's log and
+    /// settings writes must wait. The stub hands nothing over, and the
+    /// device tests read the log while it runs.
+    fn hands_over(&self) -> bool {
+        true
+    }
 }
 
 /// What the popup and footer show.
@@ -233,6 +239,9 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
     let device = device.trim_end_matches(':').to_ascii_lowercase();
     shared.stop.store(false, Ordering::Release);
     let starting = |step: Step| View { device: device.clone(), phase: Phase::Starting(step.line(&device).unwrap_or_default()) };
+    // Asked before the claim, which stops the scanner within a folder or
+    // two: after it, the scan would already look stopped.
+    let scanning = backend.scan_running(&device);
     let claim = match lock::claim(&device) {
         Ok(c) => c,
         Err(_) => {
@@ -241,7 +250,7 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
         }
     };
     // The popup shows a line from the first moment.
-    let first = if backend.scan_running(&device) {
+    let first = if scanning {
         Step::StopScan
     } else if backend.tailnet_running() {
         Step::CloseTailnet
@@ -250,7 +259,7 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
     };
     shared.set(Some(starting(first)));
     let mut done = Vec::new();
-    let result = start(&device, backend, shared, &claim, &mut done, &starting);
+    let result = start(&device, scanning, backend, shared, &claim, &mut done, &starting);
     let result = match result {
         Ok(()) => {
             shared.set(Some(View { device: device.clone(), phase: Phase::Connected }));
@@ -286,6 +295,7 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
 
 fn start(
     device: &str,
+    scanning: bool,
     backend: &mut dyn Backend,
     shared: &Shared,
     claim: &lock::Claim,
@@ -293,9 +303,11 @@ fn start(
     starting: &dyn Fn(Step) -> View,
 ) -> Result<(), Stop> {
     let check = |shared: &Shared| if shared.stopping() { Err(Stop::Asked) } else { Ok(()) };
-    if backend.scan_running(device) {
+    if scanning {
         shared.set(Some(starting(Step::StopScan)));
-        // The claim already stops the scanner at its next folder.
+        // The claim already stops the scanner at its next folder. The line
+        // stays up for a poll at least, so it can be read.
+        backend.sleep(POLL);
         wait_for(backend, LET_GO_POLLS, |b| !b.scan_running(device)).map_err(|()| Stop::Failed(Failure::ScanStuck))?;
     }
     check(shared)?;
@@ -318,8 +330,10 @@ fn start(
     claim.drain(DRAIN_WAIT).map_err(|e| match e {
         ClaimError::Busy | ClaimError::Taken => Stop::Failed(Failure::AppFileOpen),
     })?;
-    spool::hold(device);
-    done.push(Done::Spool);
+    if backend.hands_over() {
+        spool::hold(device);
+        done.push(Done::Spool);
+    }
     backend.unmount(device).map_err(Stop::Failed)?;
     done.push(Done::Unmounted);
     check(shared)?;
@@ -623,5 +637,47 @@ pub(crate) mod tests {
             assert!(l.ends_with('…') && !l.contains('·'), "{l}");
         }
         assert_eq!(Step::CloseApps.line("ux0"), None);
+    }
+
+    #[test]
+    fn a_scan_that_stops_at_once_still_shows_its_line() {
+        let _s = serial();
+        // The scan reads as running only before the claim.
+        let (fake, _) = session(Fake { scan_polls: 1, connect_after: Some(3), stop_after: Some(4), ..Default::default() });
+        assert_eq!(fake.lines[0], "USB connecting…|Stopping scan…");
+    }
+
+    #[test]
+    fn a_backend_that_hands_nothing_over_keeps_the_log_writing() {
+        let _s = serial();
+        struct Keeps(Fake);
+        impl Backend for Keeps {
+            fn scan_running(&mut self, d: &str) -> bool { self.0.scan_running(d) }
+            fn tailnet_running(&mut self) -> bool { self.0.tailnet_running() }
+            fn close_tailnet(&mut self) -> Result<(), Failure> { self.0.close_tailnet() }
+            fn close_apps(&mut self) { self.0.close_apps() }
+            fn load_module(&mut self) -> Result<(), Failure> { self.0.load_module() }
+            fn unload_module(&mut self) { self.0.unload_module() }
+            fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
+            fn start_mtp(&mut self) { self.0.start_mtp() }
+            fn unmount(&mut self, d: &str) -> Result<(), Failure> {
+                let held = std::sync::Arc::new(std::sync::Mutex::new(false));
+                let h = std::sync::Arc::clone(&held);
+                spool::save("ux0:data/VitDirStat/settings.toml", move || *h.lock().unwrap() = true);
+                assert!(*held.lock().unwrap(), "the save waited");
+                self.0.unmount(d)
+            }
+            fn mount(&mut self, d: &str) { self.0.mount(d) }
+            fn expose(&mut self, d: &str) -> Result<(), Failure> { self.0.expose(d) }
+            fn unexpose(&mut self) { self.0.unexpose() }
+            fn computer_connected(&mut self) -> bool { self.0.computer_connected() }
+            fn cable_connected(&mut self) -> bool { self.0.cable_connected() }
+            fn sleep(&mut self, d: Duration) { self.0.sleep(d) }
+            fn hands_over(&self) -> bool { false }
+        }
+        let shared = Arc::new(Shared::default());
+        let mut k = Keeps(Fake { connect_after: Some(1), stop_after: Some(2), shared: Some(Arc::clone(&shared)), ..Default::default() });
+        run("ux0", &mut k, &shared);
+        assert!(k.0.calls.contains(&"unmount".to_string()));
     }
 }
