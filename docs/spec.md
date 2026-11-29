@@ -324,9 +324,16 @@ Order of work: ownership first, then file operations, FTP, Tailnet, archives and
 
 ### Tailnet
 
-- Shown only when the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`), and greyed with a reason when the daemon isn't running or the tailnet is offline. The app never reads the daemon's config, which holds the auth key.
-- "Start FTP over Tailnet" works like "Start FTP server": the same dialog, background running, "Stop FTP over Tailnet" and the stop confirm. One FTP session runs at a time, over Wi-Fi or over Tailnet.
-- VitDirStat's FTP server is reached over the user's tailnet through the daemon. VitDirStat asks the daemon to forward its port with a loopback HTTP request carrying a token from a file, under the same lockdown as the daemon's other local endpoints. Those changes live in the tailvita-mcp repository.
+- "Start FTP over Tailnet" shows in the Connect group only while the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`). A background thread checks the daemon every 3 seconds. The app never reads the daemon's config, which holds the auth key.
+- The row greys with a short state at its right edge, and pressing it shows the reason as a toast:
+  - "Not running": no token file, a refused connection or a 401. The toast says "Open the Tailnet Daemon bubble first."
+  - "Offline": `GET /node` reports the tailnet down. The toast says "Tailnet offline."
+  - "On Wi-Fi": FTP already runs over Wi-Fi. One FTP session runs at a time, and the Wi-Fi row greys with "On Tailnet" the same way.
+  - "Port 21": the daemon only forwards ports from 1024 up.
+- Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
+- The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name) and the line "Only devices on your tailnet can reach this address." The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
+- The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.
+- While the session runs, the thread checks `GET /forward` and adds the forward again when a daemon restart dropped it. Stopping sends `DELETE /forward?port=2121`.
 - Tailnet and USB can't run at once: the daemon writes to the memory card.
 
 ### USB
