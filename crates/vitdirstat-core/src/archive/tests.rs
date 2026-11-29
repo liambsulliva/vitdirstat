@@ -483,3 +483,155 @@ fn every_format_unpacks_into_a_real_folder() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// Extract through the file operation engine, into a real folder.
+
+mod staged {
+    use std::io::{self, Cursor, Write};
+    use std::path::PathBuf;
+
+    use super::{fixture, make_7z, make_rar, make_zip};
+    use crate::archive::{Files, Source, Unpacker};
+    use crate::fileop::{Access, DirEntry, Fs, FsError, Hooks, Job, Meta, Op, Progress, Run, STAGING};
+    use crate::rules::Rules;
+
+    /// Vita paths under a temporary folder: `ux0:a/b` is `<root>/ux0/a/b`.
+    struct Disk(PathBuf);
+
+    impl Disk {
+        fn at(&self, path: &str) -> PathBuf {
+            let (dev, rest) = path.split_once(':').unwrap_or(("", path));
+            let mut p = self.0.join(dev);
+            for part in rest.split('/').filter(|s| !s.is_empty()) {
+                p.push(part);
+            }
+            p
+        }
+    }
+
+    fn err(e: io::Error) -> FsError {
+        FsError(e.raw_os_error().unwrap_or(5) as u32)
+    }
+
+    impl Fs for Disk {
+        fn stat(&mut self, path: &str) -> Result<Meta, FsError> {
+            let m = std::fs::metadata(self.at(path)).map_err(err)?;
+            Ok(Meta { is_dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() } })
+        }
+        fn list(&mut self, path: &str, out: &mut Vec<DirEntry>) -> Result<(), FsError> {
+            for e in std::fs::read_dir(self.at(path)).map_err(err)? {
+                let e = e.map_err(err)?;
+                let m = e.metadata().map_err(err)?;
+                out.push(DirEntry { name: e.file_name().to_string_lossy().into_owned(), is_dir: m.is_dir(), size: m.len() });
+            }
+            Ok(())
+        }
+        fn make_dir(&mut self, path: &str) -> Result<(), FsError> {
+            std::fs::create_dir(self.at(path)).map_err(err)
+        }
+        fn remove_file(&mut self, path: &str) -> Result<(), FsError> {
+            std::fs::remove_file(self.at(path)).map_err(err)
+        }
+        fn remove_dir(&mut self, path: &str) -> Result<(), FsError> {
+            std::fs::remove_dir(self.at(path)).map_err(err)
+        }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+            std::fs::rename(self.at(from), self.at(to)).map_err(err)
+        }
+        fn copy_file(&mut self, from: &str, to: &str, progress: &mut dyn FnMut(u64)) -> Result<u64, FsError> {
+            let n = std::fs::copy(self.at(from), self.at(to)).map_err(err)?;
+            progress(n);
+            Ok(n)
+        }
+    }
+
+    struct DiskFiles(PathBuf, u64);
+
+    impl Files for DiskFiles {
+        fn open(&mut self, path: &str) -> io::Result<Box<dyn Source>> {
+            Ok(Box::new(std::fs::File::open(Disk(self.0.clone()).at(path))?))
+        }
+        fn create(&mut self, path: &str) -> io::Result<Box<dyn Write>> {
+            Ok(Box::new(std::fs::File::create_new(Disk(self.0.clone()).at(path))?))
+        }
+        fn free_heap(&self) -> u64 {
+            self.1
+        }
+    }
+
+    struct Quiet;
+
+    impl Hooks for Quiet {
+        fn save(&mut self, _journal: Option<&[u8]>) -> Result<(), FsError> {
+            Ok(())
+        }
+        fn progress(&mut self, _p: &Progress) {}
+        fn keep_going(&mut self) -> bool {
+            true
+        }
+    }
+
+    fn card(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("vitdirstat-stage-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["ux0/downloads", "ux0/games", "ux0/data/VitDirStat"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        root
+    }
+
+    fn run(root: &PathBuf, archive: &str, bytes: Vec<u8>, free: u64) -> Job {
+        let src = format!("ux0:downloads/{archive}");
+        std::fs::write(Disk(root.clone()).at(&src), bytes).unwrap();
+        let mut job = Job::new(7, Op::Extract, Some("ux0:games".into()), &[src], 0);
+        job.items[0].name = archive.split('.').next().unwrap().to_string();
+        let rules = Rules::builtin();
+        let access = Access::new(&rules, false);
+        let mut unpacker = Unpacker::new(DiskFiles(root.clone(), free));
+        let mut disk = Disk(root.clone());
+        assert_eq!(job.run(&mut disk, &access, &mut Quiet, Some(&mut unpacker)), Run::Finished);
+        job
+    }
+
+    #[test]
+    fn extract_jobs_unpack_through_staging_into_place() {
+        for (name, bytes) in [
+            ("pack.zip", make_zip(&fixture())),
+            ("pack7.7z", make_7z(1 << 20)),
+            ("packr.rar", make_rar(rars::ArchiveVersion::Rar50, true)),
+        ] {
+            let root = card(name);
+            let job = run(&root, name, bytes, 1 << 32);
+            assert!(job.items[0].failure.is_none(), "{name}: {:?}", job.items[0].failure);
+            let dest = root.join("ux0/games").join(name.split('.').next().unwrap());
+            for (path, data) in fixture() {
+                assert_eq!(std::fs::read(dest.join(path)).unwrap(), data, "{name} {path}");
+            }
+            let staging = Disk(root.clone()).at(STAGING);
+            let left: Vec<_> = std::fs::read_dir(&staging).map(|d| d.flatten().collect()).unwrap_or_default();
+            assert!(left.iter().all(|e| std::fs::read_dir(e.path()).map_or(true, |mut d| d.next().is_none())), "{name}: staging left {left:?}");
+            assert!(root.join("ux0/downloads").join(name).exists(), "the archive stays");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_heap_too_small_fails_the_item_and_places_nothing() {
+        let root = card("small");
+        let job = run(&root, "big.7z", make_7z(1 << 20), 1 << 20);
+        let failure = job.items[0].failure.clone().expect("refused");
+        assert!(failure.reason.starts_with("Needs ") && failure.reason.contains(" free."), "{}", failure.reason);
+        assert!(!root.join("ux0/games/big").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn not_an_archive_fails_cleanly() {
+        let root = card("junk");
+        let job = run(&root, "notes.zip", b"just text".to_vec(), 1 << 32);
+        assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "This isn't an archive VitDirStat can open.");
+        assert!(!root.join("ux0/games/notes").exists());
+        let _ = Cursor::new(());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

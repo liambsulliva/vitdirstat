@@ -11,12 +11,14 @@
 //! fragments between the check and the allocation gives an error, not an
 //! abort.
 
+pub mod produce;
 mod rar;
 mod sevenz;
 mod tar;
 mod tree;
 mod zip;
 
+pub use produce::{Files, Source, Unpacker};
 pub use tree::ArchiveTree;
 pub use zip::{ZipInput, ZipItem, write_zip};
 
