@@ -288,7 +288,7 @@ def main():
     h = e2e.Human(args.seed)
     s = e2e.Suite(h, log, args.out)
     section(s, h, log)
-    vita("rm", e2e.FLAG, check=False)
+    # The trace flag stays; the next suite rewrites it.
     print(f"{s.passed} passed, {len(s.failed)} failed, max lag {s.max_lag} ms")
     sys.exit(1 if s.failed else 0)
 
