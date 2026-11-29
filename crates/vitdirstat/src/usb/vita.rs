@@ -6,44 +6,28 @@
 //! the device tests never load the module, touch the USB driver or unmount
 //! anything.
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::CString;
+#[cfg(not(feature = "usb-stub"))]
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+#[cfg(not(feature = "usb-stub"))]
 use std::time::Duration;
 
 use vitasdk_sys as sce;
 
-use super::devices::{self, Exposable};
-use super::session::{self, Backend, Ending, Failure, Shared, View};
-use super::{firmware, stub};
+use super::devices;
+#[cfg(not(feature = "usb-stub"))]
+use super::devices::Exposable;
+#[cfg(not(feature = "usb-stub"))]
+use super::session::{Backend, Failure};
+use super::session::{self, Ending, Shared, View};
+use super::firmware;
+#[cfg(feature = "usb-stub")]
+use super::stub;
 use crate::log::log;
 
-const MODULE_PATH: &str = "ux0:app/VDST00001/module/vdsusb.skprx";
-const VSTOR_DRIVER: &str = "SceUsbstorVStorDriver";
 const TAILNET_DAEMON: &str = "TVIT00013";
-/// What the computer shows as the disk's maker and revision.
-const DISK_NAME: &str = "PS Vita";
-const DISK_VERSION: &str = "1.00";
-
-#[repr(C)]
-struct TaiModuleArgs {
-    size: usize,
-    pid: sce::SceUID,
-    args: usize,
-    argp: *mut c_void,
-    flags: c_int,
-}
-
-impl TaiModuleArgs {
-    fn new() -> TaiModuleArgs {
-        TaiModuleArgs { size: std::mem::size_of::<TaiModuleArgs>(), pid: 0, args: 0, argp: std::ptr::null_mut(), flags: 0 }
-    }
-}
-
-unsafe extern "C" {
-    fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
-    fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
-}
 
 fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
@@ -56,143 +40,184 @@ fn tailnet_running() -> bool {
     unsafe { sce::sceAppMgrGetIdByName(&mut pid, name.as_ptr()) >= 0 }
 }
 
-pub struct Real {
-    scan_running: Box<dyn FnMut(&str) -> bool + Send>,
-    device: Exposable,
-    module: Option<sce::SceUID>,
-}
+/// The real backend. Stub builds leave it out, so they can't load the
+/// module or reach the USB driver.
+#[cfg(not(feature = "usb-stub"))]
+mod real {
+    use super::*;
 
-impl Real {
-    fn udcd() -> Option<sce::SceUdcdDeviceState> {
-        // SAFETY: plain data the call fills in.
-        let mut state: sce::SceUdcdDeviceState = unsafe { std::mem::zeroed() };
-        let r = unsafe { sce::sceUdcdGetDeviceState(&mut state) };
-        (r >= 0).then_some(state)
-    }
-}
+    /// Where the real backend writes the embedded module before loading it.
+    const MODULE_PATH: &str = "ux0:data/VitDirStat/module/vdsusb.skprx";
+    const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kmod/vdsusb.skprx"));
+    const VSTOR_DRIVER: &str = "SceUsbstorVStorDriver";
+    /// What the computer shows as the disk's maker and revision.
+    const DISK_NAME: &str = "PS Vita";
+    const DISK_VERSION: &str = "1.00";
 
-impl Backend for Real {
-    fn scan_running(&mut self, device: &str) -> bool {
-        (self.scan_running)(device)
-    }
-
-    fn tailnet_running(&mut self) -> bool {
-        tailnet_running()
-    }
-
-    fn close_tailnet(&mut self) -> Result<(), Failure> {
-        let name = c(TAILNET_DAEMON);
-        // SAFETY: NUL-terminated title ID.
-        let r = unsafe { sce::sceAppMgrDestroyAppByName(name.as_ptr()) };
-        log!("usb: close {TAILNET_DAEMON}: {r:#010x}");
-        if r < 0 { Err(Failure::TailnetStuck) } else { Ok(()) }
+    #[repr(C)]
+    struct TaiModuleArgs {
+        size: usize,
+        pid: sce::SceUID,
+        args: usize,
+        argp: *mut c_void,
+        flags: c_int,
     }
 
-    fn close_apps(&mut self) {
-        // SAFETY: no arguments.
-        let r = unsafe { sce::sceAppMgrDestroyOtherApp() };
-        log!("usb: close other apps: {r:#010x}");
-    }
-
-    fn load_module(&mut self) -> Result<(), Failure> {
-        let driver = c(VSTOR_DRIVER);
-        let buf = [0u8; 8];
-        // SAFETY: the name is NUL-terminated and the buffer is the 8 bytes the call asks for.
-        let found = unsafe { sce::_vshKernelSearchModuleByName(driver.as_ptr(), buf.as_ptr().cast()) };
-        if found < 0 {
-            log!("usb: {VSTOR_DRIVER} not loaded: {found:#010x}");
-            return Err(Failure::DriverMissing);
+    impl TaiModuleArgs {
+        fn new() -> TaiModuleArgs {
+            TaiModuleArgs { size: std::mem::size_of::<TaiModuleArgs>(), pid: 0, args: 0, argp: std::ptr::null_mut(), flags: 0 }
         }
-        if std::fs::metadata(MODULE_PATH).is_err() {
-            log!("usb: {MODULE_PATH} is missing");
-            return Err(Failure::ModuleMissing);
+    }
+
+    unsafe extern "C" {
+        fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
+        fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
+    }
+
+    pub struct Real {
+        pub scan_running: Box<dyn FnMut(&str) -> bool + Send>,
+        pub device: Exposable,
+        pub module: Option<sce::SceUID>,
+    }
+
+    impl Real {
+        fn udcd() -> Option<sce::SceUdcdDeviceState> {
+            // SAFETY: plain data the call fills in.
+            let mut state: sce::SceUdcdDeviceState = unsafe { std::mem::zeroed() };
+            let r = unsafe { sce::sceUdcdGetDeviceState(&mut state) };
+            (r >= 0).then_some(state)
         }
-        let path = c(MODULE_PATH);
-        let mut args = TaiModuleArgs::new();
-        // SAFETY: the path is NUL-terminated and `args` is the struct taiHEN expects.
-        let id = unsafe { taiLoadStartKernelModuleForUser(path.as_ptr(), &mut args) };
-        log!("usb: load {MODULE_PATH}: {id:#010x}");
-        if id < 0 {
-            return Err(Failure::ModuleRefused);
+    }
+
+    impl Backend for Real {
+        fn scan_running(&mut self, device: &str) -> bool {
+            (self.scan_running)(device)
         }
-        self.module = Some(id);
-        Ok(())
-    }
 
-    fn unload_module(&mut self) {
-        let Some(id) = self.module.take() else { return };
-        let mut args = TaiModuleArgs::new();
-        let mut res = 0;
-        // SAFETY: `id` came from the load; the pointers are valid for the call.
-        let r = unsafe { taiStopUnloadKernelModuleForUser(id, &mut args, std::ptr::null_mut(), &mut res) };
-        log!("usb: unload module: {r:#010x} ({res:#x})");
-    }
+        fn tailnet_running(&mut self) -> bool {
+            tailnet_running()
+        }
 
-    fn stop_mtp(&mut self) -> Result<(), Failure> {
-        // SAFETY: plain call. An error here usually means MTP wasn't running.
-        let r = unsafe { sce::sceMtpIfStopDriver(1) };
-        log!("usb: stop MTP: {r:#010x}");
-        Ok(())
-    }
+        fn close_tailnet(&mut self) -> Result<(), Failure> {
+            let name = c(TAILNET_DAEMON);
+            // SAFETY: NUL-terminated title ID.
+            let r = unsafe { sce::sceAppMgrDestroyAppByName(name.as_ptr()) };
+            log!("usb: close {TAILNET_DAEMON}: {r:#010x}");
+            if r < 0 { Err(Failure::TailnetStuck) } else { Ok(()) }
+        }
 
-    fn start_mtp(&mut self) {
-        // SAFETY: plain call.
-        let r = unsafe { sce::sceMtpIfStartDriver(1) };
-        log!("usb: start MTP: {r:#010x}");
-    }
+        fn close_apps(&mut self) {
+            // SAFETY: no arguments.
+            let r = unsafe { sce::sceAppMgrDestroyOtherApp() };
+            log!("usb: close other apps: {r:#010x}");
+        }
 
-    fn unmount(&mut self, device: &str) -> Result<(), Failure> {
-        // SAFETY: plain call with a mount ID from the table.
-        let r = unsafe { sce::vshIoUmount(self.device.mount_id, 0, 0, 0) };
-        log!("usb: unmount {device}: {r:#010x}");
-        if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
-    }
-
-    fn mount(&mut self, device: &str) {
-        let mut work = [0u8; 0x100];
-        // SAFETY: the work buffer is the zeroed 0x100 bytes the call asks for; 2 is read-write.
-        let r = unsafe { sce::_vshIoMount(self.device.mount_id, std::ptr::null(), 2, work.as_mut_ptr().cast()) };
-        log!("usb: mount {device}: {r:#010x}");
-    }
-
-    fn expose(&mut self, device: &str) -> Result<(), Failure> {
-        let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(self.device.block));
-        // SAFETY: NUL-terminated strings that outlive the calls.
-        let (a, b, s) = unsafe {
-            (
-                sce::sceUsbstorVStorSetDeviceInfo(name.as_ptr(), version.as_ptr()),
-                sce::sceUsbstorVStorSetImgFilePath(block.as_ptr()),
-                sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT),
-            )
-        };
-        log!("usb: expose {device} as {}: info {a:#010x}, path {b:#010x}, start {s:#010x}", self.device.block);
-        if a < 0 || b < 0 || s < 0 {
-            if s >= 0 {
-                self.unexpose();
+        fn load_module(&mut self) -> Result<(), Failure> {
+            let driver = c(VSTOR_DRIVER);
+            let buf = [0u8; 8];
+            // SAFETY: the name is NUL-terminated and the buffer is the 8 bytes the call asks for.
+            let found = unsafe { sce::_vshKernelSearchModuleByName(driver.as_ptr(), buf.as_ptr().cast()) };
+            if found < 0 {
+                log!("usb: {VSTOR_DRIVER} not loaded: {found:#010x}");
+                return Err(Failure::DriverMissing);
             }
-            return Err(Failure::Driver);
+            // The module ships inside the app and goes to the card only now.
+            let same = std::fs::read(MODULE_PATH).is_ok_and(|b| b == MODULE);
+            if !same {
+                let written = std::fs::create_dir_all("ux0:data/VitDirStat/module")
+                    .and_then(|()| crate::store::write(&mut crate::store::Disk, MODULE_PATH, MODULE));
+                if let Err(e) = written {
+                    log!("usb: can't write {MODULE_PATH}: {e}");
+                    return Err(Failure::ModuleMissing);
+                }
+            }
+            let path = c(MODULE_PATH);
+            let mut args = TaiModuleArgs::new();
+            // SAFETY: the path is NUL-terminated and `args` is the struct taiHEN expects.
+            let id = unsafe { taiLoadStartKernelModuleForUser(path.as_ptr(), &mut args) };
+            log!("usb: load {MODULE_PATH}: {id:#010x}");
+            if id < 0 {
+                return Err(Failure::ModuleRefused);
+            }
+            self.module = Some(id);
+            Ok(())
         }
-        Ok(())
-    }
 
-    fn unexpose(&mut self) {
-        // SAFETY: plain call.
-        let r = unsafe { sce::sceUsbstorVStorStop() };
-        log!("usb: stop USB storage: {r:#010x}");
-    }
+        fn unload_module(&mut self) {
+            let Some(id) = self.module.take() else { return };
+            let mut args = TaiModuleArgs::new();
+            let mut res = 0;
+            // SAFETY: `id` came from the load; the pointers are valid for the call.
+            let r = unsafe { taiStopUnloadKernelModuleForUser(id, &mut args, std::ptr::null_mut(), &mut res) };
+            log!("usb: unload module: {r:#010x} ({res:#x})");
+        }
 
-    fn computer_connected(&mut self) -> bool {
-        Real::udcd().is_some_and(|s| s.connection & sce::SCE_UDCD_STATUS_CONNECTION_ESTABLISHED as i32 != 0)
-    }
+        fn stop_mtp(&mut self) -> Result<(), Failure> {
+            // SAFETY: plain call. An error here usually means MTP wasn't running.
+            let r = unsafe { sce::sceMtpIfStopDriver(1) };
+            log!("usb: stop MTP: {r:#010x}");
+            Ok(())
+        }
 
-    fn cable_connected(&mut self) -> bool {
-        // If the state can't be read, the cable counts as in, so a failed
-        // read never pulls the device from under the computer.
-        Real::udcd().is_none_or(|s| s.cable & sce::SCE_UDCD_STATUS_CABLE_CONNECTED as i32 != 0)
-    }
+        fn start_mtp(&mut self) {
+            // SAFETY: plain call.
+            let r = unsafe { sce::sceMtpIfStartDriver(1) };
+            log!("usb: start MTP: {r:#010x}");
+        }
 
-    fn sleep(&mut self, d: Duration) {
-        thread::sleep(d);
+        fn unmount(&mut self, device: &str) -> Result<(), Failure> {
+            // SAFETY: plain call with a mount ID from the table.
+            let r = unsafe { sce::vshIoUmount(self.device.mount_id, 0, 0, 0) };
+            log!("usb: unmount {device}: {r:#010x}");
+            if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
+        }
+
+        fn mount(&mut self, device: &str) {
+            let mut work = [0u8; 0x100];
+            // SAFETY: the work buffer is the zeroed 0x100 bytes the call asks for; 2 is read-write.
+            let r = unsafe { sce::_vshIoMount(self.device.mount_id, std::ptr::null(), 2, work.as_mut_ptr().cast()) };
+            log!("usb: mount {device}: {r:#010x}");
+        }
+
+        fn expose(&mut self, device: &str) -> Result<(), Failure> {
+            let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(self.device.block));
+            // SAFETY: NUL-terminated strings that outlive the calls.
+            let (a, b, s) = unsafe {
+                (
+                    sce::sceUsbstorVStorSetDeviceInfo(name.as_ptr(), version.as_ptr()),
+                    sce::sceUsbstorVStorSetImgFilePath(block.as_ptr()),
+                    sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT),
+                )
+            };
+            log!("usb: expose {device} as {}: info {a:#010x}, path {b:#010x}, start {s:#010x}", self.device.block);
+            if a < 0 || b < 0 || s < 0 {
+                if s >= 0 {
+                    self.unexpose();
+                }
+                return Err(Failure::Driver);
+            }
+            Ok(())
+        }
+
+        fn unexpose(&mut self) {
+            // SAFETY: plain call.
+            let r = unsafe { sce::sceUsbstorVStorStop() };
+            log!("usb: stop USB storage: {r:#010x}");
+        }
+
+        fn computer_connected(&mut self) -> bool {
+            Real::udcd().is_some_and(|s| s.connection & sce::SCE_UDCD_STATUS_CONNECTION_ESTABLISHED as i32 != 0)
+        }
+
+        fn cable_connected(&mut self) -> bool {
+            // If the state can't be read, the cable counts as in, so a failed
+            // read never pulls the device from under the computer.
+            Real::udcd().is_none_or(|s| s.cable & sce::SCE_UDCD_STATUS_CABLE_CONNECTED as i32 != 0)
+        }
+
+        fn sleep(&mut self, d: Duration) {
+            thread::sleep(d);
+        }
     }
 }
 
@@ -238,15 +263,15 @@ impl Control {
         let shared = Arc::clone(&self.shared);
         let device = self.device;
         let Some(exposable) = devices::find(device) else { return };
+        #[cfg(feature = "usb-stub")]
+        let _ = exposable;
         let spawned = thread::Builder::new().name("usb".into()).stack_size(64 * 1024).spawn(move || {
             log!("usb: start on {device}");
-            if cfg!(feature = "usb-stub") {
-                let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
-                session::run(device, &mut b, &shared);
-            } else {
-                let mut b = Real { scan_running: Box::new(scan_running), device: exposable, module: None };
-                session::run(device, &mut b, &shared);
-            }
+            #[cfg(feature = "usb-stub")]
+            let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
+            #[cfg(not(feature = "usb-stub"))]
+            let mut b = real::Real { scan_running: Box::new(scan_running), device: exposable, module: None };
+            session::run(device, &mut b, &shared);
             log!("usb: session over: {:?}", shared.view());
         });
         match spawned {

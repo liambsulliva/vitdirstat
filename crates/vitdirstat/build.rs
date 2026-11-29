@@ -17,8 +17,8 @@ fn main() {
     }
 }
 
-/// Builds `kmod/` with VitaSDK's CMake setup and puts the module in the
-/// VPK's assets as `module/vdsusb.skprx`.
+/// Builds `kmod/` with VitaSDK's CMake setup into `OUT_DIR`. The app
+/// embeds the module from there; nothing goes into the source tree.
 fn build_kernel_module() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let source = manifest.join("../../kmod");
@@ -32,7 +32,4 @@ fn build_kernel_module() {
     };
     run(Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).arg("-DCMAKE_BUILD_TYPE=Release"));
     run(Command::new("cmake").arg("--build").arg(&build));
-    let assets = manifest.join("static/module");
-    std::fs::create_dir_all(&assets).unwrap();
-    std::fs::copy(build.join("vdsusb.skprx"), assets.join("vdsusb.skprx")).unwrap();
 }
