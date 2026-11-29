@@ -23,19 +23,26 @@ fn build_kernel_module() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let source = manifest.join("../../kmod");
     let build = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("kmod");
-    println!("cargo::rerun-if-changed={}", source.join("src").display());
-    println!("cargo::rerun-if-changed={}", source.join("CMakeLists.txt").display());
-    println!("cargo::rerun-if-changed={}", source.join("exports.yml").display());
+    println!("cargo::rerun-if-changed={}", source.display());
+    // Always from an empty folder: files synced from elsewhere keep their
+    // old timestamps, so make would reuse objects built from older sources.
+    if build.exists() {
+        std::fs::remove_dir_all(&build).expect("can't clear the old kmod build");
+    }
     let run = |cmd: &mut Command| {
         let status = cmd.status().expect("cmake must be installed to build kmod/");
         assert!(status.success(), "building kmod/ failed: {cmd:?}");
     };
     run(Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).arg("-DCMAKE_BUILD_TYPE=Release"));
     run(Command::new("cmake").arg("--build").arg(&build));
+    let module = build.join("vdsusb.skprx");
+    assert!(module.is_file(), "kmod/ built no {}", module.display());
     // The weak stub for the module's syscall: the app starts without the
-    // module, and the import resolves once USB mode loads it.
+    // module, and the import resolves once USB mode loads it. Its full path
+    // goes to the linker after the app's objects, so it can't be skipped.
     if std::env::var("CARGO_FEATURE_USB_STUB").is_err() {
-        println!("cargo::rustc-link-search=native={}", build.display());
-        println!("cargo::rustc-link-lib=static=vdsusb_stub_weak");
+        let stub = build.join("libvdsusb_stub_weak.a");
+        assert!(stub.is_file(), "kmod/ built no {}", stub.display());
+        println!("cargo::rustc-link-arg={}", stub.display());
     }
 }

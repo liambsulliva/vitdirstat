@@ -15,4 +15,4 @@ Build it with VitaSDK:
 cmake -S kmod -B kmod/build && cmake --build kmod/build
 ```
 
-The app's `build.rs` does this for Vita builds and puts `vdsusb.skprx` in the VPK under `module/`.
+The app's `build.rs` does this for every Vita build, from an empty folder each time. Real (non-stub) builds embed `vdsusb.skprx` in `eboot.bin`. USB mode writes it to `ux0:data/VitDirStat/module/` just before loading it. It also links `libvdsusb_stub_weak.a` into the app by its full path.
