@@ -1,6 +1,6 @@
 //! Drawing for the file operation screens, laid out as the mockup's
 //! `Destination`, `NameDialog`, `ConfirmDelete`, `Progress`, `Conflict`,
-//! `Summary`, `ExpertConfirm` and `Settings` components. Full screens get
+//! `Summary` and `ExpertConfirm` components. Full screens get
 //! a 64 px title bar and a hint line at the bottom; dialogs are centred
 //! panels with a 1 px border.
 
@@ -46,7 +46,6 @@ impl App {
             Some(Screen::Summary { .. }) => self.draw_summary(),
             Some(Screen::Recovery { .. }) => self.draw_summary(),
             Some(Screen::Expert { .. }) => self.draw_expert(),
-            Some(Screen::Settings { .. }) => self.draw_settings(),
             None => {}
         }
         let _ = tree;
@@ -726,44 +725,6 @@ impl App {
         self.hints(PAD, H - 14, &[("↓", "Go to the hold bar"), ("×", "OK"), ("○", "Cancel")]);
     }
 
-    fn draw_settings(&mut self) {
-        let Some(Screen::Settings { index }) = self.ops.screens.last() else { return };
-        let index = *index;
-        self.full_title("Settings", &format!("Saved to {}", crate::settings::SETTINGS_PATH));
-        let s = self.ops.settings.clone();
-        let rows: [(&str, &str, Option<&str>, String, bool); 2] = [
-            ("Display and behaviour", "Hold to confirm", None, format!("{:.1} s", s.hold_ms as f32 / 1000.0), true),
-            (
-                "File operations",
-                "Expert mode",
-                Some("Lets you change locked items. ur0 stays read-only."),
-                if s.expert { "On".into() } else { "Off".into() },
-                s.expert,
-            ),
-        ];
-        let mut top = TITLE_H;
-        for (i, (heading, label, hint, value, on)) in rows.iter().enumerate() {
-            top += 20;
-            let y_ = self.baseline(top, 22.5, META.bold());
-            self.text(PAD, y_, heading, META.bold(), palette::FG);
-            top += 22 + 4;
-            let r = Rect::new(0, top, W, 44);
-            let ground = if i == index { palette::HOVER } else { palette::BG };
-            self.fill(r, ground);
-            let y = self.baseline(top, 44.0, BODY);
-            let end = self.text_on(PAD, y, label, BODY, palette::FG, ground);
-            if let Some(hint) = hint {
-                self.text_on(end + 10, y, hint, SMALL, palette::FG_MUTED, ground);
-            }
-            let style = if *on { META.bold() } else { META };
-            let vw = self.width(value, style);
-            let y_ = self.baseline(top, 44.0, META);
-            self.text_on(W - PAD - vw, y_, value, style, if *on { palette::FG } else { palette::FG_MUTED }, ground);
-            self.ops.hits.push((r, Hit::Row(i)));
-            top += 44;
-        }
-        self.foot(&[("< >", "Change"), ("×", "Toggle"), ("○", "Close")]);
-    }
 }
 
 /// "12 s" or "3 min 4 s".

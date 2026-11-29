@@ -1,5 +1,5 @@
 //! File operations on the Vita: the worker thread that runs a job, the
-//! journal and settings files, the system keyboard, and the launch check
+//! journal, the system keyboard, and the launch check
 //! for a job that didn't finish.
 
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,7 +16,6 @@ use super::ime::Ime;
 use super::lock;
 use crate::app::{App, ConflictView, JobView, Request, Side};
 use crate::log::log;
-use crate::settings::{SETTINGS_PATH, Settings};
 use crate::store;
 
 const JOURNAL: &str = "ux0:data/VitDirStat/journal.bin";
@@ -57,16 +56,13 @@ pub struct Outcome {
 }
 
 impl FileOps {
-    /// Reads the settings, gives the app the card, clears staging nobody
+    /// Gives the app the card, clears staging nobody
     /// needs and opens the launch screen for an unfinished job.
     pub fn start(app: &mut App, utc_offset: i64) -> FileOps {
         let dry = std::fs::read_to_string(super::TRACE_FLAG).is_ok_and(|t| t.contains("dry"));
         if dry {
             log!("file operations: dry run, nothing on the card changes");
         }
-        let settings = std::fs::read_to_string(SETTINGS_PATH).map(|t| Settings::parse(&t)).unwrap_or_default();
-        log!("settings: expert {}, hold {} ms", settings.expert, settings.hold_ms);
-        app.set_settings(settings);
         if dry {
             app.set_card(Box::new(DryCard));
         } else {
@@ -136,8 +132,8 @@ impl FileOps {
                         out.redraw = true;
                     }
                 }
-                Request::SaveSettings if self.dry => log!("dry run: save settings"),
-                Request::SaveSettings => save_settings(&app.ops.settings),
+                // Settings saves these once its row API lands.
+                Request::SaveSettings => log!("expert {}, hold {} ms", app.ops.settings.expert, app.ops.settings.hold_ms),
                 Request::Rescan(devices) => out.rescan.extend(devices),
             }
         }
@@ -355,12 +351,6 @@ pub fn rescan_devices(devices: &[Arc<super::Device>], names: &[String], open: us
 fn clear_journal() {
     for p in [JOURNAL.to_string(), format!("{JOURNAL}.tmp"), format!("{JOURNAL}.bak")] {
         let _ = std::fs::remove_file(p);
-    }
-}
-
-fn save_settings(settings: &Settings) {
-    if let Err(e) = store::write(&mut store::Disk, SETTINGS_PATH, settings.to_text().as_bytes()) {
-        log!("can't save {SETTINGS_PATH}: {e}");
     }
 }
 

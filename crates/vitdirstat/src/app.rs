@@ -13,6 +13,7 @@ use crate::font::{self, Font};
 mod menu;
 mod ops;
 mod ops_draw;
+pub mod ops_settings;
 #[cfg(test)]
 mod ops_tests;
 

@@ -1,7 +1,7 @@
 //! The file operation screens and what their buttons do: the destination
 //! picker, the name dialog, the delete confirm, progress, name conflicts,
-//! the finish summary, the launch screen for an unfinished job, Settings
-//! and the Expert mode confirm. Drawing is in `ops_draw`.
+//! the finish summary, the launch screen for an unfinished job and the
+//! Expert mode confirm. Drawing is in `ops_draw`.
 //!
 //! The app never runs a job itself. It asks the frontend with a
 //! [`Request`], and the frontend reports back with [`App::update_job`] and
@@ -16,7 +16,7 @@ use vitdirstat_core::{Rect, Tree, format};
 
 use super::{App, Button, find_path};
 use crate::card::{Card, Space};
-use crate::settings::Settings;
+use super::ops_settings::OpSettings;
 
 /// What the app asks the frontend to do.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -128,8 +128,8 @@ pub(super) enum Screen {
     Progress,
     Summary { summary: Summary, scroll: usize },
     Recovery { recovery: Recovery, index: usize },
+    #[allow(dead_code)]
     Expert { index: usize },
-    Settings { index: usize },
 }
 
 /// Where a screen drew something a finger can press.
@@ -142,12 +142,9 @@ pub(super) enum Hit {
     Back,
 }
 
-/// Settings rows that take input, in order.
-pub(super) const SETTING_ROWS: usize = 2;
-
 pub struct Ops {
     pub(super) screens: Vec<Screen>,
-    pub settings: Settings,
+    pub settings: OpSettings,
     /// When × or a finger went down on a hold bar.
     pub(super) hold: Option<Instant>,
     pub(super) requests: Vec<Request>,
@@ -162,7 +159,7 @@ impl Ops {
     pub fn new() -> Ops {
         Ops {
             screens: Vec::new(),
-            settings: Settings::default(),
+            settings: OpSettings::default(),
             hold: None,
             requests: Vec::new(),
             job: None,
@@ -194,8 +191,10 @@ impl App {
         Access::new(&self.rules, false)
     }
 
-    /// The frontend's settings, read at launch.
-    pub fn set_settings(&mut self, settings: Settings) {
+    // Settings calls this once its row API lands.
+    #[allow(dead_code)]
+    /// Expert mode and the hold length, as Settings loaded them.
+    pub fn set_settings(&mut self, settings: OpSettings) {
         self.ops.settings = settings;
     }
 
@@ -340,8 +339,25 @@ impl App {
         self.ops.screens.push(Screen::Confirm { rows, total });
     }
 
-    pub fn open_settings(&mut self) {
-        self.ops.screens.push(Screen::Settings { index: 0 });
+    // Settings calls this once its row API lands.
+    #[allow(dead_code)]
+    /// Settings' Expert mode row: off goes off at once, on asks first.
+    pub fn press_expert_row(&mut self) {
+        if self.ops.settings.expert {
+            self.ops.settings.expert = false;
+            self.request(Request::SaveSettings);
+            self.say("Expert mode is off. Locked items are locked again.");
+        } else {
+            self.ops.screens.push(Screen::Expert { index: 0 });
+        }
+    }
+
+    // Settings calls this once its row API lands.
+    #[allow(dead_code)]
+    /// Settings' hold-to-confirm row: ← and → step the length.
+    pub fn step_hold_row(&mut self, dir: i32) {
+        self.ops.settings.step_hold(dir);
+        self.request(Request::SaveSettings);
     }
 
     /// The launch screen for a job the journal says didn't finish.
@@ -464,18 +480,6 @@ impl App {
                 }
                 _ => return false,
             },
-            Screen::Settings { index } => match button {
-                Button::Up => *index = index.saturating_sub(1),
-                Button::Down => *index = (*index + 1).min(SETTING_ROWS - 1),
-                Button::Left | Button::Right | Button::Open => {
-                    let (i, dir) = (*index, if button == Button::Left { -1 } else { 1 });
-                    self.change_setting(i, dir, button == Button::Open);
-                }
-                Button::Back | Button::Start => {
-                    self.ops.screens.pop();
-                }
-                _ => return false,
-            },
         }
         // Closing the last screen brings the map back, which needs a
         // relayout; anything else only redraws.
@@ -519,26 +523,6 @@ impl App {
             job.conflict = None;
         }
         self.request(Request::Resolve(choice, for_all));
-    }
-
-    fn change_setting(&mut self, row: usize, dir: i32, toggle: bool) {
-        match row {
-            0 => {
-                if toggle {
-                    let next = crate::settings::HOLD_STEPS.iter().position(|&ms| ms == self.ops.settings.hold_ms).map_or(0, |i| (i + 1) % crate::settings::HOLD_STEPS.len());
-                    self.ops.settings.hold_ms = crate::settings::HOLD_STEPS[next];
-                } else {
-                    self.ops.settings.step_hold(dir);
-                }
-                self.request(Request::SaveSettings);
-            }
-            _ if self.ops.settings.expert => {
-                self.ops.settings.expert = false;
-                self.request(Request::SaveSettings);
-                self.say("Expert mode is off. Locked items are locked again.");
-            }
-            _ => self.ops.screens.push(Screen::Expert { index: 0 }),
-        }
     }
 
     /// × or the finger came off the hold bar before it filled.
@@ -647,7 +631,7 @@ impl App {
                         d.index = i;
                         true
                     }
-                    Some(Screen::Name { index, .. } | Screen::Recovery { index, .. } | Screen::Expert { index } | Screen::Settings { index }) => {
+                    Some(Screen::Name { index, .. } | Screen::Recovery { index, .. } | Screen::Expert { index }) => {
                         *index = i;
                         true
                     }
@@ -907,9 +891,6 @@ impl App {
             Screen::Summary { summary, .. } => format!("Summary:{}", summary.title),
             Screen::Recovery { index, .. } => format!("Recovery:{index}"),
             Screen::Expert { index } => format!("Expert:{index}{held}"),
-            Screen::Settings { index } => {
-                format!("Settings:{index}:hold={}:expert={}", self.ops.settings.hold_ms, self.ops.settings.expert)
-            }
         }
     }
 }

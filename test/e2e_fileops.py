@@ -12,8 +12,8 @@ before and after and fails on any difference.
 
 Covered: the Start menu's file rows, Copy to and Move to with the
 destination picker (devices, folders, New folder here), Rename and New
-folder with the system keyboard, the delete confirm and its hold, Settings
-and the Expert mode confirm, and the Marked view's Delete row. Each new
+folder with the system keyboard, the delete confirm and its hold, and the
+Marked view's Delete row. Expert mode joins once Settings registers its row. Each new
 screen is captured.
 """
 
@@ -186,17 +186,6 @@ def fileops_section(s, h, log, seed):
         s.step("○ goes back to the map", lambda: h.press("circle"), mode="Map")
     else:
         s.fail("□ marks an item", "none of the first tiles could be marked")
-
-    print("Settings and Expert mode")
-    if menu_to(s, h, "Settings"):
-        s.step("× opens Settings", lambda: h.press("cross"), ops=lambda v: v.startswith("Settings:0:hold=") and v.endswith("expert=false"))
-        s.shot("fileops-settings")
-        s.step("↓ × asks before Expert mode", lambda: [h.press("down"), h.press("cross")], ops="Expert:0")
-        s.shot("fileops-expert")
-        s.step("↓ goes to the hold bar", lambda: h.press("down"), ops="Expert:1")
-        s.step("a short × doesn't turn it on", lambda: h.press("cross"), expert="false")
-        s.step("↑ × keeps it off", lambda: [h.press("up"), h.press("cross")], ops=lambda v: v.startswith("Settings:1:"), expert="false")
-        s.step("○ closes Settings", lambda: h.press("circle"), ops="none")
 
     after = listing()
     changed = [f for f in WATCHED if before[f] != after[f]]

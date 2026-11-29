@@ -31,7 +31,6 @@ pub(super) enum MenuItem {
     Device,
     Rescan,
     Export,
-    Settings,
 }
 
 pub(super) struct Row {
@@ -138,7 +137,7 @@ impl App {
         rescan.disabled = scanning;
         let mut export = Row::new(MenuItem::Export, "Export report");
         export.disabled = scanning;
-        let global = vec![Row::new(MenuItem::Device, "Device"), rescan, export, Row::new(MenuItem::Settings, "Settings")];
+        let global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
         (context, global)
     }
 
@@ -250,7 +249,6 @@ impl App {
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
             MenuItem::Rescan => self.actions.push(Action::Rescan),
             MenuItem::Export => self.actions.push(Action::Export),
-            MenuItem::Settings => self.open_settings(),
         }
         true
     }
