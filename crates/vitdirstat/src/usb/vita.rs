@@ -166,8 +166,11 @@ mod real {
         }
 
         fn unmount(&mut self, device: &str) -> Result<(), Failure> {
+            // Forced: the system keeps this app's own folder mounted as app0:,
+            // so ux0 always reads as busy. Other apps are closed and this
+            // app's files drained by now; app0: isn't used after start-up.
             // SAFETY: plain call with a mount ID from the table.
-            let r = unsafe { sce::vshIoUmount(self.device.mount_id, 0, 0, 0) };
+            let r = unsafe { sce::vshIoUmount(self.device.mount_id, 1, 0, 0) };
             log!("usb: unmount {device}: {r:#010x}");
             if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
         }

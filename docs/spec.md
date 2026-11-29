@@ -367,7 +367,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - Closing Tailnet… (this also stops FTP over Tailnet, if it ran)
   - Loading kernel module…
   - Stopping MTP driver…
-  - Unmounting ux0… (after the app closes every file it holds on it)
+  - Unmounting ux0… (after the app closes every file it holds on it; the unmount is forced, since the system keeps the app's own folder mounted as app0:)
   - Waiting for the computer… (up to 30 seconds)
 
   Other apps are still closed before the module loads, without a line of their own.
