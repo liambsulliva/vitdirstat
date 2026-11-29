@@ -135,16 +135,16 @@ Flat and minimal: clean lines and sharp edges. No cushion shading, gradients, bl
 
 ## Categories and colours
 
-The categories use liambsullivan.com's section colours. Light mode uses them as the site does. Dark mode raises their brightness and keeps their saturation, so the types stay apart on the Vita's small screen. Subtypes are lighter and darker steps of their category's colour, 12% per step.
+The categories use liambsullivan.com's section colours, in the site's dark and light values. Subtypes are lighter and darker steps of their category's colour, 12% per step.
 
 | Category | Site token | Dark | Light | Subtypes |
 |---|---|---|---|---|
-| Games | engineering | #00d962 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
-| Apps | career | #3a6bff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
-| Media | design | #df00fa | #c800e0 | video, music, pictures |
-| Saves | photography | #ebb000 | #957000 | Vita save, PSP save, savestate |
-| System | walnut | #b87442 | #5c3a21 | licence, plugins, database, system files |
-| Cruft | writing | #ff3b0b | #e8360a | temp, crash dump, partial download, installer, orphan |
+| Games | engineering | #81d7a5 | #007a37 | Vita retail, homebrew game, PSP, PS1, ROM, port, PSM |
+| Apps | career | #7baeff | #1f4fff | homebrew app, emulator, Adrenaline bubble, plugin, theme, unowned data |
+| Media | design | #e99af7 | #c800e0 | video, music, pictures |
+| Saves | photography | #f5cf77 | #957000 | Vita save, PSP save, savestate |
+| System | walnut | #cea580 | #5c3a21 | licence, plugins, database, system files |
+| Cruft | writing | #ffa581 | #e8360a | temp, crash dump, partial download, installer, orphan |
 | Other | rail grey | #8a8a8a | #5a5a5a | |
 
 PNC orange from the site is unused, because it sits too close to the writing red-orange. The site's #ff8400 brand orange belongs to liambsullivan.com and doesn't appear in the app.
