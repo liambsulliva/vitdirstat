@@ -22,6 +22,10 @@ pub enum Outcome {
     NoComputer,
 }
 
+/// What a stub build says wherever USB mode shows, since its steps and
+/// "USB connected!" would otherwise look like the real thing.
+pub const NOTE: &str = "Test build. The computer won't see the card.";
+
 const CYCLE: [Outcome; 4] = [Outcome::Connects, Outcome::ModuleFails, Outcome::UnmountFails, Outcome::NoComputer];
 static STARTS: AtomicUsize = AtomicUsize::new(0);
 

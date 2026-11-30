@@ -156,7 +156,9 @@ impl App {
         global.extend(super::connect::menu_items(self).into_iter().map(|item| Row::new(item, "").blocked(super::connect::note(self, item))));
         if self.has_usb_item() {
             // In the Connect group, after FTP and Tailnet and before Settings.
-            global.insert(global.len() - 1, Row::new(MenuItem::Usb, ""));
+            let mut usb = Row::new(MenuItem::Usb, "");
+            usb.note = self.usb_note().map(String::from);
+            global.insert(global.len() - 1, usb);
         }
         (context, global)
     }
@@ -375,9 +377,7 @@ impl App {
         }
         if row.item == MenuItem::Usb {
             self.draw_usb_row(x, r.right() - 20, r.y, ROW_H, ground);
-            return;
-        }
-        if matches!(row.item, MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) {
+        } else if matches!(row.item, MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) {
             super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
         } else {
             let label = self.truncate(&row.label, BODY, r.w - 40);

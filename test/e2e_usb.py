@@ -29,6 +29,9 @@ from e2e import LOG, TITLE, Human, Log, Suite, bring_to_front, press_to_row, rel
 from e2e_usb_real import release_buttons
 
 CONNECTED = "USB connected!"
+# A stub build says on the menu row and in the popup that nothing reaches
+# a computer (usb/stub.rs NOTE).
+NOTE = "Test build. The computer won't see the card."
 CONNECTING = "USB connecting…"
 FAILED = "USB mode didn't start"
 # The popup's step lines, in order; the first two show only when they apply.
@@ -69,14 +72,14 @@ def open_row(h, log, item):
 
 def run(s, h, log):
     print("menu row")
-    s.step("START, down to the USB row", lambda: open_row(h, log, "Usb"), menu="Usb:ux0", usb="off")
+    s.step("START, down to the USB row", lambda: open_row(h, log, "Usb"), menu="Usb:ux0", usb="off", usbnote=NOTE)
     s.shot("usb-menu")
     s.step("○ backs out without starting", lambda: h.press("circle"), menu="closed", usb="off", usbpanel="none")
 
     print("a start that connects")
     seen_before = len(usb_lines(log))
     s.step("START, USB row, × starts USB mode", lambda: [open_row(h, log, "Usb"), h.press("cross")],
-           menu="closed", usbpanel="popup", usbheading=CONNECTING)
+           menu="closed", usbpanel="popup", usbheading=CONNECTING, usbnote=NOTE)
     time.sleep(0.5)
     s.shot("usb-connecting")
     s.check("the popup connects", wait_usb(log, re.escape(CONNECTED), 30), "no 'USB connected!' in the log")
@@ -87,7 +90,7 @@ def run(s, h, log):
     s.check("the heading stays on connecting until the end",
             all(head == CONNECTING for head, _ in seq[:-1]) and seq[-1] == [CONNECTED, ""], f"saw {seq}")
     s.step("the popup reads connected", lambda: h.press("up"), usb="connected", usbpanel="popup",
-           usbheading=CONNECTED, usbline="")
+           usbheading=CONNECTED, usbline="", usbnote=NOTE)
     s.shot("usb-connected")
     s.step("× closes the popup and the mode keeps running", lambda: h.press("cross"),
            usbpanel="none", usb="connected", usbfooter=lambda v: v not in ("none", None))
@@ -143,7 +146,7 @@ def run(s, h, log):
         print(f"a start that fails at {name}")
         s.step("START, USB row, × starts USB mode", lambda: [open_row(h, log, "Usb"), h.press("cross")], usbpanel="popup", usbheading=CONNECTING)
         s.check(f"it fails with '{reason}'", wait_usb(log, re.escape(f"{FAILED} | {reason}"), timeout), f"last lines {usb_lines(log)[-3:]}")
-        s.step("the popup shows the reason", lambda: h.press("up"), usb="failed", usbheading=FAILED, usbline=reason, usbfooter="none")
+        s.step("the popup shows the reason", lambda: h.press("up"), usb="failed", usbheading=FAILED, usbline=reason, usbnote=NOTE, usbfooter="none")
         s.shot("usb-failed-" + name.replace(" ", "-"))
         if close == "tap":
             s.step("tapping outside closes it", lambda: h.tap(120, 120), usbpanel="none", usb="off")
