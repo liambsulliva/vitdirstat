@@ -998,11 +998,16 @@ fn a_big_delete_prepares_from_the_scan_without_reading_the_card() {
     assert_eq!((job.progress.total_bytes, job.progress.total_files), (bytes, files));
     assert_eq!(job.items[0].phase, Phase::Pending);
     assert!(job.items[0].scanned.is_none(), "the copy stays in memory after the check");
-    // About 2 s on the Mac and 6 s on the NAS in a debug build; the bound
-    // catches a check that reads the card again, not a slow host.
-    assert!(took < std::time::Duration::from_secs(15), "the check took {took:?}");
-    // It says how far it's got while it checks.
-    assert!(hooks.shares.len() >= 50, "{} progress reports", hooks.shares.len());
+    // The work, not the clock: no folder listed on the card above, one
+    // stat of the source, and one pass over the scan's copy, which reports
+    // once every 1,024 entries.
+    let entries = files + 61;
+    assert!(hooks.shares.len() as u64 >= entries / 1024, "{} progress reports", hooks.shares.len());
+    assert!(hooks.shares.len() as u64 <= entries / 1024 + 4, "{} progress reports for one pass", hooks.shares.len());
+    // A release build is fast enough to time on any host.
+    if !cfg!(debug_assertions) {
+        assert!(took < std::time::Duration::from_secs(3), "the check took {took:?}");
+    }
 }
 
 #[test]
