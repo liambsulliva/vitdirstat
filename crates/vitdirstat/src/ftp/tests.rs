@@ -450,3 +450,31 @@ fn a_failed_replace_keeps_the_original() {
     let names: Vec<String> = std::fs::read_dir(card.path("ux0/data/sample")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
     assert_eq!(names, vec!["notes.txt".to_string()]);
 }
+
+/// What the Tailnet Daemon's FTP forward relies on: over loopback, PASV
+/// announces 127.0.0.1 (the forward rewrites it to the tailnet address and
+/// binds the same port on the tailnet), and the data connection the forward
+/// then opens from 127.0.0.1 is accepted.
+#[test]
+fn pasv_over_loopback_announces_loopback_for_the_tailnet_forward() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let mut c = card.signed_in();
+    let (code, text) = c.cmd("PASV");
+    assert_eq!(code, 227, "{text}");
+    let nums: Vec<u16> = text
+        .split(['(', ')'])
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .map(|n| n.trim().parse().unwrap())
+        .collect();
+    assert_eq!(&nums[..4], &[127, 0, 0, 1]);
+    let port = nums[4] * 256 + nums[5];
+    assert!((50100..=50119).contains(&port), "{port}");
+    let mut d = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    assert_eq!(c.cmd("NLST /").0, 150);
+    let mut body = String::new();
+    d.read_to_string(&mut body).unwrap();
+    assert!(body.contains("ux0:"));
+    assert_eq!(c.read().0, 226);
+}
