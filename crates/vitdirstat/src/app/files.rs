@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use vitdirstat_core::fileop::{Choice, Job, Op, file_name, parent, stem};
+use vitdirstat_core::fileop::{Choice, Job, Op, file_name, keep_both_name, parent, stem};
 use vitdirstat_core::owner::{Title, TitleTable, attribute};
 use vitdirstat_core::uninstall::{self, Row as UninstallRow};
 use vitdirstat_core::viewer::Kind;
@@ -59,8 +59,18 @@ pub struct SaveDir {
 pub enum Confirm {
     /// Extract `src` into `<parent>/<stem>`; `unpacked` arrives once the
     /// frontend has read the archive's index. `replace` is the choice for
-    /// a folder that's already there: false keeps both.
-    ExtractHere { src: String, unpacked: Option<Result<u64, String>>, free: u64, taken: bool, replace: bool },
+    /// a folder that's already there: false keeps both. `names` are what
+    /// the folder held at the scan, and `into` the folder the job unpacks
+    /// into, worked out as the engine does when × starts it.
+    ExtractHere {
+        src: String,
+        unpacked: Option<Result<u64, String>>,
+        free: u64,
+        taken: bool,
+        replace: bool,
+        names: Vec<String>,
+        into: Option<String>,
+    },
     Install { src: String, info: Option<Result<InstallInfo, String>>, free: u64 },
     /// `index` is a row, or `rows.len()` for the hold bar. `name` is the
     /// title's, once its param.sfo is read.
@@ -173,11 +183,15 @@ fn is_app_folder(tree: &Tree, id: NodeId) -> bool {
     !installed && sfo_below(tree, id).is_some()
 }
 
+/// VitDirStat's own title ID, which Uninstall never offers: the promoter
+/// would remove the app that's running.
+const OWN_TITLE: &str = "VDST00001";
+
 /// The title an item belongs to, when that title is installed in
 /// `ux0:app`, which Uninstall needs.
 fn installed_title(tree: &Tree, path: &str, data: &[vitdirstat_core::rules::DataEntry]) -> Option<String> {
     let a = attribute(path, &TitleTable::default(), data)?;
-    let id = a.title_id?;
+    let id = a.title_id.filter(|id| !id.eq_ignore_ascii_case(OWN_TITLE))?;
     find_path(tree, &format!("ux0:app/{id}")).map(|_| id)
 }
 
@@ -245,8 +259,20 @@ impl App {
                 let folder = parent(&path).unwrap_or(&path).to_string();
                 let into = vitdirstat_core::fileop::join(&folder, stem(file_name(&path)));
                 let taken = find_path(tree, &into).is_some();
+                let names = match find_path(tree, &folder) {
+                    Some(f) if taken => tree.children(f).map(|c| tree.name(c).to_string()).collect(),
+                    _ => Vec::new(),
+                };
                 let free = self.free_on(&path);
-                self.open_modal(Confirm::ExtractHere { src: path.clone(), unpacked: None, free, taken, replace: false });
+                self.open_modal(Confirm::ExtractHere {
+                    src: path.clone(),
+                    unpacked: None,
+                    free,
+                    taken,
+                    replace: false,
+                    names,
+                    into: None,
+                });
                 self.actions.push(Action::View(Request::Measure { path }));
             }
             Item::ExtractTo => self.open_dest(Op::Extract, tree),
@@ -267,6 +293,7 @@ impl App {
                     save_dirs: vec![title_id.clone()],
                 });
                 let rows = uninstall::checklist(tree, &table, self.rules.data_table(), &title_id, self.options.metric);
+                let rows = uninstall::reachable(rows, &self.access());
                 let index = rows.len();
                 let saves = save_dirs(tree);
                 self.open_modal(Confirm::Uninstall { title_id: title_id.clone(), name: None, rows, index, saves });
@@ -306,8 +333,9 @@ impl App {
         self.close_modal();
         match &c {
             Confirm::Install { .. } => self.say(&format!("Installed {}.", c.name())),
-            Confirm::ExtractHere { src, .. } => {
-                let into = vitdirstat_core::fileop::join(parent(src).unwrap_or(src), stem(file_name(src)));
+            Confirm::ExtractHere { src, into, .. } => {
+                let name = into.clone().unwrap_or_else(|| stem(file_name(src)).to_string());
+                let into = vitdirstat_core::fileop::join(parent(src).unwrap_or(src), &name);
                 self.say(&format!("Extracted to {into}."));
             }
             Confirm::Uninstall { .. } => {}
@@ -406,25 +434,26 @@ pub fn set_uninstall_step(app: &mut App, step: u8) {
     }
 }
 
-/// The uninstall ended: a toast and a rescan of what it touched, or the
-/// reason in the modal.
+/// The uninstall ended: a toast, or the reason in the modal. Either way
+/// the folders it may have touched are scanned again, since a failure
+/// can come after some of them are gone.
 pub fn uninstall_ended(app: &mut App, result: Result<(), String>) {
     let Some(Confirm::Uninstall { rows, .. }) = app.viewers.confirm.clone() else { return };
     let name = app.viewers.confirm.as_ref().map(Confirm::name).unwrap_or_default();
+    let gone: Vec<&UninstallRow> = rows.iter().filter(|r| r.checked).collect();
+    let mut folders: Vec<String> =
+        gone.iter().flat_map(|r| r.paths.iter()).map(|p| parent(p).unwrap_or(p).to_string()).collect();
+    folders.sort();
+    folders.dedup();
+    app.ops.requests.push(OpRequest::Rescan(folders));
     match result {
         Err(why) => {
             app.viewers.stage = Stage::Failed(why);
             draw_confirm(app);
         }
         Ok(()) => {
-            let gone: Vec<&UninstallRow> = rows.iter().filter(|r| r.checked).collect();
             let freed: u64 = gone.iter().map(|r| r.size).sum();
-            let mut folders: Vec<String> =
-                gone.iter().flat_map(|r| r.paths.iter()).map(|p| parent(p).unwrap_or(p).to_string()).collect();
-            folders.sort();
-            folders.dedup();
             app.close_modal();
-            app.ops.requests.push(OpRequest::Rescan(folders));
             app.say(&format!("Uninstalled {name} and freed {}.", format::size(freed)));
         }
     }
@@ -497,12 +526,20 @@ fn press_confirm_stage(app: &mut App, c: Confirm, button: Button) -> bool {
         }
         Button::Open if ready(&c) => {
             let job = match c {
-                Confirm::ExtractHere { src, unpacked: Some(Ok(bytes)), taken, replace, .. } => {
+                Confirm::ExtractHere { src, unpacked: Some(Ok(bytes)), taken, replace, names, .. } => {
                     let dest = parent(&src).unwrap_or(&src).to_string();
-                    let mut job = Job::new(app.job_id(), Op::Extract, Some(dest), std::slice::from_ref(&src), app.now());
+                    let folder = stem(file_name(&src)).to_string();
+                    let mut job = Job::new(app.job_id(), Op::Extract, Some(dest.clone()), std::slice::from_ref(&src), app.now());
                     job.items[0].bytes = bytes;
-                    if taken {
-                        job.for_all = Some(if replace { Choice::Replace } else { Choice::KeepBoth });
+                    // Always a choice, so a folder the scan didn't see never
+                    // leaves the worker waiting on a prompt the modal can't
+                    // show. The engine turns a Replace the rules refuse into
+                    // Keep both, and so does the name for the toast.
+                    let replaces = taken && replace && app.access().change(&vitdirstat_core::fileop::join(&dest, &folder), true).is_ok();
+                    job.for_all = Some(if replaces { Choice::Replace } else { Choice::KeepBoth });
+                    let into = if taken && !replaces { keep_both_name(&folder, &names) } else { folder };
+                    if let Some(Confirm::ExtractHere { into: i, .. }) = app.viewers.confirm.as_mut() {
+                        *i = Some(into);
                     }
                     job
                 }
@@ -605,7 +642,7 @@ fn blocks(app: &App, c: &Confirm, stage: &Stage) -> Vec<(Block, Option<Hit>)> {
                 out.push((Block::Footer(vec![("○".into(), "Stop".into())]), Some(Hit::Footer(None))));
             }
         }
-        (Confirm::ExtractHere { src, unpacked, free, taken, replace }, Stage::Confirm) => {
+        (Confirm::ExtractHere { src, unpacked, free, taken, replace, .. }, Stage::Confirm) => {
             let folder = stem(file_name(src)).to_string();
             let into = vitdirstat_core::fileop::join(parent(src).unwrap_or(src), &folder);
             let dev = vitdirstat_core::fileop::device(src).to_string();
@@ -775,7 +812,8 @@ mod tests {
     }
 
     fn extract(unpacked: Option<Result<u64, String>>, free: u64, taken: bool) -> Confirm {
-        Confirm::ExtractHere { src: "ux0:dl/Pocket Quest 1.zip".into(), unpacked, free, taken, replace: false }
+        let names = if taken { vec!["Pocket Quest 1".into(), "Pocket Quest 1.zip".into()] } else { Vec::new() };
+        Confirm::ExtractHere { src: "ux0:dl/Pocket Quest 1.zip".into(), unpacked, free, taken, replace: false, names, into: None }
     }
 
     fn started(a: &mut App) -> Job {
@@ -819,11 +857,40 @@ mod tests {
         assert_eq!(a.viewers.stage, Stage::Running { step: 0 });
         assert!(a.viewers.confirm.is_some(), "the modal stays open while the job runs");
         let job = started(&mut a);
-        assert_eq!((job.op, job.dest.as_deref(), job.for_all), (Op::Extract, Some("ux0:dl"), None));
+        // Keep both even with nothing seen there, so an unseen folder can't
+        // leave the worker waiting on a prompt the modal doesn't draw.
+        assert_eq!((job.op, job.dest.as_deref(), job.for_all), (Op::Extract, Some("ux0:dl"), Some(Choice::KeepBoth)));
         assert!(a.viewers.trace().contains(" running"), "{}", a.viewers.trace());
         a.modal_job_ended(None, false);
         assert!(a.viewers.confirm.is_none());
         assert_eq!(a.toast.as_deref(), Some("Extracted to ux0:dl/Pocket Quest 1."));
+    }
+
+    #[test]
+    fn keep_both_names_the_folder_the_engine_makes() {
+        let mut a = with(extract(Some(Ok(10)), 100, true));
+        press_confirm(&mut a, Button::Open);
+        assert_eq!(started(&mut a).for_all, Some(Choice::KeepBoth));
+        a.modal_job_ended(None, false);
+        assert_eq!(a.toast.as_deref(), Some("Extracted to ux0:dl/Pocket Quest 1 (2)."));
+    }
+
+    #[test]
+    fn a_replace_the_rules_refuse_keeps_both_and_says_so() {
+        // ux0:tai is locked, so the engine turns Replace into Keep both.
+        let mut a = with(Confirm::ExtractHere {
+            src: "ux0:tai/plugins.zip".into(),
+            unpacked: Some(Ok(10)),
+            free: 100,
+            taken: true,
+            replace: true,
+            names: vec!["plugins".into(), "plugins (2)".into()],
+            into: None,
+        });
+        press_confirm(&mut a, Button::Open);
+        assert_eq!(started(&mut a).for_all, Some(Choice::KeepBoth));
+        a.modal_job_ended(None, false);
+        assert_eq!(a.toast.as_deref(), Some("Extracted to ux0:tai/plugins (3)."));
     }
 
     #[test]
@@ -1037,11 +1104,27 @@ mod tests {
     }
 
     #[test]
-    fn an_uninstall_failure_stays_with_its_reason() {
+    fn an_uninstall_failure_stays_with_its_reason_and_still_rescans() {
         let mut a = uninstall();
         a.viewers.stage = Stage::Running { step: 2 };
         uninstall_ended(&mut a, Err("The promoter refused it with error 0x80870004.".into()));
         assert_eq!(a.viewers.stage, Stage::Failed("The promoter refused it with error 0x80870004.".into()));
+        // The update may be gone already, so the map must not keep it.
+        let asked = a.take_requests();
+        assert!(asked.iter().any(|r| matches!(r, OpRequest::Rescan(f) if f == &["ux0:app", "ux0:patch"])));
+    }
+
+    #[test]
+    fn uninstall_is_never_offered_for_vitdirstat_itself() {
+        let mut tree = Tree::new("ux0:", 0);
+        let app = tree.add_dir(tree.root(), "app");
+        let own = tree.add_dir(app, "VDST00001");
+        tree.add_file(own, "eboot.bin", 1);
+        let other = tree.add_dir(app, "ABCD00001");
+        tree.add_file(other, "eboot.bin", 1);
+        assert_eq!(installed_title(&tree, "ux0:app/VDST00001", &[]), None);
+        assert_eq!(installed_title(&tree, "ux0:app/VDST00001/eboot.bin", &[]), None);
+        assert_eq!(installed_title(&tree, "ux0:app/ABCD00001", &[]).as_deref(), Some("ABCD00001"));
     }
 
     #[test]
