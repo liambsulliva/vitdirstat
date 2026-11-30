@@ -35,7 +35,6 @@
 	{#if overlay.stage.state === 'confirm'}
 		<div class="flex shrink-0 flex-col gap-0.5 px-6 pt-5 pb-3">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Uninstall {overlay.name}</h2>
-			<p class="text-small text-muted">Pick what goes. The base app always does.</p>
 		</div>
 		<ul class="no-scrollbar max-h-[220px] min-h-0 overflow-y-auto border-y border-line">
 			{#each overlay.rows as row, i (i)}

@@ -39,12 +39,10 @@
 				{/each}
 			</dl>
 			{#if info.replaces}
-				<p class="text-meta">{info.replaces} Saves and data stay.</p>
+				<p class="text-meta">{info.replaces}</p>
 			{/if}
 			{#if isTooBig}
-				<p class="text-meta">
-					<span class="font-bold">Not enough room.</span> ux0 has {formatSize(free)} free.
-				</p>
+				<p class="text-meta font-bold">ux0 doesn't have room for it.</p>
 			{/if}
 		</div>
 		<p class="border-t border-line px-6 py-3 text-meta text-muted">

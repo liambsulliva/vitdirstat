@@ -53,10 +53,7 @@
 				</button>
 			{/if}
 			{#if isTooBig}
-				<p class="text-meta">
-					<span class="font-bold">Not enough room.</span>
-					{device.device} has {formatSize(device.free)} free.
-				</p>
+				<p class="text-meta font-bold">{device.device} doesn't have room for it.</p>
 			{/if}
 		</div>
 		<p class="border-t border-line px-6 py-3 text-meta text-muted">

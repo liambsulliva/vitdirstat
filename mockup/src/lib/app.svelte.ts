@@ -962,7 +962,7 @@ class App {
 				clearInterval(this.jobTimer);
 				o.stage = {
 					state: 'failed',
-					reason: 'The promoter refused it (error 0x80870004). Nothing was removed.'
+					reason: 'The promoter refused it with error 0x80870004, so nothing was removed.'
 				};
 				return;
 			}
@@ -980,7 +980,7 @@ class App {
 		this.marks.library.clear();
 		this.overlays = [];
 		this.refresh();
-		this.say(`Uninstalled ${o.name}. Freed ${formatSize(freed)}.`);
+		this.say(`Uninstalled ${o.name} and freed ${formatSize(freed)}.`);
 	}
 
 	// Hold to confirm
@@ -1594,8 +1594,8 @@ class App {
 		this.refresh();
 		const reason = j.isCancelled
 			? j.op === 'install'
-				? 'Stopped. Nothing was installed.'
-				: 'Stopped. The part already written was removed.'
+				? 'Stopped before anything was installed.'
+				: 'Stopped and removed the part already written.'
 			: j.failed.length > 0
 				? FAIL_REASON[j.op]
 				: undefined;
@@ -1605,7 +1605,7 @@ class App {
 		}
 		this.overlays = [];
 		const name = j.items[0]?.name ?? '';
-		if (j.op === 'install') this.say(`Installed ${name}. Its bubble is on the home screen.`);
+		if (j.op === 'install') this.say(`Installed ${name}.`);
 		else this.say(`Extracted to ${j.dest}${j.dest.endsWith(':') ? '' : '/'}${name}.`);
 	}
 
