@@ -601,3 +601,16 @@ fn the_unfinished_move_asks_in_the_same_modal() {
     assert!(app.take_requests().iter().any(|r| matches!(r, Request::Recover(false))));
     assert!(field(&app.trace(&tree), "ops").starts_with("Progress"));
 }
+
+#[test]
+fn opening_a_modal_from_a_list_asks_for_a_compose() {
+    // Device run 1: × on the Marked view's Delete row opened the confirm,
+    // but only the list was redrawn, so the modal never appeared.
+    let (_card, tree, mut app) = setup("compose");
+    select(&mut app, &tree, "ux0:video/clip.mp4");
+    press(&mut app, &tree, &[Button::Mark, Button::View, Button::View]);
+    assert_eq!(field(&app.trace(&tree), "mode"), "Marked");
+    press(&mut app, &tree, &[Button::Down]);
+    assert!(app.press(Button::Open, &tree), "the press that opens the confirm must ask for a relayout");
+    assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:1");
+}

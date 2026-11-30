@@ -567,6 +567,14 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        // A file operation modal that this press opened needs a full
+        // compose to appear; the press's own redraw covers only the list.
+        let was_open = self.ops_open();
+        let changed = self.press_on(button, tree);
+        changed || (!was_open && self.ops_open())
+    }
+
+    fn press_on(&mut self, button: Button, tree: &Tree) -> bool {
         self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::press(self, button);
@@ -645,6 +653,12 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        let was_open = self.ops_open();
+        let changed = self.tap_on(x, y, tree);
+        changed || (!was_open && self.ops_open())
+    }
+
+    fn tap_on(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
         self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::tap(self, x, y);

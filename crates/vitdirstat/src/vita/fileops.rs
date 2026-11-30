@@ -161,7 +161,8 @@ impl FileOps {
             out.redraw = true;
         }
         if let Some((op, summary, folders)) = done {
-            log!("job done: {}. {}", summary.title, summary.lead);
+            // The toast lasts 4 s; the line keeps it for the device tests.
+            log!("job done: {}. {} toast={:?}", summary.title, summary.lead, if summary.keeps_open { "" } else { summary.toast.as_str() });
             app.job_done(op, summary);
             if !folders.is_empty() {
                 log!("rescan {} after a file operation", folders.join(", "));
