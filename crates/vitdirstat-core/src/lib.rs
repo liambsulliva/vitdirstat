@@ -23,6 +23,7 @@ pub mod snapshot;
 pub mod source;
 pub mod text;
 pub mod tree;
+pub mod uninstall;
 pub mod viewer;
 
 #[cfg(test)]

@@ -193,6 +193,14 @@ fn audio_thread(mut player: audio::Player, state: Arc<AudioState>) {
 enum Answer {
     Unpacked(Result<u64, String>),
     Install(Result<ui::InstallInfo, String>),
+    Title(Option<vitdirstat_core::owner::Title>),
+}
+
+/// An uninstall running off the frame loop, and its step for the modal.
+struct Uninstalling {
+    work: crate::background::Background<Result<(), String>>,
+    step: Arc<std::sync::atomic::AtomicU8>,
+    shown: u8,
 }
 
 /// Unpacked bytes of an archive, from its index. Runs off the frame loop;
@@ -227,6 +235,7 @@ pub struct Io {
     pub typing: bool,
     /// A confirm's reading, running off the frame loop.
     measuring: Option<crate::background::Background<Answer>>,
+    uninstalling: Option<Uninstalling>,
     /// Requests from this frame's input, run at the start of the next one,
     /// so the press itself only draws "Opening…" and stays quick.
     pending: Vec<Request>,
@@ -310,6 +319,24 @@ impl Io {
                 })
                 .map_err(|e| log!("can't start reading the package: {e}"))
                 .ok();
+            }
+            Request::UninstallInfo { title_id } => {
+                self.measuring = crate::background::Background::start("measure", move |_| {
+                    Answer::Title(super::install::title(&title_id))
+                })
+                .map_err(|e| log!("can't start reading the title: {e}"))
+                .ok();
+            }
+            Request::Uninstall { title_id, paths } => {
+                let step = Arc::new(std::sync::atomic::AtomicU8::new(0));
+                let s = Arc::clone(&step);
+                let dry = std::fs::read_to_string(super::TRACE_FLAG).is_ok_and(|t| t.contains("dry"));
+                match crate::background::Background::start("uninstall", move |_| {
+                    super::install::uninstall(&title_id, &paths, &s, dry)
+                }) {
+                    Ok(work) => self.uninstalling = Some(Uninstalling { work, step, shown: 0 }),
+                    Err(e) => ui::uninstall_ended(app, Err(format!("The uninstall couldn't start: {e}."))),
+                }
             }
             Request::StopMeasure => {
                 if let Some(m) = self.measuring.take() {
@@ -455,6 +482,18 @@ impl Io {
             match answer {
                 Answer::Unpacked(r) => ui::set_unpacked(app, r),
                 Answer::Install(r) => ui::set_install_info(app, r),
+                Answer::Title(t) => ui::set_uninstall_title(app, t),
+            }
+        }
+        if let Some(u) = self.uninstalling.as_mut() {
+            let step = u.step.load(Ordering::Acquire);
+            if step != u.shown {
+                u.shown = step;
+                ui::set_uninstall_step(app, step);
+            }
+            if let Some(result) = u.work.take() {
+                self.uninstalling = None;
+                ui::uninstall_ended(app, result);
             }
         }
         let Some(a) = &self.audio else { return };

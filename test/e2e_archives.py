@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""End-to-end tests of Extract here, Extract to… and Install on a real Vita.
+"""End-to-end tests of Extract here, Extract to…, Install and Uninstall on a
+real Vita.
 
-Every flow runs up to its confirm or destination screen, is checked and
-captured, then cancelled with ○. Nothing is extracted or installed: the
-real effects are proven by host tests in a temporary folder
-(`cargo test -p vitdirstat-core archive`). The suite lists the archive's
+Every flow runs up to its modal or destination screen, is checked and
+captured, then cancelled with ○. Nothing is extracted, installed or
+uninstalled: Uninstall's × never reaches its hold bar, and the suite runs
+the app dry besides. The real effects are proven by host tests in a
+temporary folder (`cargo test -p vitdirstat-core archive`). The suite lists the archive's
 folder and the app's staging folder before and after to show nothing
 changed.
 
-The archive and the VPK are files already on the card, found in the app's
+The archive, the VPK and the installed app are already on the card, found in the app's
 own scan cache (read once over FTP) and reached through the device tabs
 and Largest lists. A kind the card has none of is skipped. Their names are
 never written into the repo.
@@ -73,6 +75,22 @@ def section(s, h, log):
 
 ARCHIVE = r"\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2)$"
 VPK = r"\.vpk$"
+# An installed app's param.sfo: the walk reaches files, and Uninstall is
+# offered on anything inside the app's folder.
+APP_SFO = r"^param\.sfo$"
+NOT_AN_APP = re.compile(r"^(?!ux0:app/[^/]+/sce_sys/param\.sfo$)", re.I)
+
+
+def ticked(state):
+    """The ticked rows in Uninstall's trace, "Uninstall:ABCD00001 index=2
+    ticked=Base app,Update"."""
+    m = re.search(r"ticked=(.*)$", state.get("confirm") or "")
+    return m.group(1) if m else None
+
+
+def index(state):
+    m = re.search(r"index=(\d+)", state.get("confirm") or "")
+    return int(m.group(1)) if m else None
 
 
 def folder_of(path):
@@ -123,10 +141,33 @@ def _section(s, h, log):
     else:
         ev.skip_or_fail(s, vpk, "VPK")
 
+    app = ev.reach(s, h, log, cards, APP_SFO, skip=NOT_AN_APP)
+    if app:
+        if to_row(s, h, log, "Uninstall"):
+            s.step("× opens the Uninstall checklist", lambda: h.press("cross"), menu="closed",
+                   confirm=lambda v: (v or "").startswith("Uninstall:"))
+            s.shot("uninstall-confirm")
+            bar = index(s.state)
+            s.check("the hold bar has the focus first", bar is not None and bar > 0, s.state.get("confirm", ""))
+            if bar:
+                # ↑ before any ×: × on the hold bar would start the hold.
+                s.step("↑ moves to the last row", lambda: h.press("up"), confirm=lambda v: index({"confirm": v}) == bar - 1)
+                if index(s.state) == bar - 1:
+                    was = ticked(s.state)
+                    locked = bar == 1
+                    s.step("× ticks or unticks it" if not locked else "× leaves the base app ticked",
+                           lambda: h.press("cross"),
+                           confirm=lambda v: (ticked({"confirm": v}) == was) == locked)
+            s.step("○ cancels it", lambda: h.press("circle"), confirm=None)
+        else:
+            s.fail("the menu offers Uninstall", s.state.get("menu"))
+    else:
+        ev.skip_or_fail(s, app, "installed app")
+
     after = {f: ls(f) for f in before}
     s.check("nothing on the card changed", after == before, "a listing changed")
     lines = log.lines()
-    s.check("no job started", not any(re.search(r"(Extract|Install) job \d+ ended", l) for l in lines), "a job ran")
+    s.check("no job started", not any(re.search(r"(Extract|Install) job \d+ ended|\] uninstall", l) for l in lines), "a job ran")
     s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
 
 

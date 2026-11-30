@@ -616,6 +616,14 @@ class ArchiveSectionTests(unittest.TestCase):
         ea.back_out(s, h, log)
         self.assertEqual(s.failed, ["the picker closed without extracting"])
 
+    def test_uninstalls_trace_reads_back(self):
+        st = {"confirm": "Uninstall:ABCD00001 index=3 ticked=Base app,Update"}
+        self.assertEqual(ea.index(st), 3)
+        self.assertEqual(ea.ticked(st), "Base app,Update")
+        self.assertIsNone(ea.index({"confirm": None}))
+        self.assertTrue(ea.NOT_AN_APP.search("ux0:data/x/sce_sys/param.sfo"))
+        self.assertIsNone(ea.NOT_AN_APP.search("ux0:app/ABCD00001/sce_sys/param.sfo"))
+
     def test_a_vpk_is_reached_and_its_install_confirm_opens(self):
         cards = {"ux0": card(UX0)}
         app = CardApp(cards)

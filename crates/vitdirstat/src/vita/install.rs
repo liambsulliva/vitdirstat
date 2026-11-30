@@ -1,7 +1,8 @@
 //! Installing a VPK or an app folder: what the confirm screen shows, the
 //! producer that stages it, and the promoter call that puts it in ux0:app.
 //! The promoter moves the staged folder into place, so nothing is left in
-//! staging when it succeeds.
+//! staging when it succeeds. Uninstalling goes through the promoter too,
+//! so LiveArea stays in step with the card.
 
 use std::io::Read;
 
@@ -150,7 +151,7 @@ impl Producer for Installer {
                 return Ok(());
             }
             Resume::Lost => {
-                return Err(Failure::new(&item.src, "The install stopped partway, and the app isn't in ux0:app. Install it again."));
+                return Err(Failure::new(&item.src, "The install stopped partway, so install it again."));
             }
         }
         if fs.stat(&join(staged, HEAD_BIN)).is_err() {
@@ -176,16 +177,15 @@ fn write_head_bin(fs: &mut dyn Fs, staged: &str) -> Result<(), String> {
     f.write_all(&head).map_err(|e| e.to_string())
 }
 
-/// Hands a staged app folder to the system's promoter, which moves it to
-/// ux0:app and adds its LiveArea bubble. The order (PAF, then the promoter
-/// module, Init, PromotePkgWithRif, Exit) is the one pkgj (BSD-2) uses.
-fn promote(staged: &str) -> Result<(), String> {
+/// Runs `call` with PAF and the promoter loaded and started, then unloads
+/// them. The order (PAF, then the promoter module, Init, the call, Exit) is
+/// the one pkgj (BSD-2) uses.
+fn with_promoter(call: impl FnOnce() -> i32) -> Result<(), String> {
     use vitasdk_sys::{
         SCE_SYSMODULE_INTERNAL_PAF, SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL, scePromoterUtilityExit, scePromoterUtilityInit,
-        scePromoterUtilityPromotePkgWithRif, sceSysmoduleLoadModuleInternal, sceSysmoduleLoadModuleInternalWithArg,
-        sceSysmoduleUnloadModuleInternal, sceSysmoduleUnloadModuleInternalWithArg,
+        sceSysmoduleLoadModuleInternal, sceSysmoduleLoadModuleInternalWithArg, sceSysmoduleUnloadModuleInternal,
+        sceSysmoduleUnloadModuleInternalWithArg,
     };
-    let path = std::ffi::CString::new(staged).map_err(|_| "Bad path.".to_string())?;
     let mut paf_args: [u32; 5] = [0x40_0000, 0xEA60, 0x4_0000, 0, 0];
     // SAFETY: plain module loads and calls in the documented order; the
     // arguments live until the calls return.
@@ -197,17 +197,17 @@ fn promote(staged: &str) -> Result<(), String> {
             std::ptr::null(),
         );
         if r < 0 {
-            return Err(format!("The system's PAF module didn't load ({:#010x}).", r as u32));
+            return Err(format!("The system's PAF module didn't load, with error {:#010x}.", r as u32));
         }
         let r = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
         let out = if r < 0 {
-            Err(format!("The promoter didn't load ({:#010x}).", r as u32))
+            Err(format!("The promoter didn't load, with error {:#010x}.", r as u32))
         } else {
             let r = scePromoterUtilityInit();
             let out = if r < 0 {
-                Err(format!("The promoter didn't start ({:#010x}).", r as u32))
+                Err(format!("The promoter didn't start, with error {:#010x}.", r as u32))
             } else {
-                let r = scePromoterUtilityPromotePkgWithRif(path.as_ptr(), 1);
+                let r = call();
                 scePromoterUtilityExit();
                 if r < 0 { Err(promote_error(r as u32)) } else { Ok(()) }
             };
@@ -219,12 +219,78 @@ fn promote(staged: &str) -> Result<(), String> {
     }
 }
 
+/// Hands a staged app folder to the system's promoter, which moves it to
+/// ux0:app and adds its LiveArea bubble.
+fn promote(staged: &str) -> Result<(), String> {
+    let path = std::ffi::CString::new(staged).map_err(|_| "Bad path.".to_string())?;
+    // SAFETY: the path lives until the call returns.
+    with_promoter(|| unsafe { vitasdk_sys::scePromoterUtilityPromotePkgWithRif(path.as_ptr(), 1) })
+}
+
+/// The modal's one line for a promoter error.
 fn promote_error(code: u32) -> String {
-    let why = match code {
-        0x8010_111C => "head.bin is missing",
-        0x8010_1104 => "the app database has a bad entry for it",
-        0x8010_113D => "its LiveArea pictures aren't in the format the system wants",
-        _ => "the system refused it",
-    };
-    format!("Not installed: {why} ({code:#010x}).")
+    match code {
+        0x8010_111C => "The promoter refused it because head.bin is missing.".into(),
+        0x8010_1104 => "The promoter refused it over a bad app database entry.".into(),
+        0x8010_113D => "The promoter refused its LiveArea pictures.".into(),
+        _ => format!("The promoter refused it with error {code:#010x}."),
+    }
+}
+
+/// The title in `ux0:app/<title_id>`, from its param.sfo, for the
+/// Uninstall modal's heading and save folders.
+pub fn title(title_id: &str) -> Option<vitdirstat_core::owner::Title> {
+    let bytes = read_all(&format!("ux0:app/{title_id}/{SFO}"), MAX_SFO)?;
+    let sfo = Sfo::parse(&bytes).ok()?;
+    vitdirstat_core::owner::Title::from_sfo(&sfo, Default::default())
+}
+
+/// Uninstalls `title_id`: closes any other app that's running, removes
+/// `paths` (the update, DLC, mods, data and saves the person ticked), then
+/// has the promoter remove the app folder and its LiveArea bubble.
+/// `step` follows along for the modal. A dry run walks the steps and
+/// changes nothing.
+pub fn uninstall(title_id: &str, paths: &[String], step: &std::sync::atomic::AtomicU8, dry: bool) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let tid = std::ffi::CString::new(title_id).map_err(|_| "Bad title ID.".to_string())?;
+    if dry {
+        log!("uninstall: dry run for {title_id}, removing nothing ({} folders ticked)", paths.len());
+        for s in 0..3 {
+            step.store(s, Ordering::Release);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        return Ok(());
+    }
+    // SAFETY: a plain call with no arguments.
+    let r = unsafe { vitasdk_sys::sceAppMgrDestroyOtherApp() };
+    log!("uninstall {title_id}: closed other apps ({r:#010x})");
+    step.store(1, Ordering::Release);
+    for path in paths {
+        match vitdirstat_core::fileop::remove_all(&mut VitaCard, path) {
+            Ok(()) => log!("uninstall {title_id}: removed {path}"),
+            Err(e) if e.is_not_found() => {}
+            Err(e) => {
+                log!("uninstall {title_id}: {path}: {}", e.describe());
+                return Err(format!("{} couldn't be removed, so the app is still installed.", file_name_of(path)));
+            }
+        }
+    }
+    step.store(2, Ordering::Release);
+    // SAFETY: the title ID lives until the call returns.
+    with_promoter(|| unsafe { vitasdk_sys::scePromoterUtilityDeletePkg(tid.as_ptr()) })?;
+    // What the promoter left, for the hardware test the spec asks for.
+    let left: Vec<String> = ["app", "patch", "addcont", "appmeta", "license/app"]
+        .iter()
+        .map(|d| format!("ux0:{d}/{title_id}"))
+        .filter(|p| VitaCard.stat(p).is_ok())
+        .collect();
+    log!("uninstall {title_id}: done; left {}", if left.is_empty() { "nothing".into() } else { left.join(", ") });
+    if left.iter().any(|p| p.starts_with("ux0:app/")) {
+        return Err("The promoter left its app folder in place.".into());
+    }
+    Ok(())
+}
+
+fn file_name_of(path: &str) -> &str {
+    path.rsplit(['/', ':']).find(|s| !s.is_empty()).unwrap_or(path)
 }

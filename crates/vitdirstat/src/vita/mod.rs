@@ -650,6 +650,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         if app.ops_open() && with_app_tree(devices, open, &combined, &mut app, |app, tree| app.tick(tree)) {
             needs_layout = true;
         }
+        // Uninstall's hold bar, which fills while × is down.
+        if app.tick_modal() {
+            needs_layout = true;
+        }
 
         needs_layout |= conn.tick(&mut app);
         // Messages from background work and failed saves, one at a time.

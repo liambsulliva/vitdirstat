@@ -1,0 +1,176 @@
+//! The Uninstall checklist: every folder a title owns, grouped the way the
+//! mockup's `openUninstall` groups them. The base app always goes; data
+//! folders start ticked only on a sure match, and saves start unticked.
+
+use crate::owner::{Attribution, Part, SURE, TitleTable, attribute};
+use crate::rules::DataEntry;
+use crate::tree::{Metric, NodeId, Tree};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub label: String,
+    /// The folder's path, or "2 folders" for a group.
+    pub detail: String,
+    pub size: u64,
+    pub paths: Vec<String>,
+    pub checked: bool,
+    /// The base app, which always goes.
+    pub locked: bool,
+    /// How sure a data folder's match is, out of 100.
+    pub confidence: Option<u8>,
+}
+
+impl Row {
+    /// The muted line under the label, as the mockup writes it.
+    pub fn line(&self) -> String {
+        match self.confidence {
+            None => self.detail.clone(),
+            Some(c) if c >= 100 => format!("{}, sure match", self.detail),
+            Some(c) => format!("{}, likely match, {c}%", self.detail),
+        }
+    }
+}
+
+const ORDER: [&str; 7] = ["Base app", "Update", "DLC", "rePatch", "reAddcont", "Data folder", "Saves"];
+
+fn label(part: Part, path: &str) -> Option<&'static str> {
+    Some(match part {
+        Part::Base => "Base app",
+        Part::Update => "Update",
+        Part::Dlc => "DLC",
+        Part::Mod if path.to_ascii_lowercase().contains("readdcont") => "reAddcont",
+        Part::Mod => "rePatch",
+        Part::Data => "Data folder",
+        Part::Saves => "Saves",
+        Part::Meta | Part::Licence | Part::Cache => return None,
+    })
+}
+
+/// The checklist for `title_id`. Ownership is decided by path, so only
+/// the first few levels below each device are looked at.
+pub fn checklist(tree: &Tree, titles: &TitleTable, data: &[DataEntry], title_id: &str, metric: Metric) -> Vec<Row> {
+    let mut found: Vec<(NodeId, Attribution)> = Vec::new();
+    let roots: Vec<NodeId> =
+        if tree.name(tree.root()).is_empty() { tree.children(tree.root()).collect() } else { vec![tree.root()] };
+    let mut stack: Vec<(NodeId, u8)> = roots.into_iter().map(|r| (r, 0)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        if depth > 0 {
+            if let Some(a) = attribute(&tree.path(id), titles, data) {
+                if a.title_id.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(title_id)) {
+                    found.push((id, a));
+                    continue;
+                }
+            }
+        }
+        if depth < 4 && tree.node(id).is_dir() {
+            stack.extend(tree.children(id).filter(|&c| tree.node(c).is_dir()).map(|c| (c, depth + 1)));
+        }
+    }
+    let mut rows: Vec<(String, Row)> = Vec::new();
+    for (id, a) in found {
+        let path = tree.path(id);
+        let Some(label) = label(a.part, &path) else { continue };
+        let key = if a.part == Part::Data { format!("data:{path}") } else { label.to_string() };
+        let size = tree.node(id).measure(metric);
+        match rows.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, row)) => {
+                row.paths.push(path);
+                row.detail = format!("{} folders", row.paths.len());
+                row.size += size;
+            }
+            None => rows.push((
+                key,
+                Row {
+                    label: label.to_string(),
+                    detail: path.clone(),
+                    size,
+                    paths: vec![path],
+                    checked: a.part != Part::Saves && (a.part != Part::Data || a.confidence >= SURE),
+                    locked: a.part == Part::Base,
+                    confidence: (a.part == Part::Data).then_some(a.confidence),
+                },
+            )),
+        }
+    }
+    let mut rows: Vec<Row> = rows.into_iter().map(|(_, r)| r).collect();
+    rows.sort_by_key(|r| ORDER.iter().position(|l| *l == r.label));
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::owner::{OwnerKind, Title};
+
+    fn tree() -> Tree {
+        let mut t = Tree::new("ux0:", 0);
+        let ux0 = t.root();
+        let app = t.add_dir(ux0, "app");
+        let base = t.add_dir(app, "PCSE00120");
+        t.add_file(base, "eboot.bin", 3000);
+        let other = t.add_dir(app, "VITASHELL");
+        t.add_file(other, "eboot.bin", 5);
+        let patch = t.add_dir(ux0, "patch");
+        let up = t.add_dir(patch, "PCSE00120");
+        t.add_file(up, "eboot.bin", 200);
+        let rep = t.add_dir(ux0, "rePatch");
+        let rp = t.add_dir(rep, "PCSE00120");
+        t.add_file(rp, "mod.bin", 40);
+        let user = t.add_dir(ux0, "user");
+        let u0 = t.add_dir(user, "00");
+        let sd = t.add_dir(u0, "savedata");
+        let save = t.add_dir(sd, "PCSE00120");
+        t.add_file(save, "sce_sys.bin", 7);
+        t
+    }
+
+    fn table() -> TitleTable {
+        let mut t = TitleTable::default();
+        t.insert(Title {
+            id: "PCSE00120".into(),
+            name: "Persona 4 Golden".into(),
+            kind: OwnerKind::Retail,
+            sfo_category: Some("gd".into()),
+            save_dirs: vec!["PCSE00120".into()],
+        });
+        t
+    }
+
+    #[test]
+    fn rows_come_in_the_mockups_order_with_their_defaults() {
+        let rows = checklist(&tree(), &table(), &[], "PCSE00120", Metric::Logical);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Base app", "Update", "rePatch", "Saves"]);
+        assert!(rows[0].locked && rows[0].checked, "the base app always goes");
+        assert_eq!(rows[0].paths, ["ux0:app/PCSE00120"]);
+        assert_eq!(rows[0].size, 3000);
+        assert!(rows[1].checked && !rows[1].locked);
+        assert!(!rows[3].checked, "saves start unticked");
+        assert_eq!(rows[3].detail, "ux0:user/00/savedata/PCSE00120");
+    }
+
+    #[test]
+    fn another_titles_folders_stay_out() {
+        let rows = checklist(&tree(), &table(), &[], "VITASHELL", Metric::Logical);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].paths, ["ux0:app/VITASHELL"]);
+    }
+
+    #[test]
+    fn a_data_folders_line_says_how_sure_the_match_is() {
+        let mut r = Row {
+            label: "Data folder".into(),
+            detail: "ux0:data/p4g".into(),
+            size: 1,
+            paths: vec![],
+            checked: true,
+            locked: false,
+            confidence: Some(100),
+        };
+        assert_eq!(r.line(), "ux0:data/p4g, sure match");
+        r.confidence = Some(62);
+        assert_eq!(r.line(), "ux0:data/p4g, likely match, 62%");
+        r.confidence = None;
+        assert_eq!(r.line(), "ux0:data/p4g");
+    }
+}

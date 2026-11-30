@@ -18,7 +18,7 @@ use super::{App, Button};
 
 // The frontend answers the confirms through these.
 #[cfg_attr(not(target_os = "vita"), allow(unused_imports))]
-pub use super::files::{InstallInfo, set_install_info, set_unpacked};
+pub use super::files::{InstallInfo, set_install_info, set_uninstall_step, set_uninstall_title, set_unpacked, uninstall_ended};
 
 pub const TOP: i32 = 56;
 pub const BOTTOM: i32 = SCREEN_H as i32 - 41;
@@ -50,6 +50,11 @@ pub enum Request {
     InstallInfo { path: String, size: u64 },
     /// The confirm closed before its reading finished: stop it.
     StopMeasure,
+    /// Read the title's param.sfo for the Uninstall modal's heading.
+    UninstallInfo { title_id: String },
+    /// Close the app, remove `paths`, then have the promoter remove the
+    /// title's app folder and LiveArea bubble.
+    Uninstall { title_id: String, paths: Vec<String> },
     /// Play (true) or pause, or seek by seconds. The viewer shows the new
     /// state at once, so the frame that took the press draws and traces it.
     AudioPlay(bool),
@@ -99,15 +104,19 @@ pub const HEX_ROWS: u64 = ROWS as u64;
 #[derive(Default)]
 pub struct Viewers {
     pub open: Option<Viewer>,
-    /// The Extract here or Install confirm, over the map.
+    /// The Extract here, Install or Uninstall modal, over the map.
     pub confirm: Option<super::files::Confirm>,
+    pub stage: super::files::Stage,
+    /// Where the modal drew what a finger can press.
+    pub hits: Vec<(vitdirstat_core::Rect, super::files::Hit)>,
 }
 
 impl Viewers {
     /// ` viewer="..."` for the trace line, or nothing while none is open.
     pub fn trace(&self) -> String {
         let viewer = self.open.as_ref().map(|v| format!(" viewer={:?}", v.trace())).unwrap_or_default();
-        let confirm = self.confirm.as_ref().map(|c| format!(" confirm={:?}", c.trace())).unwrap_or_default();
+        let confirm =
+            self.confirm.as_ref().map(|c| format!(" confirm={:?}", c.trace() + &self.stage.trace())).unwrap_or_default();
         viewer + &confirm
     }
 
@@ -288,9 +297,7 @@ pub fn press(app: &mut App, button: Button) -> bool {
 /// a tap on the footer's ○ closes.
 pub fn tap(app: &mut App, x: i32, y: i32) -> bool {
     if app.viewers.confirm.is_some() {
-        // Outside the panel cancels, as the mockup's backdrop does.
-        let inside = app.panel.is_some_and(|p| p.contains(x, y));
-        return if inside { false } else { super::files::press_confirm(app, Button::Back) };
+        return super::files::tap_confirm(app, x, y);
     }
     if app.viewers.open.is_none() {
         return false;
