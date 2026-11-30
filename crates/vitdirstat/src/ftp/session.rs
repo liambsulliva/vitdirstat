@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 
 use super::command::{self, Command};
 use super::vfs::{self, Denied, Policy};
-use super::{Ctx, FtpEntry, PASSIVE_PORTS};
+use super::{Ctx, FtpEntry, MISSES_PER_LOCK, PASSIVE_PORTS, Slot};
 use crate::log::log;
 use crate::usb::lock;
 
 /// How often a blocked read looks at the stop flag.
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_LIMIT: Duration = Duration::from_secs(300);
+/// A connection that hasn't signed in gets this long, so idle strangers
+/// don't sit in slots.
+const UNSIGNED_IDLE_LIMIT: Duration = Duration::from_secs(30);
 const DATA_ACCEPT_LIMIT: Duration = Duration::from_secs(15);
 /// A transfer that moves nothing for this long fails.
 const DATA_STALL_LIMIT: Duration = Duration::from_secs(30);
@@ -24,13 +27,14 @@ const CHUNK: usize = 64 * 1024;
 const MAX_WRONG_PINS: u32 = 5;
 const WRONG_PIN_DELAY: Duration = Duration::from_secs(1);
 
-pub(crate) fn run(stream: TcpStream, peer: SocketAddr, ctx: &Ctx) {
+pub(crate) fn run(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, slot: &Slot) {
     let _ = stream.set_read_timeout(Some(POLL));
     let _ = stream.set_write_timeout(Some(DATA_STALL_LIMIT));
     let local = stream.local_addr().ok();
     let Ok(writer) = stream.try_clone() else { return };
     let mut s = Session {
         ctx,
+        slot,
         out: writer,
         cwd: "/".into(),
         authed: false,
@@ -45,7 +49,9 @@ pub(crate) fn run(stream: TcpStream, peer: SocketAddr, ctx: &Ctx) {
         return;
     }
     let mut reader = BufReader::new(stream);
-    while let Some(line) = read_line(&mut reader, ctx) {
+    loop {
+        let idle = if s.authed { IDLE_LIMIT } else { UNSIGNED_IDLE_LIMIT };
+        let Some(line) = read_line(&mut reader, ctx, slot, idle) else { break };
         if line.is_empty() {
             continue;
         }
@@ -59,9 +65,9 @@ pub(crate) fn run(stream: TcpStream, peer: SocketAddr, ctx: &Ctx) {
 
 /// One line without its line ending, or `None` on a closed connection, the
 /// idle limit, the server stopping or a line over [`MAX_LINE`].
-fn read_line<R: BufRead>(reader: &mut R, ctx: &Ctx) -> Option<String> {
+fn read_line<R: BufRead>(reader: &mut R, ctx: &Ctx, slot: &Slot, idle: Duration) -> Option<String> {
     let mut buf = Vec::new();
-    let deadline = Instant::now() + IDLE_LIMIT;
+    let deadline = Instant::now() + idle;
     loop {
         let budget = (MAX_LINE + 1).saturating_sub(buf.len()) as u64;
         match (&mut *reader).take(budget).read_until(b'\n', &mut buf) {
@@ -75,7 +81,7 @@ fn read_line<R: BufRead>(reader: &mut R, ctx: &Ctx) -> Option<String> {
             }
             Ok(_) => {}
             Err(e) if is_timeout(&e) => {
-                if ctx.shutdown.load(Ordering::Acquire) || Instant::now() >= deadline {
+                if ctx.shutdown.load(Ordering::Acquire) || slot.evict.load(Ordering::Acquire) || Instant::now() >= deadline {
                     return None;
                 }
             }
@@ -90,6 +96,7 @@ fn is_timeout(e: &io::Error) -> bool {
 
 struct Session<'a> {
     ctx: &'a Ctx,
+    slot: &'a Slot,
     out: TcpStream,
     cwd: String,
     authed: bool,
@@ -160,24 +167,43 @@ impl Session<'_> {
     }
 
     fn sign_in(&mut self, given: &str) -> Flow {
-        let ok = match &self.ctx.cfg.pin {
-            None => true,
-            Some(pin) => same(pin.as_bytes(), given.as_bytes()),
-        };
-        if ok {
-            self.authed = true;
-            self.reply(230, "Signed in.")?;
-            return Ok(true);
+        let Some(pin) = &self.ctx.cfg.pin else { return self.signed_in() };
+        let now = Instant::now();
+        let locked = self.ctx.sign_ins.lock().unwrap_or_else(|e| e.into_inner()).locked_for(now);
+        if let Some(wait) = locked {
+            // Even the right PIN waits, or the lock would only slow guesses.
+            self.reply(421, &format!("Too many wrong PINs. Try again in {} s.", wait.as_secs().max(1)))?;
+            return Ok(false);
+        }
+        if same(pin.as_bytes(), given.as_bytes()) {
+            return self.signed_in();
         }
         self.wrong_pins += 1;
-        log!("ftp wrong PIN ({} on this connection)", self.wrong_pins);
+        let misses = {
+            let mut s = self.ctx.sign_ins.lock().unwrap_or_else(|e| e.into_inner());
+            s.miss(now);
+            s.misses
+        };
+        log!("ftp wrong PIN ({misses} in all)");
         thread::sleep(WRONG_PIN_DELAY);
-        if self.wrong_pins >= MAX_WRONG_PINS {
+        if self.wrong_pins >= MAX_WRONG_PINS || misses % MISSES_PER_LOCK == 0 {
             self.reply(421, "Too many wrong PINs.")?;
             return Ok(false);
         }
         self.reply(530, "Wrong PIN.")?;
         Ok(true)
+    }
+
+    fn signed_in(&mut self) -> Flow {
+        self.authed = true;
+        self.slot.signed_in.store(true, Ordering::Release);
+        self.reply(230, "Signed in.")?;
+        Ok(true)
+    }
+
+    /// Keeps USB mode off `real`'s device while a command works on it.
+    fn hold(&self, real: &str) -> Result<lock::Hold, Denied> {
+        lock::hold(real).map_err(|b| Denied::Usb(b.device))
     }
 
     /// The Vita path for `arg`, or the reply to send instead.
@@ -211,6 +237,10 @@ impl Session<'_> {
             return self.reply(250, "OK.");
         }
         let Some(real) = vfs::to_real(&vpath) else { return self.deny(Denied::NotFound) };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
         if let Err(d) = self.policy().read(&real) {
             return self.deny(d);
         }
@@ -255,8 +285,10 @@ impl Session<'_> {
             match listener.accept() {
                 Ok((stream, from)) if from.ip() == self.peer => {
                     let _ = stream.set_nonblocking(false);
+                    // Short timeouts both ways, so a stalled transfer still
+                    // looks at the stop flag and USB mode's claim.
                     let _ = stream.set_read_timeout(Some(POLL));
-                    let _ = stream.set_write_timeout(Some(DATA_STALL_LIMIT));
+                    let _ = stream.set_write_timeout(Some(POLL));
                     return Ok(stream);
                 }
                 Ok(_) => return Err("Data connection from another address."),
@@ -278,6 +310,10 @@ impl Session<'_> {
             self.policy().listed().into_iter().map(|d| FtpEntry { name: d, size: 0, is_dir: true }).collect()
         } else {
             let Some(real) = vfs::to_real(&vpath) else { return self.deny(Denied::NotFound) };
+            let _hold = match self.hold(&real) {
+                Ok(h) => h,
+                Err(d) => return self.deny(d),
+            };
             if let Err(d) = self.policy().read(&real) {
                 return self.deny(d);
             }
@@ -299,7 +335,7 @@ impl Session<'_> {
         self.reply(150, "Sending the listing.")?;
         match self.data() {
             Ok(mut d) => {
-                let sent = d.write_all(body.as_bytes()).and_then(|_| d.flush());
+                let sent = send(&mut d, body.as_bytes(), self.ctx, None, &mut Instant::now()).and_then(|_| d.flush());
                 drop(d);
                 match sent {
                     Ok(()) => self.reply(226, "Done."),
@@ -313,6 +349,10 @@ impl Session<'_> {
     fn size(&mut self, arg: &str) -> io::Result<()> {
         let (_, real) = match self.target(arg) {
             Ok(t) => t,
+            Err(d) => return self.deny(d),
+        };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
             Err(d) => return self.deny(d),
         };
         if let Err(d) = self.policy().read(&real) {
@@ -329,18 +369,16 @@ impl Session<'_> {
             Ok(t) => t,
             Err(d) => return self.deny(d),
         };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
         if let Err(d) = self.policy().read(&real) {
             return self.deny(d);
         }
         if !self.lookup(&real).is_some_and(|e| !e.is_dir) {
             return self.deny(Denied::NotFound);
         }
-        // USB mode waits for the transfer, or fails, rather than take the
-        // device from under an open file.
-        let _hold = match lock::hold(&real) {
-            Ok(h) => h,
-            Err(b) => return self.deny(Denied::Usb(b.device)),
-        };
         let mut file = match self.ctx.fs.open(&real) {
             Ok(f) => f,
             Err(_) => return self.deny(Denied::NotFound),
@@ -351,7 +389,7 @@ impl Session<'_> {
             Err(why) => return self.reply(425, why),
         };
         self.ctx.stats.transfers.fetch_add(1, Ordering::AcqRel);
-        let result = pump(&mut *file, &mut data, self.ctx);
+        let result = pump(&mut *file, &mut data, self.ctx, &real);
         self.ctx.stats.transfers.fetch_sub(1, Ordering::AcqRel);
         drop(data);
         match result {
@@ -368,6 +406,10 @@ impl Session<'_> {
             Ok(t) => t,
             Err(d) => return self.deny(d),
         };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
         let existing = self.lookup(&real);
         let allowed = match &existing {
             Some(e) if e.is_dir => Err(Denied::NotFound),
@@ -379,10 +421,6 @@ impl Session<'_> {
         }
         // The upload lands under a temporary name next to the target, so a
         // dropped connection never leaves a partial file under the real name.
-        let _hold = match lock::hold(&real) {
-            Ok(h) => h,
-            Err(b) => return self.deny(Denied::Usb(b.device)),
-        };
         let seq = self.ctx.upload_seq.fetch_add(1, Ordering::Relaxed);
         let partial = format!("{real}.{seq}.vdst-upload");
         let mut file = match self.ctx.fs.create(&partial) {
@@ -399,16 +437,11 @@ impl Session<'_> {
             }
         };
         self.ctx.stats.transfers.fetch_add(1, Ordering::AcqRel);
-        let received = pump(&mut data, &mut *file, self.ctx).and_then(|n| file.flush().map(|_| n));
+        let received = pump(&mut data, &mut *file, self.ctx, &real).and_then(|n| file.flush().map(|_| n));
         self.ctx.stats.transfers.fetch_sub(1, Ordering::AcqRel);
         drop(file);
         drop(data);
-        let placed = received.and_then(|_| {
-            if existing.is_some() {
-                self.ctx.fs.remove_file(&real)?;
-            }
-            self.ctx.fs.rename(&partial, &real)
-        });
+        let placed = received.and_then(|_| self.place(&partial, &real, existing.is_some(), seq));
         match placed {
             Ok(()) => {
                 self.ctx.stats.changed.store(true, Ordering::Release);
@@ -422,9 +455,35 @@ impl Session<'_> {
         }
     }
 
+    /// Puts a finished upload at `real`. A file already there moves aside
+    /// first and comes back if the upload can't take its place, so a
+    /// failure never loses both.
+    fn place(&self, partial: &str, real: &str, replace: bool, seq: u64) -> io::Result<()> {
+        let fs = &self.ctx.fs;
+        if !replace {
+            return fs.rename(partial, real);
+        }
+        let old = format!("{real}.{seq}.vdst-old");
+        fs.rename(real, &old)?;
+        if let Err(e) = fs.rename(partial, real) {
+            if let Err(back) = fs.rename(&old, real) {
+                log!("ftp couldn't put {real} back from {old}: {back}");
+            }
+            return Err(e);
+        }
+        if let Err(e) = fs.remove_file(&old) {
+            log!("ftp left {old} behind: {e}");
+        }
+        Ok(())
+    }
+
     fn remove(&mut self, arg: &str, is_dir: bool) -> io::Result<()> {
         let (_, real) = match self.target(arg) {
             Ok(t) => t,
+            Err(d) => return self.deny(d),
+        };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
             Err(d) => return self.deny(d),
         };
         if let Err(d) = self.policy().read(&real) {
@@ -452,6 +511,10 @@ impl Session<'_> {
             Ok(t) => t,
             Err(d) => return self.deny(d),
         };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
         if let Err(d) = self.policy().write(&real) {
             return self.deny(d);
         }
@@ -468,6 +531,10 @@ impl Session<'_> {
         self.rename_from = None;
         let (_, real) = match self.target(arg) {
             Ok(t) => t,
+            Err(d) => return self.deny(d),
+        };
+        let _hold = match self.hold(&real) {
+            Ok(h) => h,
             Err(d) => return self.deny(d),
         };
         if let Err(d) = self.policy().read(&real) {
@@ -487,6 +554,14 @@ impl Session<'_> {
             Ok(t) => t,
             Err(d) => return self.deny(d),
         };
+        let _hold = match self.hold(&from) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
+        let _hold_to = match self.hold(&to) {
+            Ok(h) => h,
+            Err(d) => return self.deny(d),
+        };
         if let Err(d) = self.policy().write(&to) {
             return self.deny(d);
         }
@@ -503,16 +578,16 @@ impl Session<'_> {
     }
 }
 
-/// Copies `from` to `to` in chunks until the end, the server stopping, or
-/// [`DATA_STALL_LIMIT`] without progress.
-fn pump(from: &mut dyn Read, to: &mut dyn Write, ctx: &Ctx) -> io::Result<u64> {
+/// Copies `from` to `to` in chunks until the end, the server stopping,
+/// USB mode claiming `path`'s device, or [`DATA_STALL_LIMIT`] without
+/// progress. Ending on USB's claim lets its wait for open files finish
+/// instead of failing on a slow client.
+fn pump(from: &mut dyn Read, to: &mut dyn Write, ctx: &Ctx, path: &str) -> io::Result<u64> {
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
     let mut last_progress = Instant::now();
     loop {
-        if ctx.shutdown.load(Ordering::Acquire) {
-            return Err(io::Error::other("server stopped"));
-        }
+        stop_check(ctx, Some(path))?;
         let n = match from.read(&mut buf) {
             Ok(0) => return Ok(total),
             Ok(n) => n,
@@ -524,10 +599,42 @@ fn pump(from: &mut dyn Read, to: &mut dyn Write, ctx: &Ctx) -> io::Result<u64> {
             }
             Err(e) => return Err(e),
         };
-        to.write_all(&buf[..n])?;
-        total += n as u64;
         last_progress = Instant::now();
+        send(to, &buf[..n], ctx, Some(path), &mut last_progress)?;
+        total += n as u64;
     }
+}
+
+/// Writes all of `bytes`, retrying writes that time out, with the same
+/// stop rules as [`pump`].
+fn send(to: &mut dyn Write, mut bytes: &[u8], ctx: &Ctx, path: Option<&str>, last_progress: &mut Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match to.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                *last_progress = Instant::now();
+            }
+            Err(e) if is_timeout(&e) => {
+                stop_check(ctx, path)?;
+                if last_progress.elapsed() >= DATA_STALL_LIMIT {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn stop_check(ctx: &Ctx, path: Option<&str>) -> io::Result<()> {
+    if ctx.shutdown.load(Ordering::Acquire) {
+        return Err(io::Error::other("server stopped"));
+    }
+    if path.is_some_and(lock::is_on_usb) {
+        return Err(io::Error::other("USB mode took the device"));
+    }
+    Ok(())
 }
 
 /// Compares in time that doesn't depend on where the bytes differ.

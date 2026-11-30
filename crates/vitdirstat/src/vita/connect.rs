@@ -135,9 +135,19 @@ impl Connections {
         if self.starting.is_some() || self.server.is_some() {
             return;
         }
-        app.connect.starting = true;
         let s = ui::ftp_settings(&app.settings);
-        let pin = (!s.open).then(|| ftp::make_pin(random_u32));
+        let pin = match s.open {
+            true => None,
+            false => match ftp::make_pin(random_u32) {
+                Some(pin) => Some(pin),
+                None => {
+                    log!("ftp: the system's random numbers failed, so no PIN");
+                    app.connect.failure = Some("FTP couldn't start".into());
+                    return;
+                }
+            },
+        };
+        app.connect.starting = true;
         let bind = if via == Via::Tailnet { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
         let cfg = ftp::Config { bind, port: s.port, pin, devices: self.devices.clone(), ur0: s.ur0 };
         let (rules, net_ready) = (Arc::clone(&self.rules), self.net_ready);
@@ -284,11 +294,11 @@ fn wifi_ip() -> Option<Ipv4Addr> {
     text.to_str().ok()?.parse().ok().filter(|ip: &Ipv4Addr| !ip.is_unspecified())
 }
 
-fn random_u32() -> u32 {
+fn random_u32() -> Option<u32> {
     let mut n = 0u32;
     // SAFETY: n is a writable 4-byte buffer.
-    unsafe { sceKernelGetRandomNumber((&mut n as *mut u32).cast(), 4) };
-    n
+    let r = unsafe { sceKernelGetRandomNumber((&mut n as *mut u32).cast(), 4) };
+    (r >= 0).then_some(n)
 }
 
 /// Directory sizes come from `sceIoDread`; std's would cut files of
