@@ -26,6 +26,8 @@ pub mod usb_ui;
 pub mod connect;
 #[cfg(test)]
 mod relayout_tests;
+#[cfg(test)]
+mod tree_swap_tests;
 pub mod settings;
 
 pub const HEADER_H: i32 = 48;
@@ -319,13 +321,91 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Back to the device root with nothing selected, for a new scan.
     pub fn reset(&mut self, tree: &Tree) {
+        self.forget_tree();
         self.view = tree.root();
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Drops every node id the screen holds, and the Start menu or Details
+    /// that act on them. The frontend calls it the moment it puts another
+    /// tree under the app (a tab change, a full rescan), since inputs later
+    /// in the same frame would otherwise read the old tree's ids in the new
+    /// one.
+    pub fn forget_tree(&mut self) {
+        if self.menu.is_some() || self.details_of.is_some() {
+            self.menu = None;
+            self.details_of = None;
+            self.panel = None;
+        }
+        self.view = 0;
         self.selected = None;
         self.selected_node = None;
         self.layout = Layout::default();
         self.rows.clear();
         (self.row, self.scroll) = (0, 0);
         (self.tree_key, self.layout_key, self.rows_key) = (None, None, None);
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Moves every held id through a targeted rescan's map, old id to new
+    /// id or `NO_NODE` for what's gone. The menu and Details stay open
+    /// while the node they act on is still there; when it's gone they
+    /// close, back at the device root. A gone open folder falls back to the
+    /// root too.
+    pub fn remap_scan(&mut self, map: &[NodeId]) {
+        let get = |id: NodeId| map.get(id as usize).copied().filter(|&n| n != vitdirstat_core::tree::NO_NODE);
+        let acted_on = if self.details_of.is_some() { self.details_of } else if self.menu.is_some() { self.target() } else { None };
+        if acted_on.is_some_and(|id| get(id).is_none()) {
+            self.forget_tree();
+            return;
+        }
+        let target = self.target();
+        self.view = get(self.view).unwrap_or(0);
+        self.selected_node = self.selected_node.and_then(get);
+        self.details_of = self.details_of.and_then(get);
+        self.rows = self.rows.iter().filter_map(|&r| get(r)).collect();
+        if let Some(i) = target.and_then(get).and_then(|t| self.rows.iter().position(|&r| r == t)) {
+            self.row = i;
+        }
+        self.row = self.row.min(self.rows.len());
+        self.scroll = self.scroll.min(self.row);
+        let mut whole = true;
+        for t in &mut self.layout.tiles {
+            if let TileKind::Node(id) = &mut t.kind {
+                match get(*id) {
+                    Some(n) => *id = n,
+                    None => whole = false,
+                }
+            }
+        }
+        if !whole {
+            // The next relayout finds the selection again by its node.
+            if let Some(n) = target.and_then(get) {
+                self.selected_node = Some(n);
+            }
+            self.layout = Layout::default();
+            self.selected = None;
+        }
+        (self.tree_key, self.layout_key, self.rows_key) = (None, None, None);
+    }
+
+    /// Whether every node id the screen holds is inside `tree`. A missed
+    /// [`App::forget_tree`] then costs the selection instead of a panic.
+    fn ids_fit(&self, tree: &Tree) -> bool {
+        let fits = |id: NodeId| (id as usize) < tree.len();
+        fits(self.view)
+            && self.selected_node.is_none_or(fits)
+            && self.details_of.is_none_or(fits)
+            && self.rows.iter().all(|&r| fits(r))
+            && self.layout.tiles.iter().all(|t| !matches!(t.kind, TileKind::Node(id) if !fits(id)))
+    }
+
+    /// Forgets the held ids when they don't fit `tree`, and says so.
+    fn fit_to(&mut self, tree: &Tree) {
+        if !self.ids_fit(tree) {
+            crate::log::write("node ids from another tree; back to the root");
+            self.forget_tree();
+        }
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -364,6 +444,7 @@ impl App {
     pub fn remap(&mut self, f: impl Fn(NodeId) -> NodeId) {
         self.view = f(self.view);
         self.selected_node = self.selected_node.map(&f);
+        self.details_of = self.details_of.map(&f);
         for r in &mut self.rows {
             *r = f(*r);
         }
@@ -385,6 +466,7 @@ impl App {
     }
 
     fn relayout_with(&mut self, tree: &Tree, status: Status, hold: bool) {
+        self.fit_to(tree);
         // The tree changes only during a scan or after a device switch;
         // the colour classes, the totals and the layout are kept until it
         // or the open folder changes, so most inputs only redraw.
@@ -482,6 +564,7 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::press(self, button);
         }
@@ -559,6 +642,7 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::tap(self, x, y);
         }
@@ -675,6 +759,9 @@ impl App {
     /// after each input: `key=value` pairs separated by spaces, with
     /// values that may hold spaces quoted.
     pub fn trace(&self, tree: &Tree) -> String {
+        if !self.ids_fit(tree) {
+            return format!("tab={} stale", self.tabs.get(self.tab).cloned().unwrap_or_default());
+        }
         let selected = match self.mode {
             Mode::Map => self.selected.and_then(|i| self.layout.tiles.get(i)).map(|t| match t.kind {
                 TileKind::Node(id) => tree.path(id),

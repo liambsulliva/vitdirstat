@@ -621,6 +621,7 @@ impl App {
     /// Called every frame: fills the hold bar and confirms once it's full.
     /// Returns true when the screen needs drawing again.
     pub fn tick(&mut self, tree: &Tree) -> bool {
+        self.fit_to(tree);
         if self.ops.hold.is_none() {
             return false;
         }

@@ -543,7 +543,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     match app.tab_at(px, py).filter(|_| !app.has_panel()) {
                         Some(t) => Some(t),
                         None => {
-                            needs_layout |= with_tree(devices, open, &combined, |tree| app.tap(px, py, tree));
+                            needs_layout |= with_app_tree(devices, open, &combined, &mut app, |app, tree| app.tap(px, py, tree));
                             None
                         }
                     }
@@ -555,7 +555,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 }
                 Event::ControllerButtonDown { button, .. } => {
                     if let Some(b) = map_button(button) {
-                        needs_layout |= with_tree(devices, open, &combined, |tree| app.press(b, tree));
+                        needs_layout |= with_app_tree(devices, open, &combined, &mut app, |app, tree| app.press(b, tree));
                     }
                     None
                 }
@@ -571,6 +571,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     Action::Device(t) => picked = Some(t),
                     Action::Rescan => {
                         if rescan(devices, open) {
+                            app.forget_tree();
                             (needs_layout, needs_reset, was_done) = (true, true, false);
                             combined = None;
                         }
@@ -618,6 +619,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 tab_changed = true;
                 open = t;
                 combined = None;
+                // Inputs later in this frame meet the new tree.
+                app.forget_tree();
                 (needs_layout, needs_reset, was_done) = (true, true, false);
             }
         }
@@ -644,7 +647,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         if !out.rescan.is_empty() {
             rescan::start(devices, out.rescan);
         }
-        if app.ops_open() && with_tree(devices, open, &combined, |tree| app.tick(tree)) {
+        if app.ops_open() && with_app_tree(devices, open, &combined, &mut app, |app, tree| app.tick(tree)) {
             needs_layout = true;
         }
 
@@ -670,8 +673,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         for s in scans.iter_mut() {
             if let Some(map) = s.remap.take() {
                 if open < devices.len() {
-                    // What's gone falls back to the device root.
-                    app.remap(|id| map.get(id as usize).copied().filter(|&n| n != vitdirstat_core::tree::NO_NODE).unwrap_or(0));
+                    app.remap_scan(&map);
                 } else {
                     needs_reset = true;
                 }
@@ -965,16 +967,27 @@ fn app_labels(devices: &[Arc<Device>]) -> Vec<String> {
 
 /// Runs `f` on the tree the app is showing: one device's, or the combined
 /// one for All. Input that comes before All's first layout is dropped,
-/// since the app still holds the previous tree's ids.
-fn with_tree(devices: &[Arc<Device>], open: usize, combined: &Option<Combined>, f: impl FnOnce(&Tree) -> bool) -> bool {
+/// since the app still holds the previous tree's ids. A targeted rescan
+/// may have swapped the device's tree since the frame began, so the app's
+/// ids move over first.
+fn with_app_tree(devices: &[Arc<Device>], open: usize, combined: &Option<Combined>, app: &mut App, f: impl FnOnce(&mut App, &Tree) -> bool) -> bool {
     match (devices.get(open), combined) {
-        (Some(d), _) => f(&lock(&d.scan).tree),
-        (None, Some(c)) => f(&c.tree),
+        (Some(d), _) => {
+            let mut s = lock(&d.scan);
+            let mut moved = false;
+            if let Some(map) = s.remap.take() {
+                app.remap_scan(&map);
+                s.reclassified = true;
+                moved = true;
+            }
+            f(app, &s.tree) | moved
+        }
+        (None, Some(c)) => f(app, &c.tree),
         (None, None) => false,
     }
 }
 
-/// Like [`with_tree`], for reads that return anything.
+/// Like [`with_app_tree`], for reads that return anything.
 fn with_tree_ref<R>(devices: &[Arc<Device>], open: usize, combined: &Option<Combined>, f: impl FnOnce(&Tree) -> R) -> Option<R> {
     match (devices.get(open), combined) {
         (Some(d), _) => Some(f(&lock(&d.scan).tree)),
