@@ -6,9 +6,9 @@ It was written from public facts (module and library names, NIDs and the check's
 
 - Firmware 3.60 to 3.74. The app checks the real firmware version before it loads the module, and hides USB mode on PS TV.
 - The module patches nothing unless the code at that offset still compares the path against `ux0:/umass/`.
-- It has one syscall, `vdsusbListMounts`, which copies out the kernel's mount table (each mount's ID, name and block devices). The app uses it to find the card behind the device it hands over; the module decides nothing.
+- Its syscall `vdsusbListMounts` copies out the kernel's mount table (each mount's ID, name and block devices). The app uses it to find the card behind the device it hands over; the module decides nothing.
 - It ends a session the app can't: on the app's exit or kill it stops USB storage, mounts the device again and drops its patch, and before a suspend it stops USB storage and marks the session so the app ends it on resume. The app reports the session through `vdsusbBegin`, `vdsusbExposed`, `vdsusbEnded` and `vdsusbEnd`.
-- The build also makes `libvdsusb_stub_weak.a`, the app's import stub for that syscall. Being weak, it lets the app start without the module.
+- The build also makes `libvdsusb_stub_weak.a`, the app's import stub for these syscalls. Being weak, it lets the app start without the module.
 
 Build it with VitaSDK:
 
@@ -17,3 +17,40 @@ cmake -S kmod -B kmod/build && cmake --build kmod/build
 ```
 
 The app's `build.rs` does this for every Vita build, from an empty folder each time. Real (non-stub) builds embed `vdsusb.skprx` in `eboot.bin`. USB mode writes it to `ux0:data/VitDirStat/module/` just before loading it. It also links `libvdsusb_stub_weak.a` into the app by its full path.
+
+## Real USB runbook
+
+This is the one device session that loads the real module and gives ux0 to a computer. It runs only with Liam's OK. Everything else uses the `usb-stub` build (`python3 test/e2e.py --usb`).
+
+### Before
+
+- Build both VPKs on the Mac from the same commit:
+  - real: `cargo vita build vpk --release -p vitdirstat`, copied to `t5.vpk`
+  - probe: `cargo vita build vpk --release -p vitdirstat --features usb-probe`, copied to `t5-probe.vpk`
+- Each VPK lists 6 files with `unzip -l`. The module is inside `eboot.bin`, not a file of its own.
+- The Vita is charged, on the home screen, and connected to the computer by USB. USB mode closes other apps and the Tailnet Daemon.
+
+### Stages
+
+T0 runs one stage at a time and reads the result before the next. Each stage lists ux0: and uma0: before and after, checks the log for every step and its undo, and saves screenshots in `--out`. It stops at the first surprise and stops USB mode if ux0 is out.
+
+| Stage | T0 runs | Liam does by hand |
+|---|---|---|
+| 1, probe | `python3 test/e2e_usb_real.py --i-have-liams-ok --probe` | Nothing. Read the mount table it prints: ux0 should be on `sdstor0:gcd-…` and uma0 on `sdstor0:xmc-…`. |
+| 2, start | `… --i-have-liams-ok --start` | Confirm "USB connected!" and a "PS Vita" disk on the computer, press PS once (nothing should happen), then eject the disk on the computer. The script stops USB mode. |
+| 3, cable | `… --i-have-liams-ok --unplug` | As stage 2 and eject, then pull the cable. Plug it back in afterwards. |
+| 4, suspend | `… --i-have-liams-ok --suspend` | As stage 2 and eject, then press the power button once, wait ten seconds, press it again and unlock. |
+| 5, quit | `… --i-have-liams-ok --quit` | As stage 2 and eject. The script quits VitDirStat itself (PS is locked), and the module's exit handler has to give ux0 back. |
+
+Each question waits for Liam's answer. On a terminal it's typed there. Otherwise T0 relays it by creating `<confirm-dir>/<key>.yes` or `.no`; the script prints the exact path. The script's host tests are `python3 test/test_e2e_usb_real.py`.
+
+Stage 5 leaves `vdsusb` loaded until the next restart. That is expected: the next start reuses that copy.
+
+### If ux0 stays unmounted
+
+The script says so and names this section. Nothing VitDirStat does survives a restart: the module isn't in any taiHEN config, and ur0:tai is never written.
+
+1. If the computer still shows the "PS Vita" disk, eject it there first.
+2. If VitDirStat is open, use Start, then Stop USB mode, and wait a minute.
+3. If ux0 is still missing, or the app is gone, restart the Vita (hold the power button, then Restart). This needs Liam's hands and OK. A restart unloads the module and mounts every device as usual.
+4. Afterwards, list ux0: and compare it with the "before" listing the script printed.
