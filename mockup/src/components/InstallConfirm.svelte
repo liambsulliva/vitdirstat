@@ -35,7 +35,7 @@
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				{#each rows as [label, value] (label)}
 					<dt class="text-muted">{label}</dt>
-					<dd class="break-words">{value}</dd>
+					<dd class="truncate">{value}</dd>
 				{/each}
 			</dl>
 			{#if info.replaces}

@@ -23,7 +23,7 @@ export const FAIL_REASON: Record<FileOp, string> = {
 	move: 'Could not read it (error 0x80010005). It stays where it was.',
 	delete: 'Another app has it open. Close that app and try again.',
 	extract: 'The archive failed its CRC check, so nothing was kept.',
-	install: 'The promoter refused it with error 0x80870004, so nothing was installed.'
+	install: 'The promoter refused it with error 0x80870004.'
 };
 
 export function isArchive(name: string): boolean {

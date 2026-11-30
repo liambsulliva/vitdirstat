@@ -35,7 +35,7 @@
 			</h2>
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				<dt class="text-muted">Into</dt>
-				<dd class="break-words">{into}/</dd>
+				<dd class="truncate">{into}/</dd>
 				<dt class="text-muted">Unpacked</dt>
 				<dd>About {formatSize(need)}</dd>
 				<dt class="text-muted">Free on {device.device}</dt>
@@ -46,8 +46,8 @@
 					class="flex items-center justify-between border border-line px-4 py-2.5 text-meta"
 					onclick={() => (overlay.choice = overlay.choice === 'both' ? 'replace' : 'both')}
 				>
-					<span class="text-muted">{folder} is already here</span>
-					<span class="font-bold">
+					<span class="min-w-0 truncate text-muted">{folder} is already here</span>
+					<span class="shrink-0 font-bold">
 						&lt; {overlay.choice === 'both' ? 'Keep both' : 'Replace'} &gt;
 					</span>
 				</button>

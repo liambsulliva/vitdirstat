@@ -962,7 +962,7 @@ class App {
 				clearInterval(this.jobTimer);
 				o.stage = {
 					state: 'failed',
-					reason: 'The promoter refused it with error 0x80870004, so nothing was removed.'
+					reason: 'The promoter refused it with error 0x80870004.'
 				};
 				return;
 			}
