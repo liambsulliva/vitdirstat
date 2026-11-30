@@ -500,6 +500,9 @@ fn every_state_is_one_520_px_modal() {
     press(&mut app, &tree, &[Button::Open]);
     assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:1");
     assert_modal(&app, "delete confirm");
+    // One rect per footer hint, inside the panel.
+    assert_eq!(app.ops.hint_rects.len(), 1);
+    assert!(app.panel.unwrap().contains(app.ops.hint_rects[0].x + 10, app.ops.hint_rects[0].y + 10));
     press(&mut app, &tree, &[Button::Back]);
 
     // Progress, then a conflict inside the same modal, then progress again.

@@ -1019,7 +1019,7 @@ class App {
 		else if (o?.kind === 'expert') {
 			this.isExpertMode = true;
 			this.closeOverlay();
-			this.say('Expert mode is on. Locked items now carry a caution line instead of a lock.');
+			this.say('Expert mode is on, so locked items show a caution line instead of a lock.');
 		}
 	}
 
@@ -2368,7 +2368,7 @@ class App {
 				kind: 'choice',
 				label: 'Expert mode',
 				value: this.isExpertMode ? 'On' : 'Off',
-				hint: 'Lets you change locked items. ur0 stays read-only.'
+				hint: 'Lets you change locked items, but ur0 stays read-only.'
 			},
 			{ key: 'h-connect', kind: 'heading', label: 'Connections', value: '' },
 			{
@@ -2439,7 +2439,7 @@ class App {
 			case 'expert':
 				if (this.isExpertMode) {
 					this.isExpertMode = false;
-					this.say('Expert mode is off. Locked items are locked again.');
+					this.say('Expert mode is off, so locked items are locked again.');
 				} else this.openOverlay({ kind: 'expert', index: 0 });
 				return;
 			case 'ftpport': {

@@ -136,7 +136,11 @@ def fileops_section(s, h, log, seed):
     s.shot("fileops-name-pick")
     s.step("○ cancels it", lambda: h.press("circle"), ops=lambda v: v.startswith("Dest:Copy:"))
     # A finger: tap the first folder row, which opens it.
-    s.step("tapping a folder row opens it", lambda: h.tap(200, 148 + 44 + 22), ops=lambda v: v.startswith("Dest:Copy:") and v.endswith(":0"))
+    # The picker is a 520 px modal centred on the screen. With five folder
+    # rows and no refusal line it is 426 px tall, so it starts at y 59 and
+    # its first folder row (under the heading, the device line and New
+    # folder here) runs from y 228 to 268.
+    s.step("tapping a folder row opens it", lambda: h.tap(480, 248), ops=lambda v: v.startswith("Dest:Copy:") and v.endswith(":0"))
     for _ in range(8):
         if s.state.get("ops") == "none":
             break
@@ -235,13 +239,16 @@ def fileops_section(s, h, log, seed):
             s.step("the confirm is still up after letting go", lambda: h.press("up"), ops="Confirm:1")
             s.check("nothing was asked of the card", not any("dry run: Delete" in l for l in log.lines()))
             s.step("holding × through the bar deletes (dry run)", lambda: hold(h, 2200), ops=lambda v: v.startswith(("Confirm", "Progress")))
+            # The bar runs inside the same modal; the dry run holds it up for
+            # 1.5 s, long enough to capture.
+            s.shot("fileops-progress")
             # A big folder's check takes a while even from the scan; nothing
             # is pressed until it ends, since a press here would be Stop.
             s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 180), "no dry run line")
             s.check("the job ended", log.wait_for(r"job done: Delete stopped", 30), "no job done line")
-            s.step("the summary is up", lambda: h.press("up"), ops=lambda v: v.startswith("Summary:"))
-            s.shot("fileops-summary")
-            s.step("× closes it", lambda: h.press("cross"), ops="none", mode="Marked")
+            # A stop without a failure closes the modal with one line.
+            s.step("the modal closed with a line", lambda: h.press("up"), ops="none", mode="Marked", toast=lambda v: v.startswith("Delete stopped after "))
+            s.shot("fileops-toast")
         else:
             s.step("○ cancels", lambda: h.press("circle"), ops="none", mode="Marked")
         if s.state.get("marked") == "1":
