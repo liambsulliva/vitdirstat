@@ -21,6 +21,8 @@ target_link_libraries(vdsusb
   SceIofilemgrForDriver_stub
   SceSysmemForDriver_stub
   SceThreadmgrForDriver_stub
+  SceProcEventForDriver_stub
+  SceKernelSuspendForDriver_stub
 )
 set_target_properties(vdsusb PROPERTIES LINK_FLAGS "-nostdlib")
 

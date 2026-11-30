@@ -126,6 +126,12 @@ pub trait Backend {
     /// Whether a computer has picked up the storage device.
     fn computer_connected(&mut self) -> bool;
     fn cable_connected(&mut self) -> bool;
+    /// Whether the kernel module took the card back for a suspend. The
+    /// session then ends as if stopped, and mounts the device again now
+    /// that the Vita has resumed.
+    fn slept(&mut self) -> bool {
+        false
+    }
     fn sleep(&mut self, d: Duration);
     /// Whether the device really leaves the Vita, so the app's log and
     /// settings writes must wait. The stub hands nothing over, and the
@@ -184,6 +190,8 @@ pub enum Ending {
     /// The device couldn't be mounted again after USB mode, so it stays
     /// out of reach until the Vita restarts.
     Stranded { device: String },
+    /// The Vita went to sleep, which took the card back from the computer.
+    Slept { device: String },
 }
 
 impl Ending {
@@ -197,6 +205,9 @@ impl Ending {
                 format!("Cable unplugged. {device} is mounted again; rescan to see what the computer changed.")
             }
             Ending::Stranded { device } => format!("{device} couldn't be mounted again. Restart the Vita."),
+            Ending::Slept { device } => {
+                format!("USB mode stopped when the Vita went to sleep. {device} is mounted again; rescan to see what the computer changed.")
+            }
         }
     }
 }
@@ -260,6 +271,7 @@ enum Stop {
     Failed(Failure),
     Asked,
     Unplugged,
+    Slept,
 }
 
 /// Runs USB mode on `device` from the first step until it stops or fails,
@@ -332,6 +344,10 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
         Stop::Unplugged => {
             shared.set(None);
             *guard(&shared.ending) = Some(Ending::Unplugged { device });
+        }
+        Stop::Slept => {
+            shared.set(None);
+            *guard(&shared.ending) = Some(Ending::Slept { device });
         }
     }
 }
@@ -412,6 +428,9 @@ fn start(
     done.push(Done::Exposed);
     for _ in 0..CONNECT_POLLS {
         check(shared)?;
+        if backend.slept() {
+            return Err(Stop::Slept);
+        }
         if backend.computer_connected() {
             return Ok(());
         }
@@ -449,6 +468,10 @@ fn hold_until_stopped(backend: &mut dyn Backend, shared: &Shared) -> Stop {
         if shared.stopping() {
             return Stop::Asked;
         }
+        // Before the cable: a suspend also powers the port down.
+        if backend.slept() {
+            return Stop::Slept;
+        }
         if !backend.cable_connected() {
             return Stop::Unplugged;
         }
@@ -480,6 +503,8 @@ pub(crate) mod tests {
         pub mount_fails: Option<u32>,
         /// The call that panics, to check the undo still runs.
         pub panic_on: Option<&'static str>,
+        /// The kernel reports a suspend after this many polls.
+        pub sleep_after: Option<u32>,
         polls: u32,
     }
 
@@ -572,6 +597,9 @@ pub(crate) mod tests {
         }
         fn cable_connected(&mut self) -> bool {
             !self.unplug_after.is_some_and(|n| self.polls >= n)
+        }
+        fn slept(&mut self) -> bool {
+            self.sleep_after.is_some_and(|n| self.polls >= n)
         }
         fn sleep(&mut self, _: Duration) {
             self.note_line();
@@ -1044,5 +1072,54 @@ pub(crate) mod tests {
         assert_eq!(fake.shell, ["lock", "unlock"]);
         assert_eq!(shared.view().unwrap().line(), Failure::Crashed.reason());
         assert!(lock::check("ux0:x").is_ok());
+    }
+
+    const UNDO_AFTER_EXPOSE: [&str; 4] = ["unexpose", "mount", "start_mtp", "unload_module"];
+
+    #[test]
+    fn a_suspend_while_connected_ends_the_session_and_mounts_again_on_resume() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { connect_after: Some(1), sleep_after: Some(4), unplug_after: Some(4), ..Default::default() });
+        // Asked before the cable, which the suspend also cut.
+        assert_eq!(shared.take_ending(), Some(Ending::Slept { device: "ux0".into() }));
+        assert!(fake.calls.ends_with(&UNDO_AFTER_EXPOSE.map(String::from)), "{:?}", fake.calls);
+        assert_eq!(fake.shell, ["lock", "unlock"]);
+        assert_eq!(shared.view(), None);
+        assert!(lock::check("ux0:x").is_ok());
+        assert_eq!(
+            Ending::Slept { device: "ux0".into() }.message(),
+            "USB mode stopped when the Vita went to sleep. ux0 is mounted again; rescan to see what the computer changed."
+        );
+    }
+
+    #[test]
+    fn a_suspend_while_waiting_for_the_computer_ends_it_the_same_way() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { sleep_after: Some(2), ..Default::default() });
+        assert_eq!(shared.take_ending(), Some(Ending::Slept { device: "ux0".into() }));
+        assert!(fake.calls.contains(&"expose".to_string()));
+        assert!(fake.calls.ends_with(&UNDO_AFTER_EXPOSE.map(String::from)), "{:?}", fake.calls);
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn a_device_that_wont_mount_after_a_suspend_is_stranded() {
+        let _s = serial();
+        let (_, shared) = session(Fake { connect_after: Some(1), sleep_after: Some(3), fail: Some(("mount", Failure::Remount)), ..Default::default() });
+        assert_eq!(shared.take_ending(), Some(Ending::Stranded { device: "ux0".into() }));
+        assert!(lock::check("ux0:x").is_err());
+        lock::unstrand();
+        spool::release();
+    }
+
+    #[test]
+    fn a_suspend_before_the_card_is_exposed_changes_nothing() {
+        let _s = serial();
+        // The module only marks a session it took the card back from, so a
+        // report before the connect wait can't come; the steps up to the
+        // wait never ask.
+        let (fake, shared) = session(Fake { sleep_after: Some(0), fail: Some(("unmount", Failure::FileOpen)), ..Default::default() });
+        assert_eq!(shared.view().unwrap().line(), Failure::FileOpen.reason());
+        assert!(!fake.calls.contains(&"expose".to_string()));
     }
 }

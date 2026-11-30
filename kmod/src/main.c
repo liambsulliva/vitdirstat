@@ -17,9 +17,22 @@
 // kernel's mount table: each mount's ID, name and block devices. The app
 // decides from that which card backs the device it hands over, and refuses
 // when it can't tell. The module itself decides nothing.
+//
+// It also cleans up when the app can't. The app tells it when a session
+// begins (vdsusbBegin), when the card is exposed (vdsusbExposed) and when
+// the session ends (vdsusbEnd). If the app's process exits or is killed
+// mid-session, the module stops USB storage, mounts the device again and
+// drops its patch. Before the Vita suspends, it stops USB storage and
+// marks the session as ended by sleep (vdsusbEnded); the app mounts the
+// device again when it resumes. The handlers only change plain flags with
+// atomics, so they never wait on a lock a dead thread may hold.
 
 #include <psp2kern/kernel/cpu.h>
+#include <psp2kern/kernel/iofilemgr.h>
 #include <psp2kern/kernel/modulemgr.h>
+#include <psp2kern/kernel/proc_event.h>
+#include <psp2kern/kernel/suspend.h>
+#include <psp2kern/kernel/threadmgr/misc.h>
 #include <psp2kern/kernel/sysmem/data_transfers.h>
 #include <psp2kern/kernel/threadmgr/mutex.h>
 #include <stdint.h>
@@ -28,12 +41,38 @@
 // From taiHEN's module utilities (taihenModuleUtils_stub), which resolve a
 // module's segment address the same way on every supported firmware.
 int module_get_offset(SceUID pid, SceUID modid, int segidx, uint32_t offset, uintptr_t *addr);
+int module_get_export_func(SceUID pid, const char *modname, uint32_t libnid, uint32_t funcnid, uintptr_t *func);
+// SceKernelSuspendForDriver (0xDD61D621), as current vita-headers declare it;
+// this SDK's suspend.h has only the register call.
+int ksceKernelUnregisterSysEventHandler(SceUID handler_id);
 
 #define VSTOR_MODULE "SceUsbstorVStorDriver"
 #define CHECK_SEGMENT 0
 #define CHECK_OFFSET 0x1738
 #define CHECK_SIZE 0x6E
 #define CHECKED_PATH "ux0:/umass/"
+// SceUsbstorVStor's sceUsbstorVStorStop, which has no kernel export, so it
+// is found by library and function NID.
+#define VSTOR_LIBRARY_NID 0x17F294B9
+#define VSTOR_STOP_NID 0x0FD67059
+// The mount ID and permission the app's own remount uses (read-write).
+#define MOUNT_READ_WRITE 2
+
+// vdsusbEnded's answers.
+#define ENDED_NONE 0
+#define ENDED_BY_SLEEP 1
+
+static SceUID vstor_modid = -1;
+static uintptr_t vstor_check = 0;
+static int (*vstor_stop)(void) = NULL;
+static SceUID proc_handler = -1;
+static int sysevent_handler = -1;
+
+// The session, as the app last reported it. Written with atomics only.
+static volatile SceUID owner = -1;
+static volatile int session_mount_id = 0;
+static volatile int exposed = 0;
+static volatile int ended = ENDED_NONE;
 
 static SceUID patch = -1;
 static const char cleared[CHECK_SIZE];
@@ -132,6 +171,115 @@ int vdsusbListMounts(VdsMount *user, int capacity) {
   return r;
 }
 
+static int apply_patch(void);
+
+// Syscall: a session for the calling process begins on the device with
+// `mount_id`. Puts the driver patch back if an earlier owner's exit took it
+// away. 0, or a negative error.
+int vdsusbBegin(int mount_id) {
+  uint32_t state;
+  int r;
+  ENTER_SYSCALL(state);
+  r = apply_patch();
+  if (r >= 0) {
+    __atomic_store_n(&exposed, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&ended, ENDED_NONE, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&session_mount_id, mount_id, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&owner, ksceKernelGetProcessId(), __ATOMIC_SEQ_CST);
+  }
+  EXIT_SYSCALL(state);
+  return r;
+}
+
+// Syscall: the card is now exposed (1), or about to be taken back (0).
+int vdsusbExposed(int on) {
+  uint32_t state;
+  ENTER_SYSCALL(state);
+  __atomic_store_n(&exposed, on ? 1 : 0, __ATOMIC_SEQ_CST);
+  EXIT_SYSCALL(state);
+  return 0;
+}
+
+// Syscall: whether the module ended the session itself, and why.
+int vdsusbEnded(void) {
+  uint32_t state;
+  int r;
+  ENTER_SYSCALL(state);
+  r = __atomic_load_n(&ended, __ATOMIC_SEQ_CST);
+  EXIT_SYSCALL(state);
+  return r;
+}
+
+// Syscall: the session ended normally; nothing is left for the handlers.
+int vdsusbEnd(void) {
+  uint32_t state;
+  ENTER_SYSCALL(state);
+  __atomic_store_n(&exposed, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&owner, -1, __ATOMIC_SEQ_CST);
+  EXIT_SYSCALL(state);
+  return 0;
+}
+
+// Takes the card back from the computer, once, whoever calls first.
+static void stop_exposing(void) {
+  if (__atomic_exchange_n(&exposed, 0, __ATOMIC_SEQ_CST) && vstor_stop) vstor_stop();
+}
+
+// The owner's process is gone: give everything back.
+static int owner_gone(SceUID pid) {
+  if (pid < 0 || pid != __atomic_load_n(&owner, __ATOMIC_SEQ_CST)) return 0;
+  __atomic_store_n(&owner, -1, __ATOMIC_SEQ_CST);
+  stop_exposing();
+  // Fails harmlessly when the device is still mounted.
+  ksceIoMount(__atomic_load_n(&session_mount_id, __ATOMIC_SEQ_CST), NULL, MOUNT_READ_WRITE, 0, 0, 0);
+  if (patch >= 0) {
+    taiInjectReleaseForKernel(patch);
+    patch = -1;
+  }
+  return 0;
+}
+
+static int on_create(SceUID pid, SceProcEventInvokeParam2 *a, int b) {
+  (void)pid, (void)a, (void)b;
+  return 0;
+}
+static int on_exit(SceUID pid, SceProcEventInvokeParam1 *a, int b) {
+  (void)a, (void)b;
+  return owner_gone(pid);
+}
+static int on_kill(SceUID pid, SceProcEventInvokeParam1 *a, int b) {
+  (void)a, (void)b;
+  return owner_gone(pid);
+}
+static int on_stop(SceUID pid, int t, SceProcEventInvokeParam1 *a, int b) {
+  (void)pid, (void)t, (void)a, (void)b;
+  return 0;
+}
+static int on_start(SceUID pid, int t, SceProcEventInvokeParam1 *a, int b) {
+  (void)pid, (void)t, (void)a, (void)b;
+  return 0;
+}
+static int on_switch(int id, int t, SceProcEventInvokeParam2 *a, int b) {
+  (void)id, (void)t, (void)a, (void)b;
+  return 0;
+}
+
+static const SceProcEventHandler proc_events = {
+    sizeof(SceProcEventHandler), on_create, on_exit, on_kill, on_stop, on_start, on_switch,
+};
+
+// Every suspend phase arrives with resume == 0. The first one with the card
+// exposed takes it back and marks the session, so the app ends it on
+// resume. Resume phases change nothing.
+static int on_sysevent(int resume, int eventid, void *args, void *opt) {
+  (void)eventid, (void)args, (void)opt;
+  if (!resume && __atomic_load_n(&owner, __ATOMIC_SEQ_CST) >= 0 && __atomic_load_n(&exposed, __ATOMIC_SEQ_CST)) {
+    stop_exposing();
+    __atomic_store_n(&ended, ENDED_BY_SLEEP, __ATOMIC_SEQ_CST);
+  }
+  return 0;
+}
+
 // Whether the code at `p` is the path check: its `cmp r3, #imm8` halfwords
 // (0x2Bxx), in order, compare against exactly CHECKED_PATH.
 static int is_path_check(const uint8_t *p, unsigned int n) {
@@ -145,24 +293,51 @@ static int is_path_check(const uint8_t *p, unsigned int n) {
   return want[seen] == '\0';
 }
 
+// Clears the path check, unless it is cleared already. Refuses when the
+// bytes are neither the check nor this module's own zeros.
+static int apply_patch(void) {
+  if (patch >= 0) return 0;
+  if (!is_path_check((const uint8_t *)vstor_check, CHECK_SIZE)) return SCE_KERNEL_START_FAILED;
+  patch = taiInjectDataForKernel(KERNEL_PID, vstor_modid, CHECK_SEGMENT, CHECK_OFFSET, cleared, CHECK_SIZE);
+  return patch < 0 ? patch : 0;
+}
+
+static void drop_handlers(void) {
+  if (proc_handler >= 0) {
+    ksceKernelUnregisterProcEventHandler(proc_handler);
+    proc_handler = -1;
+  }
+  if (sysevent_handler >= 0) {
+    ksceKernelUnregisterSysEventHandler(sysevent_handler);
+    sysevent_handler = -1;
+  }
+}
+
 int module_start(SceSize args, void *argp) {
   tai_module_info_t tai = {0};
-  uintptr_t check = 0;
+  uintptr_t stop = 0;
   (void)args;
   (void)argp;
 
   tai.size = sizeof(tai);
   if (taiGetModuleInfoForKernel(KERNEL_PID, VSTOR_MODULE, &tai) < 0)
     return SCE_KERNEL_START_FAILED;
-  if (module_get_offset(KERNEL_PID, tai.modid, CHECK_SEGMENT, CHECK_OFFSET, &check) < 0 || check == 0)
+  vstor_modid = tai.modid;
+  if (module_get_offset(KERNEL_PID, tai.modid, CHECK_SEGMENT, CHECK_OFFSET, &vstor_check) < 0 || vstor_check == 0)
     return SCE_KERNEL_START_FAILED;
-  if (!is_path_check((const uint8_t *)check, CHECK_SIZE))
+  if (!is_path_check((const uint8_t *)vstor_check, CHECK_SIZE))
     return SCE_KERNEL_START_FAILED;
+  // Without a way to take the card back, the handlers couldn't clean up.
+  if (module_get_export_func(KERNEL_PID, VSTOR_MODULE, VSTOR_LIBRARY_NID, VSTOR_STOP_NID, &stop) < 0 || stop == 0)
+    return SCE_KERNEL_START_FAILED;
+  vstor_stop = (int (*)(void))stop;
 
   lock = ksceKernelCreateMutex("vdsusb", 0, 0, NULL);
   if (lock < 0) return SCE_KERNEL_START_FAILED;
-  patch = taiInjectDataForKernel(KERNEL_PID, tai.modid, CHECK_SEGMENT, CHECK_OFFSET, cleared, CHECK_SIZE);
-  if (patch < 0) {
+  proc_handler = ksceKernelRegisterProcEventHandler("vdsusb", &proc_events, 0);
+  sysevent_handler = ksceKernelRegisterSysEventHandler("vdsusb", on_sysevent, NULL);
+  if (proc_handler < 0 || sysevent_handler < 0 || apply_patch() < 0) {
+    drop_handlers();
     ksceKernelDeleteMutex(lock);
     lock = -1;
     return SCE_KERNEL_START_FAILED;
@@ -173,6 +348,7 @@ int module_start(SceSize args, void *argp) {
 int module_stop(SceSize args, void *argp) {
   (void)args;
   (void)argp;
+  drop_handlers();
   if (patch >= 0) {
     taiInjectReleaseForKernel(patch);
     patch = -1;
