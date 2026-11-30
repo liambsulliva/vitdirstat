@@ -30,6 +30,9 @@ pub enum Op {
     Delete,
     Extract,
     Install,
+    /// A new name in the same folder: one rename, checked on the worker
+    /// like a move, since it moves everything inside a folder too.
+    Rename,
 }
 
 impl Op {
@@ -38,12 +41,18 @@ impl Op {
     }
 
     fn from_code(c: u8) -> Option<Op> {
-        [Op::Copy, Op::Move, Op::Delete, Op::Extract, Op::Install].get(c as usize).copied()
+        [Op::Copy, Op::Move, Op::Delete, Op::Extract, Op::Install, Op::Rename].get(c as usize).copied()
     }
 
     /// Whether the op writes at a destination folder.
     pub fn has_dest(self) -> bool {
-        matches!(self, Op::Copy | Op::Move | Op::Extract)
+        matches!(self, Op::Copy | Op::Move | Op::Extract | Op::Rename)
+    }
+
+    /// Whether the op removes or renames its sources, so they and
+    /// everything in them must be allowed to change.
+    pub fn changes_source(self) -> bool {
+        matches!(self, Op::Move | Op::Delete | Op::Rename)
     }
 }
 
@@ -397,7 +406,7 @@ impl Job {
         }
         let meta = fs.stat(&src).map_err(|e| Failure::fs(&src, e))?;
         self.items[i].is_dir = meta.is_dir || matches!(self.op, Op::Extract | Op::Install);
-        let changes_source = matches!(self.op, Op::Move | Op::Delete);
+        let changes_source = self.op.changes_source();
         if changes_source {
             access.change(&src, meta.is_dir).map_err(|d| fail(d.sentence()))?;
         } else {
@@ -405,7 +414,14 @@ impl Job {
         }
         if let Some(dest) = self.dest.clone().filter(|_| self.op.has_dest()) {
             access.create_in(&dest).map_err(|d| fail(d.sentence()))?;
-            if meta.is_dir && is_inside(&dest, &src) {
+            if self.op == Op::Rename {
+                if !parent(&src).is_some_and(|p| same_name(p, &dest)) {
+                    return Err(fail("A rename stays in its folder.".into()));
+                }
+                if let Some(why) = super::names::name_error::<&str>(&self.items[i].name, &[]) {
+                    return Err(fail(why));
+                }
+            } else if meta.is_dir && is_inside(&dest, &src) {
                 return Err(fail("A folder can't go inside itself.".into()));
             }
             if self.op == Op::Move && parent(&src).is_some_and(|p| same_name(p, &dest)) {
@@ -422,16 +438,20 @@ impl Job {
         }
         let (mut bytes, mut files) = (0u64, 0u64);
         let mut blocked = None;
-        walk(fs, &src, &mut |path, e| {
+        // Stops at the first locked item: the item fails, and its size no
+        // longer matters.
+        walk_until(fs, &src, usize::MAX, &mut |path, e| {
             if !e.is_dir {
                 bytes = bytes.saturating_add(e.size);
                 files += 1;
             }
-            if changes_source && blocked.is_none() {
+            if changes_source {
                 if let Err(d) = access.change(path, e.is_dir) {
                     blocked = Some(Denied::Holds(path.to_string(), Box::new(d)));
+                    return false;
                 }
             }
+            true
         })
         .map_err(|(path, e)| Failure::fs(&path, e))?;
         if let Some(d) = blocked {
@@ -634,6 +654,10 @@ impl Job {
             match self.settle_conflict(fs, access, i) {
                 Some(Some(r)) => replace = r,
                 Some(None) => return Next::Conflict,
+                None if self.items[i].failure.is_some() => {
+                    self.items[i].phase = Phase::Failed;
+                    return self.saved(hooks);
+                }
                 None => {
                     self.items[i].phase = Phase::Skipped;
                     return self.saved(hooks);
@@ -647,6 +671,7 @@ impl Job {
             Op::Copy => Phase::Copying,
             Op::Move if self.same_device(i) => Phase::Renaming,
             Op::Move => Phase::Copying,
+            Op::Rename => Phase::Renaming,
             Op::Delete => Phase::Removing,
             Op::Extract | Op::Install => Phase::Copying,
         };
@@ -667,6 +692,15 @@ impl Job {
     fn settle_conflict(&mut self, fs: &mut dyn Fs, access: &Access, i: usize) -> Option<Option<bool>> {
         if fs.stat(&self.dest_of(i)).is_err() {
             return Some(Some(false));
+        }
+        // A rename's dialog already refused names in use; one that turns up
+        // since, other than the item itself in another case, fails it.
+        if self.op == Op::Rename {
+            if same_name(&self.dest_of(i), &self.items[i].src) {
+                return Some(Some(false));
+            }
+            self.items[i].failure = Some(Failure::new(&self.dest_of(i), "Something with that name is already there."));
+            return None;
         }
         self.items[i].conflict = true;
         let Some(choice) = self.items[i].choice.or(self.for_all) else { return Some(None) };
@@ -776,6 +810,18 @@ impl Job {
         let (src, dst) = (self.items[i].src.clone(), self.dest_of(i));
         self.progress.current = src.clone();
         hooks.progress(&self.progress);
+        // The card sees two spellings of one name as the same, so a change
+        // of case alone goes through a temporary name.
+        if src != dst && same_name(&src, &dst) {
+            let step = format!("{dst}{TEMP_SUFFIX}");
+            let first = if fs.stat(&step).is_ok() { Ok(()) } else { fs.rename(&src, &step) };
+            if let Err(e) = first.and_then(|()| fs.rename(&step, &dst)) {
+                let _ = fs.rename(&step, &src);
+                return Ok(Err(Failure::fs(&src, e)));
+            }
+            self.set_phase(i, Phase::Done, hooks)?;
+            return Ok(Ok(()));
+        }
         if let Err(e) = fs.rename(&src, &dst) {
             // After a crash the rename may have happened already.
             if !(fs.stat(&src).is_err() && fs.stat(&dst).is_ok()) {
@@ -946,7 +992,7 @@ impl Job {
             if !plain_path(&item.src) || parent(&item.src).is_none() {
                 return refuse(&item.src, "not a plain path.".into());
             }
-            let changes_source = matches!(self.op, Op::Move | Op::Delete);
+            let changes_source = self.op.changes_source();
             let src_dir = fs.stat(&item.src).map(|m| m.is_dir).ok();
             if changes_source {
                 if let Some(is_dir) = src_dir {
@@ -1177,25 +1223,55 @@ impl Writer {
 /// Calls `f` for `root` and everything inside it, parents first. A file
 /// root is visited alone.
 fn walk(fs: &mut dyn Fs, root: &str, f: &mut dyn FnMut(&str, &DirEntry)) -> Result<(), (String, FsError)> {
+    walk_until(fs, root, usize::MAX, &mut |p, e| {
+        f(p, e);
+        true
+    })
+    .map(|_| ())
+}
+
+/// How a [`walk_until`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walked {
+    All,
+    /// The callback asked to stop.
+    Stopped,
+    /// `budget` entries were seen before the end.
+    OutOfBudget,
+}
+
+/// [`walk`] that stops as soon as `f` returns false, or after `budget`
+/// entries. Each folder's entries are all seen before any folder below
+/// them, so a shallow answer comes after one listing.
+fn walk_until(fs: &mut dyn Fs, root: &str, budget: usize, f: &mut dyn FnMut(&str, &DirEntry) -> bool) -> Result<Walked, (String, FsError)> {
     let meta = fs.stat(root).map_err(|e| (root.to_string(), e))?;
-    f(root, &DirEntry { name: file_name(root).into(), is_dir: meta.is_dir, size: meta.size });
-    if !meta.is_dir {
-        return Ok(());
+    if !f(root, &DirEntry { name: file_name(root).into(), is_dir: meta.is_dir, size: meta.size }) {
+        return Ok(Walked::Stopped);
     }
-    let mut stack = vec![root.to_string()];
+    if !meta.is_dir {
+        return Ok(Walked::All);
+    }
+    let mut seen = 1usize;
+    let mut queue = std::collections::VecDeque::from([root.to_string()]);
     let mut entries = Vec::new();
-    while let Some(dir) = stack.pop() {
+    while let Some(dir) = queue.pop_front() {
         entries.clear();
         fs.list(&dir, &mut entries).map_err(|e| (dir.clone(), e))?;
         for e in &entries {
+            seen += 1;
+            if seen > budget {
+                return Ok(Walked::OutOfBudget);
+            }
             let path = join(&dir, &e.name);
-            f(&path, e);
+            if !f(&path, e) {
+                return Ok(Walked::Stopped);
+            }
             if e.is_dir {
-                stack.push(path);
+                queue.push_back(path);
             }
         }
     }
-    Ok(())
+    Ok(Walked::All)
 }
 
 /// Logical bytes and files in `path`, and whether it's a folder, for the
@@ -1233,15 +1309,43 @@ fn plain_path(path: &str) -> bool {
 /// change, as a "holds" refusal. Rename, Move and Delete use it, since
 /// changing a folder changes everything inside it.
 pub fn blocked_within(fs: &mut dyn Fs, access: &Access, path: &str) -> Option<Denied> {
+    match blocked_within_quick(fs, access, path, usize::MAX) {
+        Quick::Blocked(d) => Some(d),
+        Quick::Clear | Quick::Unsure => None,
+    }
+}
+
+/// What a bounded [`blocked_within`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Quick {
+    Blocked(Denied),
+    /// Nothing inside is locked.
+    Clear,
+    /// No lock among the first `budget` entries; the rest weren't looked
+    /// at, so the job's own check on the worker decides.
+    Unsure,
+}
+
+/// [`blocked_within`] that looks at no more than `budget` entries, for the
+/// frame thread. It stops at the first locked item, and looks at each
+/// folder's own entries before anything deeper, so a folder such as
+/// ux0:app is settled by its first listing.
+pub fn blocked_within_quick(fs: &mut dyn Fs, access: &Access, path: &str, budget: usize) -> Quick {
     let mut blocked = None;
-    let _ = walk(fs, path, &mut |p, e| {
-        if blocked.is_none() {
-            if let Err(d) = access.change(p, e.is_dir) {
-                blocked = Some(if p == path { d } else { Denied::Holds(p.to_string(), Box::new(d)) });
-            }
+    let walked = walk_until(fs, path, budget, &mut |p, e| match access.change(p, e.is_dir) {
+        Ok(_) => true,
+        Err(d) => {
+            blocked = Some(if p == path { d } else { Denied::Holds(p.to_string(), Box::new(d)) });
+            false
         }
     });
-    blocked
+    match (blocked, walked) {
+        (Some(d), _) => Quick::Blocked(d),
+        (None, Ok(Walked::OutOfBudget)) => Quick::Unsure,
+        // A folder that can't be read is left to the job, which reports it.
+        (None, Err(_)) => Quick::Unsure,
+        (None, _) => Quick::Clear,
+    }
 }
 
 /// Every name in `folder`, for Keep both.

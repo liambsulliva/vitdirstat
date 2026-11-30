@@ -826,3 +826,85 @@ fn a_job_always_holds_ux0_for_its_journal() {
     let job = Job::new(73, Op::Delete, None, &sources(&["imc0:x"]), 0);
     assert_eq!(job.devices(), ["ux0", "imc0"]);
 }
+
+/// ux0:app with 300 installed titles of 500 files each, and a data folder
+/// of 60,000 plain files: 210,000 entries, more than a real card.
+fn big_card() -> MemFs {
+    let mut fs = MemFs::new(DEVICES);
+    for t in 0..300 {
+        for f in 0..500 {
+            fs.file(&format!("ux0:app/ABCD{t:05}/f{f:03}.bin"), 1);
+        }
+    }
+    for d in 0..60 {
+        for f in 0..1000 {
+            fs.file(&format!("ux0:data/bigfolder/d{d:02}/f{f:04}.bin"), 1);
+        }
+    }
+    fs
+}
+
+#[test]
+fn a_locked_folder_is_settled_by_its_first_listing() {
+    let mut fs = big_card();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    fs.lists = 0;
+    let d = blocked_within(&mut fs, &access, "ux0:app").expect("ux0:app holds apps");
+    assert!(d.sentence().starts_with("It holds ux0:app/ABCD"), "{}", d.sentence());
+    assert_eq!(fs.lists, 1, "listed {} folders to find the first app", fs.lists);
+
+    // A big folder with nothing locked: the bounded check gives up after
+    // its budget instead of reading 60,000 entries.
+    fs.lists = 0;
+    assert_eq!(blocked_within_quick(&mut fs, &access, "ux0:data/bigfolder", 256), Quick::Unsure);
+    assert!(fs.lists <= 2, "listed {} folders for 256 entries", fs.lists);
+    // A small one is cleared outright.
+    fs.file("ux0:data/small/a.bin", 1);
+    assert_eq!(blocked_within_quick(&mut fs, &access, "ux0:data/small", 256), Quick::Clear);
+}
+
+#[test]
+fn rename_runs_as_a_job_with_the_full_check() {
+    let mut fs = big_card();
+    fs.file("ux0:data/bigfolder/deep/exploit/bootstrap.self", 3);
+    fs.file("ux0:data/plain/a.bin", 1);
+    fs.file("ux0:data/other", 1);
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let rename = |fs: &mut MemFs, src: &str, name: &str| {
+        let mut job = Job::new(80, Op::Rename, parent(src).map(str::to_string), &sources(&[src]), 0);
+        job.items[0].name = name.into();
+        assert_eq!(job.run(fs, &access, &mut TestHooks::default(), None), Run::Finished);
+        job
+    };
+    // Locked inside, past what the frame's quick check looks at.
+    assert_eq!(blocked_within_quick(&mut fs, &access, "ux0:data/bigfolder", 256), Quick::Unsure);
+    let job = rename(&mut fs, "ux0:data/bigfolder", "renamed");
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/bigfolder/deep/exploit/bootstrap.self"));
+    assert!(fs.exists("ux0:data/bigfolder"));
+    fs.lists = 0;
+    let job = rename(&mut fs, "ux0:app", "apps");
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(fs.lists <= 2, "the job's own check listed {} folders", fs.lists);
+    assert!(fs.exists("ux0:app/ABCD00000/f000.bin"));
+    // A plain folder renames; so does a change of case alone.
+    let job = rename(&mut fs, "ux0:data/plain", "Plain Files");
+    assert_eq!(job.items[0].phase, Phase::Done);
+    assert!(fs.exists("ux0:data/Plain Files/a.bin") && !fs.exists("ux0:data/plain"));
+    rename(&mut fs, "ux0:data/Plain Files", "PLAIN FILES");
+    assert!(fs.paths().contains(&"ux0:data/PLAIN FILES/a.bin".to_string()), "{:?}", fs.paths().iter().filter(|p| p.contains("lain")).collect::<Vec<_>>());
+    // A name taken since the dialog checked fails, and nothing moves.
+    let job = rename(&mut fs, "ux0:data/PLAIN FILES", "other");
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(fs.exists("ux0:data/other") && fs.exists("ux0:data/PLAIN FILES/a.bin"));
+    // A name that isn't plain, or a folder other than its own, is refused.
+    assert_eq!(rename(&mut fs, "ux0:data/other", "../tai").items[0].phase, Phase::Failed);
+    let mut job = Job::new(81, Op::Rename, Some("ux0:video".into()), &sources(&["ux0:data/other"]), 0);
+    job.items[0].name = "moved".into();
+    job.run(&mut fs, &access, &mut TestHooks::default(), None);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(fs.exists("ux0:data/other"));
+    assert_eq!(rename(&mut fs, "ux0:data/other", "named").summary().title, "Renamed named");
+}

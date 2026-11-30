@@ -260,12 +260,17 @@ fn rename_and_new_folder_through_the_keyboard() {
     press(&mut app, &tree, &[Button::Open]);
     app.keyboard_done(Some("Holiday clip.mp4".into()));
     press(&mut app, &tree, &[Button::Open]);
+    // The rename runs on the worker, which checks it in full.
+    assert!(field(&app.trace(&tree), "ops").starts_with("Progress"));
+    assert!(app.take_actions().contains(&Action::Ops));
+    let job = run_requested(&mut app, &card);
+    assert_eq!(job.op, Op::Rename);
+    app.job_done(job.op, job.summary());
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "toast"), "Renamed clip.mp4 to Holiday clip.mp4.");
     assert!(card.dir.join("ux0/video/Holiday clip.mp4").exists());
     assert!(!card.dir.join("ux0/video/clip.mp4").exists());
     assert!(app.marks.contains("ux0:video/Holiday clip.mp4"), "the mark follows the rename");
-    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Rescan(d) if d == &["ux0"])));
-    assert!(app.take_actions().contains(&Action::Ops));
 
     // A case-only rename works on a card that ignores case.
     app.marks.clear();
@@ -275,6 +280,8 @@ fn rename_and_new_folder_through_the_keyboard() {
     press(&mut app, &tree2, &[Button::Open, Button::Open]);
     app.keyboard_done(Some("GameX".into()));
     press(&mut app, &tree2, &[Button::Open]);
+    let job = run_requested(&mut app, &card);
+    app.job_done(job.op, job.summary());
     let names: Vec<String> = std::fs::read_dir(card.dir.join("ux0/data")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["GameX"]);
 

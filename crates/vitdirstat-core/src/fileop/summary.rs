@@ -51,6 +51,7 @@ fn verb(op: Op) -> Verb {
     match op {
         Op::Copy => Verb { doing: "Copying", done: "Copied", noun: "copy" },
         Op::Move => Verb { doing: "Moving", done: "Moved", noun: "move" },
+        Op::Rename => Verb { doing: "Renaming", done: "Renamed", noun: "rename" },
         Op::Delete => Verb { doing: "Deleting", done: "Deleted", noun: "delete" },
         Op::Extract => Verb { doing: "Extracting", done: "Extracted", noun: "extract" },
         Op::Install => Verb { doing: "Installing", done: "Installed", noun: "install" },
@@ -96,6 +97,7 @@ impl Job {
             match it.phase {
                 Phase::Done => done.push(row(match self.op {
                     Op::Delete => it.src.clone(),
+                    Op::Rename => format!("Was {}", it.src),
                     Op::Install => "Its bubble is on the home screen.".into(),
                     _ if it.replaced => format!("{} to {dest}, over the old one", v.done),
                     _ => format!("{} to {dest}", v.done),
@@ -238,6 +240,7 @@ impl Job {
             }
             Op::Copy => ("Copies the rest.".into(), "Removes the partial copy. What already copied stays there.".into()),
             Op::Delete => ("Deletes the rest.".into(), "Leaves the rest as it is.".into()),
+            Op::Rename => ("Renames it.".into(), "Keeps the old name.".into()),
             Op::Extract => ("Unpacks the rest.".into(), "Removes the partly unpacked files.".into()),
             Op::Install => ("Installs the rest.".into(), "Removes the partly unpacked files.".into()),
         };
