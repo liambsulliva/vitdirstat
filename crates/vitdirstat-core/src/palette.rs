@@ -21,6 +21,13 @@ pub const GREYED: u8 = 5;
 pub const HOVER: u8 = 6;
 /// The "not scanned yet" block.
 pub const UNSCANNED: u8 = 7;
+/// A focused hold bar, the mockup's `bg-hover/40`: 40% of the way from
+/// [`BG`] to [`HOVER`]. Text over it takes the short ramps after it.
+pub const TINT: u8 = 8;
+/// [`TINT_LEVELS`] - 1 shades of the foreground, then of the muted text
+/// colour, over [`TINT`].
+const TINT_TEXT: u8 = 9;
+const TINT_LEVELS: u8 = 4;
 
 /// Shades per colour step.
 pub const LEVELS: u8 = 6;
@@ -108,9 +115,18 @@ pub const TEXT_LEVELS: u8 = 8;
 const TEXT_FIRST: u8 = END as u8;
 
 /// The palette index for text in `colour` ([`FG`] or [`FG_MUTED`]) at
-/// glyph coverage `alpha`, over `ground` ([`BG`] or [`HOVER`]). Other
-/// colours draw solid wherever coverage is over half.
+/// glyph coverage `alpha`, over `ground` ([`BG`], [`HOVER`] or, with
+/// fewer shades, [`TINT`]). Other colours draw solid wherever coverage is
+/// over half.
 pub fn text(colour: u8, alpha: u8, ground: u8) -> u8 {
+    if ground == TINT && matches!(colour, FG | FG_MUTED) {
+        let level = ((alpha as u32 * TINT_LEVELS as u32 + 127) / 255) as u8;
+        return match level {
+            0 => ground,
+            l if l >= TINT_LEVELS => colour,
+            l => TINT_TEXT + u8::from(colour == FG_MUTED) * (TINT_LEVELS - 1) + l - 1,
+        };
+    }
     let level = ((alpha as u32 * TEXT_LEVELS as u32 + 127) / 255) as u8;
     if level == 0 {
         return ground;
@@ -152,6 +168,13 @@ pub fn dark() -> [u32; 256] {
     p[GREYED as usize] = 0x262626;
     p[HOVER as usize] = 0x2a2a2a;
     p[UNSCANNED as usize] = 0x2a2a2a;
+    p[TINT as usize] = mix(p[BG as usize], p[HOVER as usize], 0.4);
+    for (ramp, colour) in [FG, FG_MUTED].into_iter().enumerate() {
+        for level in 1..TINT_LEVELS {
+            let t = level as f32 / TINT_LEVELS as f32;
+            p[(TINT_TEXT + ramp as u8 * (TINT_LEVELS - 1) + level - 1) as usize] = mix(p[TINT as usize], p[colour as usize], t);
+        }
+    }
     for (ramp, (colour, ground)) in [(FG, BG), (FG_MUTED, BG), (FG, HOVER), (FG_MUTED, HOVER)].into_iter().enumerate() {
         for level in 1..TEXT_LEVELS {
             let t = level as f32 / TEXT_LEVELS as f32;
@@ -365,6 +388,18 @@ mod tests {
         let mid = index_for(class(Category::Media, Some(1)));
         assert_eq!(shaded(mid, MID_LEVEL), mid);
         assert_eq!(shaded(shaded(mid, 0), 4), mid + 1);
+    }
+
+    #[test]
+    fn a_focused_hold_bar_has_its_own_tint_and_text_shades() {
+        let p = dark();
+        assert!(p[BG as usize] < p[TINT as usize] && p[TINT as usize] < p[HOVER as usize], "{:06x}", p[TINT as usize]);
+        assert_eq!(text(FG, 0, TINT), TINT);
+        assert_eq!(text(FG, 255, TINT), FG);
+        assert!((9..=11).contains(&text(FG, 128, TINT)));
+        assert!((12..=14).contains(&text(FG_MUTED, 128, TINT)));
+        // The interface slots stay below the first tile colour.
+        assert!(text(FG_MUTED, 200, TINT) < FIRST);
     }
 
     #[test]

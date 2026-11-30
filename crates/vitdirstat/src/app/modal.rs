@@ -254,21 +254,23 @@ impl App {
         }
     }
 
+    /// The mockup's `HoldBar`: a 1 px border on every side, inset by the
+    /// panel's padding, tinted while focused, and filling with the hover
+    /// colour from the left while × is held.
     fn modal_hold(&mut self, r: Rect, label: &str, detail: &str, share: f32, focused: bool) {
-        self.fill(r, palette::BORDER);
-        let inside = Rect::new(r.x, r.y + 1, r.w, r.h - 2);
-        // Text sits on BG or HOVER only, the two grounds the font's ramps
-        // cover; the bar fills with HOVER.
-        let _ = focused;
-        self.fill(inside, palette::BG);
+        let bar = Rect::new(r.x + PAD, r.y, r.w - 2 * PAD, r.h);
+        self.fill(bar, palette::BORDER);
+        let inside = Rect::new(bar.x + 1, bar.y + 1, bar.w - 2, bar.h - 2);
+        let base = if focused { palette::TINT } else { palette::BG };
+        self.fill(inside, base);
         let filled = (inside.w as f32 * share.clamp(0.0, 1.0)) as i32;
         self.fill(Rect::new(inside.x, inside.y, filled, inside.h), palette::HOVER);
-        let ground = |at: i32| if at < inside.x + filled { palette::HOVER } else { palette::BG };
-        let y = self.baseline(r.y, r.h as f32, BODY.bold());
-        self.text_on(r.x + 20, y, label, BODY.bold(), palette::FG, ground(r.x + 20));
+        let ground = |at: i32| if at < inside.x + filled { palette::HOVER } else { base };
+        let y = self.baseline(bar.y, bar.h as f32, BODY.bold());
+        self.text_on(bar.x + 20, y, label, BODY.bold(), palette::FG, ground(bar.x + 20));
         let dw = self.width(detail, META);
-        let dx = r.right() - 20 - dw;
-        let yd = self.baseline(r.y, r.h as f32, META);
+        let dx = bar.right() - 20 - dw;
+        let yd = self.baseline(bar.y, bar.h as f32, META);
         self.text_on(dx, yd, detail, META, palette::FG_MUTED, ground(dx));
     }
 
@@ -349,4 +351,49 @@ fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vitdirstat_core::Tree;
+
+    fn hold(focused: bool, share: f32) -> (App, Rect) {
+        let mut app = App::new(&Tree::new("ux0:", 0), Box::new(crate::font::NoFont));
+        let rects = app.modal(&[
+            Block::Heading { title: "Uninstall".into(), line: None },
+            Block::Hold { label: "Hold × to uninstall".into(), detail: "1 GB".into(), share, focused },
+            Block::Footer(vec![("○".into(), "Cancel".into())]),
+        ]);
+        (app, rects[1])
+    }
+
+    fn at(app: &App, x: i32, y: i32) -> u8 {
+        app.pixels[y as usize * SCREEN_W + x as usize]
+    }
+
+    #[test]
+    fn the_hold_bar_has_a_border_on_every_side_inside_the_padding() {
+        // Device round of the archive modals: the bar had rules above and
+        // below only.
+        let (app, r) = hold(true, 0.0);
+        let (left, right, mid) = (r.x + PAD, r.right() - PAD - 1, r.y + r.h / 2);
+        assert_eq!(at(&app, left, mid), palette::BORDER, "left side");
+        assert_eq!(at(&app, right, mid), palette::BORDER, "right side");
+        assert_eq!(at(&app, r.x + r.w / 2, r.y), palette::BORDER, "top");
+        assert_eq!(at(&app, r.x + r.w / 2, r.bottom() - 1), palette::BORDER, "bottom");
+        assert_eq!(at(&app, left - 4, mid), palette::BG, "the padding stays the panel's");
+    }
+
+    #[test]
+    fn a_focused_hold_bar_is_tinted_and_fills_with_hover() {
+        let (app, r) = hold(true, 0.0);
+        let mid = r.y + r.h / 2;
+        assert_eq!(at(&app, r.right() - PAD - 4, mid), palette::TINT, "focused tint");
+        let (app, r) = hold(false, 0.0);
+        assert_eq!(at(&app, r.right() - PAD - 4, mid), palette::BG, "no tint without focus");
+        let (app, r) = hold(true, 0.5);
+        assert_eq!(at(&app, r.x + PAD + 4, mid), palette::HOVER, "filled part");
+        assert_eq!(at(&app, r.right() - PAD - 4, mid), palette::TINT, "the rest");
+    }
 }

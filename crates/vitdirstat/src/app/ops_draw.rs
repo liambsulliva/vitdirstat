@@ -192,13 +192,16 @@ impl App {
             let rest: u64 = rows.iter().skip(LIST_ROWS).map(|r| r.1).sum();
             blocks.push(Block::Row(RowSpec { small_label: true, rule: true, muted: true, right: Some(format::size(rest)), ..RowSpec::new(format!("And {} more", rows.len() - LIST_ROWS)) }));
         }
+        blocks.push(Block::Rule);
+        blocks.push(Block::Gap(12));
         let hold = blocks.len();
         let seconds = format!("{:.1} s", self.ops.settings.hold_ms as f32 / 1000.0);
         blocks.push(Block::Hold { label: "Hold × to delete".into(), detail: seconds, share: self.hold_share(), focused: true });
+        blocks.push(Block::Gap(12));
         blocks.push(footer(&[("○", "Cancel")]));
         let rects = self.modal(&blocks);
         self.ops.hits.push((rects[hold], Hit::Hold));
-        self.ops.hits.push((rects[hold + 1], Hit::Back));
+        self.ops.hits.push((rects[hold + 2], Hit::Back));
     }
 
     fn draw_progress(&mut self) {
