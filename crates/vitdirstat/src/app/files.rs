@@ -135,17 +135,18 @@ impl Stage {
 /// Where the open modal drew something a finger can press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    /// The footer row: its first hint, when it does something besides
-    /// cancel, covers the first `FIRST_HINT_W` px; the rest cancels.
+    /// Marks the footer while the blocks are built: what its first hint
+    /// presses, or None when that hint cancels too. Drawing swaps it for
+    /// one `Press` per hint.
     Footer(Option<Button>),
+    /// A footer hint.
+    Press(Button),
     /// The Keep both / Replace row.
     Choice,
     Row(usize),
     Hold,
 }
 
-/// How much of a footer row its first hint takes, from the panel's edge.
-const FIRST_HINT_W: i32 = 24 + 112;
 
 /// Why nothing may read `path` right now, as the row's note.
 fn read_block(path: &str) -> Option<String> {
@@ -532,13 +533,10 @@ pub fn tap_confirm(app: &mut App, x: i32, y: i32) -> bool {
             _ => press_confirm(app, Button::Back),
         };
     }
-    let Some(&(rect, hit)) = app.viewers.hits.iter().find(|(r, _)| r.contains(x, y)) else { return false };
+    let Some(&(_, hit)) = app.viewers.hits.iter().find(|(r, _)| r.contains(x, y)) else { return false };
     match hit {
-        Hit::Footer(first) if x < rect.x + FIRST_HINT_W => match first {
-            Some(b) => press_confirm(app, b),
-            None => press_confirm(app, Button::Back),
-        },
-        Hit::Footer(_) => press_confirm(app, Button::Back),
+        Hit::Press(b) => press_confirm(app, b),
+        Hit::Footer(_) => false,
         Hit::Choice => press_confirm(app, Button::Right),
         Hit::Row(i) => {
             if let Some(Confirm::Uninstall { index, .. }) = app.viewers.confirm.as_mut() {
@@ -698,7 +696,7 @@ fn blocks(app: &App, c: &Confirm, stage: &Stage) -> Vec<(Block, Option<Hit>)> {
             };
             out.push((hold, Some(Hit::Hold)));
             out.push((Block::Gap(4), None));
-            // × Tick needs a row, so a tap on it does nothing.
+            // × Tick needs a row, so its hint takes no tap.
             out.push((
                 Block::Footer(vec![("×".into(), "Tick".into()), ("○".into(), "Cancel".into())]),
                 Some(Hit::Footer(Some(Button::Select))),
@@ -726,7 +724,24 @@ pub fn draw_confirm(app: &mut App) {
     let stage = app.viewers.stage.clone();
     let (blocks, hits): (Vec<Block>, Vec<Option<Hit>>) = blocks(app, &c, &stage).into_iter().unzip();
     let rects = app.modal(&blocks);
-    app.viewers.hits = rects.into_iter().zip(hits).filter_map(|(r, h)| h.map(|h| (r, h))).collect();
+    let mut taps = Vec::new();
+    for (r, h) in rects.into_iter().zip(hits) {
+        match h {
+            Some(Hit::Footer(first)) => {
+                for (i, &hint) in app.ops.hint_rects.iter().enumerate() {
+                    let b = match (i, first) {
+                        (0, Some(Button::Select)) => continue,
+                        (0, Some(b)) => b,
+                        _ => Button::Back,
+                    };
+                    taps.push((hint, Hit::Press(b)));
+                }
+            }
+            Some(h) => taps.push((r, h)),
+            None => {}
+        }
+    }
+    app.viewers.hits = taps;
     app.dirty = true;
 }
 
@@ -866,9 +881,10 @@ mod tests {
         assert!(a.viewers.confirm.is_none());
     }
 
-    /// The footer's rect and where its first hint is.
-    fn footer_at(a: &App) -> Rect {
-        a.viewers.hits.iter().find(|(_, h)| matches!(h, Hit::Footer(_))).map(|(r, _)| *r).expect("a footer")
+    /// The centre of the footer's `i`th hint.
+    fn hint(a: &App, i: usize) -> (i32, i32) {
+        let r = a.ops.hint_rects[i];
+        (r.x + r.w / 2, r.y + r.h / 2)
     }
 
     #[test]
@@ -900,20 +916,23 @@ mod tests {
     #[test]
     fn the_footers_first_hint_goes_and_the_rest_cancels() {
         let mut a = with(extract(Some(Ok(10)), 100, false));
-        let f = footer_at(&a);
-        tap_confirm(&mut a, f.x + 40, f.y + f.h / 2);
+        let (x, y) = hint(&a, 0);
+        tap_confirm(&mut a, x, y);
         assert_eq!(a.viewers.stage, Stage::Running { step: 0 }, "× Extract");
         let mut a = with(extract(Some(Ok(10)), 100, false));
-        let f = footer_at(&a);
-        assert!(tap_confirm(&mut a, f.x + 200, f.y + f.h / 2), "○ Cancel");
+        let (x, y) = hint(&a, 1);
+        assert!(tap_confirm(&mut a, x, y), "○ Cancel");
         assert!(a.viewers.confirm.is_none());
         let mut a = with(extract(Some(Ok(1000)), 100, false));
-        let f = footer_at(&a);
-        assert!(tap_confirm(&mut a, f.x + 40, f.y + f.h / 2), "only ○ Cancel when it can't fit");
+        assert_eq!(a.ops.hint_rects.len(), 1, "only ○ Cancel when it can't fit");
+        let (x, y) = hint(&a, 0);
+        assert!(tap_confirm(&mut a, x, y));
         let mut a = uninstall();
-        let f = footer_at(&a);
-        assert!(!tap_confirm(&mut a, f.x + 40, f.y + f.h / 2), "× Tick needs a row");
+        let (x, y) = hint(&a, 0);
+        assert!(!tap_confirm(&mut a, x, y), "× Tick needs a row");
         assert!(a.ops.hold.is_none());
+        let (x, y) = hint(&a, 1);
+        assert!(tap_confirm(&mut a, x, y), "○ Cancel");
     }
 
     fn uninstall_rows() -> Vec<UninstallRow> {
