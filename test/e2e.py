@@ -155,6 +155,10 @@ class Suite:
         wrong = []
         if self.state.get("inputs") != str(self.human.sent):
             wrong.append(f"ghost or lost input: the app acted on {self.state.get('inputs')} of {self.human.sent} inputs")
+            # Count from the app's number from here on, so one lost press fails
+            # one check and not every check after it.
+            if (self.state.get("inputs") or "").isdigit():
+                self.human.sent = int(self.state["inputs"])
         lag = int(self.state.get("lag", "0ms").rstrip("ms") or 0)
         self.max_lag = max(self.max_lag, lag)
         if lag > LAG_LIMIT_MS:
