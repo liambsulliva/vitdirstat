@@ -2,6 +2,7 @@
 //! mockup's `openUninstall` groups them. The base app always goes; data
 //! folders start ticked only on a sure match, and saves start unticked.
 
+use crate::fileop::{Access, Denied};
 use crate::owner::{Attribution, Part, SURE, TitleTable, attribute};
 use crate::rules::DataEntry;
 use crate::tree::{Metric, NodeId, Tree};
@@ -29,6 +30,35 @@ impl Row {
             Some(c) => format!("{}, likely match, {c}%", self.detail),
         }
     }
+}
+
+/// Whether Uninstall may remove `path`. A title's own folders are
+/// Managed, which is what Uninstall is for; everything else the rules
+/// refuse stays refused, such as a locked folder, read-only ur0,
+/// VitDirStat's own data or a device USB mode has.
+pub fn removable(access: &Access, path: &str) -> Result<(), Denied> {
+    match access.change(path, true) {
+        Ok(_) | Err(Denied::Managed(_)) => Ok(()),
+        Err(d) => Err(d),
+    }
+}
+
+/// `rows` with every path Uninstall may not remove left out, and rows left
+/// with no path dropped.
+pub fn reachable(rows: Vec<Row>, access: &Access) -> Vec<Row> {
+    rows.into_iter()
+        .filter_map(|mut r| {
+            let before = r.paths.len();
+            r.paths.retain(|p| removable(access, p).is_ok());
+            if r.paths.is_empty() {
+                return None;
+            }
+            if r.paths.len() != before {
+                r.detail = if r.paths.len() == 1 { r.paths[0].clone() } else { format!("{} folders", r.paths.len()) };
+            }
+            Some(r)
+        })
+        .collect()
 }
 
 const ORDER: [&str; 7] = ["Base app", "Update", "DLC", "rePatch", "reAddcont", "Data folder", "Saves"];
@@ -154,6 +184,39 @@ mod tests {
         let rows = checklist(&tree(), &table(), &[], "VITASHELL", Metric::Logical);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].paths, ["ux0:app/VITASHELL"]);
+    }
+
+    #[test]
+    fn paths_the_rules_refuse_stay_out_of_the_checklist() {
+        let rules = crate::Rules::builtin();
+        let mut access = Access::new(&rules, false);
+        access.unavailable.push(("uma0".into(), "The computer has uma0.".into()));
+        assert_eq!(removable(&access, "ux0:app/PCSE00120"), Ok(()), "Managed is what Uninstall is for");
+        assert_eq!(removable(&access, "ux0:patch/PCSE00120"), Ok(()));
+        assert_eq!(removable(&access, "ur0:user/00/savedata/PCSE00120"), Err(Denied::ReadOnly));
+        assert!(removable(&access, "uma0:rePatch/PCSE00120").is_err(), "USB mode has uma0");
+        assert!(removable(&access, "ux0:data/VitDirStat").is_err());
+        let row = |label: &str, paths: &[&str]| Row {
+            label: label.into(),
+            detail: paths[0].into(),
+            size: 1,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            checked: true,
+            locked: false,
+            confidence: None,
+        };
+        let rows = reachable(
+            vec![
+                row("Base app", &["ux0:app/PCSE00120"]),
+                row("rePatch", &["ux0:rePatch/PCSE00120", "uma0:rePatch/PCSE00120"]),
+                row("Saves", &["ur0:user/00/savedata/PCSE00120"]),
+            ],
+            &access,
+        );
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Base app", "rePatch"]);
+        assert_eq!(rows[1].paths, ["ux0:rePatch/PCSE00120"]);
+        assert_eq!(rows[1].detail, "ux0:rePatch/PCSE00120");
     }
 
     #[test]

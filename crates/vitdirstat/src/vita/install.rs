@@ -253,6 +253,24 @@ pub fn title(title_id: &str) -> Option<vitdirstat_core::owner::Title> {
 pub fn uninstall(title_id: &str, paths: &[String], step: &std::sync::atomic::AtomicU8, dry: bool) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let tid = std::ffi::CString::new(title_id).map_err(|_| "Bad title ID.".to_string())?;
+    // USB mode can't take a device while the uninstall works on it, and a
+    // device it already has stops the uninstall before anything changes.
+    let mut devices: Vec<String> = paths.iter().map(|p| vitdirstat_core::fileop::device(p).to_ascii_lowercase()).collect();
+    devices.push("ux0".into());
+    devices.sort();
+    devices.dedup();
+    let _holds = devices
+        .iter()
+        .map(|d| crate::usb::lock::hold(&format!("{d}:")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|b| b.to_string())?;
+    // The checklist already left out what the rules refuse; this holds
+    // the line here too, so ur0 and VitDirStat's own data stay untouched.
+    let rules = vitdirstat_core::Rules::builtin();
+    let access = vitdirstat_core::fileop::Access::new(&rules, true);
+    for path in paths {
+        vitdirstat_core::uninstall::removable(&access, path).map_err(|d| d.sentence())?;
+    }
     if dry {
         log!("uninstall: dry run for {title_id}, removing nothing ({} folders ticked)", paths.len());
         for s in 0..3 {
