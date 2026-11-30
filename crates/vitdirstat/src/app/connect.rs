@@ -87,8 +87,6 @@ pub struct Connect {
     pub(super) overlay: Option<Overlay>,
     /// Where the footer item was drawn, for touch.
     footer: Option<Rect>,
-    /// Metrics (`None`) and glyphs still to render, see [`warm_step`].
-    warm: std::collections::VecDeque<(Option<char>, Style)>,
 }
 
 impl Connect {
@@ -345,55 +343,36 @@ pub(super) fn draw_footer_item(app: &mut App, y: i32, right: i32) -> i32 {
     x - 16
 }
 
-/// The text styles the Start menu, the FTP dialogs and Settings use, and
-/// the characters to have ready in each.
+/// The text styles the first screen, the Start menu, the FTP dialogs and
+/// Settings use, in the order they're first needed, and the characters
+/// to have ready in each.
 const WARM: &[(Style, &str)] = &[
-    (META.bold(), LETTERS),
-    (BODY, LETTERS),
     (META, LETTERS),
-    (SMALL, LETTERS),
+    (META.bold(), LETTERS),
     (HEADING.bold(), LETTERS),
+    (SMALL, LETTERS),
+    (BODY, LETTERS),
     (BODY.bold(), LETTERS),
     (DISPLAY.bold(), "0123456789"),
     (Style::new(28).bold(), "Settings"),
 ];
-const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-?!/()'\u{2026}\u{00d7}";
+const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-?!/()'%\u{2026}\u{00d7}";
 
-/// Queues every style's metrics, then its glyphs, for [`warm_step`]. The
-/// system font takes up to 10 ms a glyph and longer for a style's first
-/// metrics, which a first Start menu or PIN would otherwise wait for.
+/// What the font warm-up thread renders ahead: every style's metrics
+/// (`None`), then its glyphs. The system font takes up to 10 ms a glyph,
+/// and longer for a style's first metrics, which the first frame, a first
+/// Start menu or the PIN would otherwise wait for.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-pub fn warm_glyphs(app: &mut App) {
-    app.connect.warm = WARM.iter().map(|&(style, _)| (None, style)).collect();
+pub fn warm_list() -> Vec<(Option<char>, Style)> {
+    let mut list: Vec<(Option<char>, Style)> = WARM.iter().map(|&(style, _)| (None, style)).collect();
     for &(style, chars) in WARM {
-        app.connect.warm.extend(chars.chars().map(|c| (Some(c), style)));
-    }
-}
-
-/// Renders queued glyphs into the font's cache until `budget` is spent,
-/// so a frame never waits long on it. Returns whether any are left.
-#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-pub fn warm_step(app: &mut App, budget: std::time::Duration) -> bool {
-    if app.connect.warm.is_empty() {
-        return false;
-    }
-    let start = std::time::Instant::now();
-    while start.elapsed() < budget {
-        let Some((c, style)) = app.connect.warm.pop_front() else { break };
-        match c {
-            None => {
-                app.baseline(0, 20.0, style);
-            }
-            Some(c) => {
-                let _ = app.font.glyph(c, style);
+        for c in chars.chars() {
+            if !list.contains(&(Some(c), style)) {
+                list.push((Some(c), style));
             }
         }
     }
-    if app.connect.warm.is_empty() {
-        crate::log::log!("glyphs ready");
-        return false;
-    }
-    true
+    list
 }
 
 /// Draws the open Connect screen over everything else.
@@ -706,14 +685,13 @@ mod tests {
     }
 
     #[test]
-    fn warm_up_runs_in_steps_and_ends() {
-        let (mut app, _) = app();
-        warm_glyphs(&mut app);
-        let queued = app.connect.warm.len();
-        assert!(queued > WARM.len() * 2);
-        assert!(!warm_step(&mut app, std::time::Duration::from_secs(5)));
-        assert!(app.connect.warm.is_empty());
-        assert!(!warm_step(&mut app, std::time::Duration::from_secs(1)));
+    fn warm_list_puts_metrics_and_the_first_screen_first() {
+        let list = warm_list();
+        assert!(list[..WARM.len()].iter().all(|(c, _)| c.is_none()));
+        assert_eq!(list[WARM.len()], (Some('a'), META));
+        assert!(list.contains(&(Some('7'), DISPLAY.bold())));
+        let unique: std::collections::HashSet<_> = list.iter().collect();
+        assert_eq!(unique.len(), list.len());
     }
 
     #[test]

@@ -110,6 +110,9 @@ pub fn run() {
     crate::log::init(DATA_DIR, LOG_PATH);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
     log_firmware();
+    // Glyphs render on their own thread while the caches load, so the first
+    // frame and the first presses don't wait on the font.
+    font::start_warmer(crate::app::connect::warm_list());
     memory::log_state("at start");
     #[cfg(feature = "memprobe")]
     memory::probe_dictionaries();
