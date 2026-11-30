@@ -1,12 +1,17 @@
 //! A plain append-only log file, with a panic hook that writes to it. On
 //! the Vita a panic's message would otherwise go to a stderr nobody reads.
+//!
+//! The log never loses the session before the current one: a log too big
+//! to keep appending to moves to `<name>.1.<ext>` (replacing an older one)
+//! instead of being emptied, so after a freeze and a relaunch the frozen
+//! session is still there. The two files stay under [`ROTATE_BYTES`] each.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-static FILE: Mutex<Option<File>> = Mutex::new(None);
+static FILE: Mutex<Option<LogFile>> = Mutex::new(None);
 static START: OnceLock<Instant> = OnceLock::new();
 static PATH: OnceLock<String> = OnceLock::new();
 /// Lines kept while USB mode has the log's device, oldest first.
@@ -14,17 +19,84 @@ static HELD: Mutex<Option<Vec<String>>> = Mutex::new(None);
 /// Past this many held lines, the oldest go.
 const HELD_LINES: usize = 4000;
 
-/// Older runs past this size are dropped at start-up.
+/// A log at least this big at launch moves aside instead of growing.
 const KEEP_BYTES: u64 = 512 * 1024;
+/// A session that writes this much moves its log aside and starts afresh,
+/// so neither file grows without bound.
+const ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+/// Each line reaches the kernel at once; the card gets the data at least
+/// this often, so a hard reboot loses about a second at most. Syncing every
+/// line would cost the frame thread a card write each time.
+const SYNC_EVERY: Duration = Duration::from_secs(1);
+
+/// `log.txt` becomes `log.1.txt`.
+pub fn previous_path(path: &str) -> String {
+    match path.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.contains('/') => format!("{stem}.1.{ext}"),
+        _ => format!("{path}.1"),
+    }
+}
+
+/// The open log, with what it needs to rotate and sync.
+pub(crate) struct LogFile {
+    file: File,
+    path: String,
+    size: u64,
+    rotate_at: u64,
+    last_sync: Instant,
+}
+
+impl LogFile {
+    /// Opens `path` for appending. A log already `keep` bytes or more
+    /// moves to [`previous_path`] first.
+    pub(crate) fn open(path: &str, keep: u64, rotate_at: u64) -> io::Result<LogFile> {
+        // A log this small never reaches 2 GiB, so std's 32-bit sizes are
+        // fine.
+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+        let size = if size >= keep {
+            move_aside(path)?;
+            0
+        } else {
+            size
+        };
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(LogFile { file, path: path.to_string(), size, rotate_at, last_sync: Instant::now() })
+    }
+
+    /// Writes one line in a single write, rotating first when the file is
+    /// full, and syncs to the card when [`SYNC_EVERY`] has passed.
+    pub(crate) fn line(&mut self, line: &str) {
+        if self.size >= self.rotate_at {
+            if let Ok(fresh) = LogFile::open(&self.path, 0, self.rotate_at) {
+                *self = fresh;
+            }
+        }
+        let mut text = String::with_capacity(line.len() + 1);
+        text.push_str(line);
+        text.push('\n');
+        if self.file.write_all(text.as_bytes()).is_ok() {
+            self.size += text.len() as u64;
+        }
+        if self.last_sync.elapsed() >= SYNC_EVERY {
+            let _ = self.file.sync_data();
+            self.last_sync = Instant::now();
+        }
+    }
+}
+
+/// Moves `path` to its previous name, replacing whatever had it.
+fn move_aside(path: &str) -> io::Result<()> {
+    let old = previous_path(path);
+    // The Vita's rename won't replace a file, so the older one goes first.
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(path, &old)
+}
 
 pub fn init(dir: &str, path: &str) {
     START.get_or_init(Instant::now);
     PATH.get_or_init(|| path.to_string());
     let _ = std::fs::create_dir_all(dir);
-    // A log this small never reaches 2 GiB, so std's 32-bit sizes are fine.
-    let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > KEEP_BYTES);
-    let file = OpenOptions::new().create(true).append(!too_big).write(true).truncate(too_big).open(path);
-    if let Ok(f) = file {
+    if let Ok(f) = LogFile::open(path, KEEP_BYTES, ROTATE_BYTES) {
         *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
     std::panic::set_hook(Box::new(|info| {
@@ -45,8 +117,7 @@ pub fn write(line: &str) {
     }
     let mut guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = guard.as_mut() {
-        let _ = writeln!(f, "{line}");
-        let _ = f.flush();
+        f.line(&line);
     }
 }
 
@@ -58,7 +129,9 @@ pub fn hold(device: &str) {
         return;
     }
     *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
-    *FILE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = f.file.sync_data();
+    }
 }
 
 /// Opens the log again and writes the lines kept since [`hold`].
@@ -66,11 +139,11 @@ pub fn release() {
     let Some(held) = HELD.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     let Some(path) = PATH.get() else { return };
     let mut guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    // Appends whatever its size: this session's earlier lines are in it.
+    if let Ok(mut f) = LogFile::open(path, u64::MAX, ROTATE_BYTES) {
         for line in held {
-            let _ = writeln!(f, "{line}");
+            f.line(&line);
         }
-        let _ = f.flush();
         *guard = Some(f);
     }
 }
@@ -79,3 +152,83 @@ macro_rules! log {
     ($($arg:tt)*) => { $crate::log::write(&format!($($arg)*)) };
 }
 pub(crate) use log;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vdst-log-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn read(path: &str) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[test]
+    fn previous_names() {
+        assert_eq!(previous_path("ux0:data/VitDirStat/log.txt"), "ux0:data/VitDirStat/log.1.txt");
+        assert_eq!(previous_path("vitdirstat.log"), "vitdirstat.1.log");
+        assert_eq!(previous_path("log"), "log.1");
+    }
+
+    #[test]
+    fn a_small_log_keeps_growing_across_launches() {
+        let d = dir("small");
+        let path = d.join("log.txt").to_string_lossy().into_owned();
+        LogFile::open(&path, 1024, 1 << 20).unwrap().line("first session");
+        LogFile::open(&path, 1024, 1 << 20).unwrap().line("second session");
+        assert_eq!(read(&path), "first session\nsecond session\n");
+        assert!(std::fs::metadata(previous_path(&path)).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_big_log_moves_aside_at_launch_instead_of_being_emptied() {
+        let d = dir("big");
+        let path = d.join("log.txt").to_string_lossy().into_owned();
+        let old = previous_path(&path);
+        std::fs::write(&old, "two sessions ago\n").unwrap();
+        // The session that froze, big enough to move aside.
+        let frozen = format!("{}the last line before the freeze\n", "x".repeat(2000));
+        std::fs::write(&path, &frozen).unwrap();
+        LogFile::open(&path, 1024, 1 << 20).unwrap().line("relaunch");
+        assert_eq!(read(&old), frozen, "the frozen session was lost");
+        assert_eq!(read(&path), "relaunch\n");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_long_session_rotates_and_both_files_stay_bounded() {
+        let d = dir("long");
+        let path = d.join("log.txt").to_string_lossy().into_owned();
+        let mut log = LogFile::open(&path, 1024, 1000).unwrap();
+        for n in 0..500 {
+            log.line(&format!("line {n:04} of a busy session"));
+        }
+        let (now, before) = (read(&path), read(&previous_path(&path)));
+        assert!(now.len() <= 1000 + 64 && before.len() <= 1000 + 64, "{} and {} bytes", now.len(), before.len());
+        assert!(now.ends_with("line 0499 of a busy session\n"));
+        // The newest lines are in the current file, the ones just before in
+        // the previous, with nothing lost between them.
+        let first_now: u32 = now[5..9].parse().unwrap();
+        let last_before: u32 = before.lines().last().unwrap()[5..9].parse().unwrap();
+        assert_eq!(last_before + 1, first_now);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn every_line_is_in_the_file_as_soon_as_it_is_written() {
+        let d = dir("now");
+        let path = d.join("log.txt").to_string_lossy().into_owned();
+        let mut log = LogFile::open(&path, 1024, 1 << 20).unwrap();
+        log.line("one");
+        assert_eq!(read(&path), "one\n");
+        log.line("two");
+        assert_eq!(read(&path), "one\ntwo\n");
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
