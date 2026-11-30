@@ -62,10 +62,14 @@ export function protectionNote(
 function sentence(level: Protection, explain?: string): [string, string] {
 	if (level === 'never') return explain ? ['Locked', `because ${explain}.`] : ['Locked.', ''];
 	if (level === 'managed') {
-		return explain ? ['Use Uninstall', `because ${explain}.`] : ['Use Uninstall', 'so LiveArea stays in sync.'];
+		return explain
+			? ['Use Uninstall', `because ${explain}.`]
+			: ['Use Uninstall', 'so LiveArea stays in sync.'];
 	}
 	if (level === 'caution') {
-		return explain ? ['Deleting it is permanent,', `and ${explain}.`] : ['Deleting it is permanent.', ''];
+		return explain
+			? ['Deleting it is permanent,', `and ${explain}.`]
+			: ['Deleting it is permanent.', ''];
 	}
 	return ['', 'Safe because nothing depends on it.'];
 }

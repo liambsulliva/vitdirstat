@@ -1729,8 +1729,7 @@ class App {
 
 	tailnetBlock(): string | null {
 		const t = this.sim.tailnet;
-		if (this.usbBlock(this.usb?.device ?? ''))
-			return "Tailnet can't run while USB mode does.";
+		if (this.usbBlock(this.usb?.device ?? '')) return "Tailnet can't run while USB mode does.";
 		if (t === 'stopped')
 			return this.sim.isTailnetClosedByUsb
 				? 'USB mode closed the Tailnet Daemon, so open its bubble again.'
@@ -1808,9 +1807,7 @@ class App {
 		const changed = this.ftp?.transfers.filter((x) => x.isUpload && x.done > 0).length ?? 0;
 		this.ftp = null;
 		this.overlays = [];
-		this.say(
-			changed > 0 ? 'FTP stopped, so rescan to see the files it changed.' : 'FTP stopped.'
-		);
+		this.say(changed > 0 ? 'FTP stopped, so rescan to see the files it changed.' : 'FTP stopped.');
 	}
 
 	stepUsbDevice(dir: 1 | -1): void {
@@ -1903,9 +1900,7 @@ class App {
 		const device = this.usb?.device ?? this.usbDevice;
 		this.usb = null;
 		this.overlays = [];
-		this.say(
-			`USB mode stopped, so rescan ${device} to see what changed.`
-		);
+		this.say(`USB mode stopped, so rescan ${device} to see what changed.`);
 	}
 
 	/** Leaves a failed start's popup; nothing was handed over, so nothing to undo here. */
