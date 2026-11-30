@@ -27,5 +27,14 @@ target_link_libraries(vdsusb
 set_target_properties(vdsusb PROPERTIES LINK_FLAGS "-nostdlib")
 
 vita_create_self(vdsusb.skprx vdsusb CONFIG exports.yml UNSAFE)
-# The app's import stub for vdsusbListMounts (libvdsusb_stub_weak.a).
+# The import stubs for vdsusb's syscalls (libvdsusb_stub.a), which only the
+# bridge links. The app never imports them: see bridge/main.c.
 vita_create_stubs(stubs vdsusb ${CMAKE_CURRENT_SOURCE_DIR}/exports.yml KERNEL)
+
+# vdsbridge.suprx: a user module the app loads after vdsusb, so its imports
+# of the syscalls resolve, and which hands their addresses to the app.
+add_executable(vdsbridge bridge/main.c)
+add_dependencies(vdsbridge stubs)
+target_link_libraries(vdsbridge ${CMAKE_CURRENT_BINARY_DIR}/libvdsusb_stub.a)
+set_target_properties(vdsbridge PROPERTIES LINK_FLAGS "-nostdlib")
+vita_create_self(vdsbridge.suprx vdsbridge CONFIG bridge/exports.yml UNSAFE)

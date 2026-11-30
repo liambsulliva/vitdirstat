@@ -53,6 +53,7 @@ L = {
     "lock": ("usb: lock the PS button and menus: ", rf"usb: lock the PS button and menus: {OK}"),
     "apps": ("usb: close other apps: ", r"usb: close other apps: "),
     "load": ("usb: load {MODULE_PATH}: ", r"usb: (load \S+: 0x[0-9a-f]{8}|vdsusb is still loaded from an earlier session)"),
+    "bridge": ("usb: load the bridge {BRIDGE_PATH}: ", r"usb: load the bridge \S+: 0x[0-9a-f]{8} \(start 0x0\), ready true$"),
     "begin": ("usb: begin the module's session: ", rf"usb: begin the module's session: {OK}"),
     "table": ("usb: mount {:#x} {} on ", r"usb: mount 0x[0-9a-f]+ \S*:? on "),
     "card": ("usb: {device} is on {block}", rf"usb: {DEVICE} is on sdstor0:\S+$"),
@@ -67,18 +68,22 @@ L = {
     "unlock": ("usb: unlock the PS button and menus: ", r"usb: unlock the PS button and menus: "),
     "over": ("usb: session over: ", r"usb: session over: "),
     "slept": ("usb: the module took the card back for a suspend", r"usb: the module took the card back for a suspend"),
-    "probe_line": ("Probe only: card found. See the log.", r"usb: USB mode didn't start \| Probe only: card found\. See the log\."),
+    "probe_line": ("The probe found the card, and the log has the details.", r"usb: USB mode didn't start \| The probe found the card, and the log has the details\."),
 }
 ENDINGS = {
     "start": r"usb: Stopped \{ device: \"ux0\" \}",
     "unplug": r"usb: Unplugged \{ device: \"ux0\" \}",
     "suspend": r"usb: Slept \{ device: \"ux0\" \}",
 }
-SETUP = ["start", "lock", "apps", "load", "begin", "table", "card", "mtp_off", "unmount", "expose"]
+SETUP = ["start", "lock", "apps", "load", "bridge", "begin", "table", "card", "mtp_off", "unmount", "expose"]
 UNDO = ["vstor_off", "remount", "mtp_on", "end", "unlock", "over"]
 # The popup's line comes from the frame loop and "session over" from the
 # session thread, so neither is held to an order against the other.
-PROBE = ["start", "load", "begin", "table", "card", "end"]
+PROBE = ["start", "load", "bridge", "begin", "table", "card", "end"]
+# A probe must load vdsusb itself, after the app's launch: with a copy left
+# loaded from earlier, the bridge's imports would resolve either way and the
+# probe couldn't tell a fixed build from a broken one.
+REUSED = r"usb: vdsusb is still loaded from an earlier session"
 # Lines a probe must never log: it changes nothing.
 PROBE_NEVER = [r"usb: unmount ", r"usb: expose ", r"usb: stop MTP", r"usb: lock the PS", r"usb: close other apps"]
 
@@ -253,8 +258,10 @@ class Run:
         self.real_vpk, self.probe_vpk, self.skip_install = real_vpk, probe_vpk, skip_install
         self.installed = None
         self.passed = []
-        # Seconds between looks at ux0 while waiting for it.
+        # Seconds between looks at ux0 while waiting for it, and how long a
+        # probe gets to report.
         self.poll = 2
+        self.probe_wait = 30
 
     def ok(self, what):
         self.passed.append(what)
@@ -340,17 +347,18 @@ class Run:
         before = self.listings(show=True)
         downs = self.downs = self.vita.usb_row_downs()
         self.vita.press("start", *["down"] * downs, "cross")
-        deadline = time.monotonic() + 30
-        since = []
-        while time.monotonic() < deadline:
+        deadline = time.monotonic() + self.probe_wait
+        while True:
             since = session_lines(self.vita.lines() or [])
-            if any(re.search(L["probe_line"][1], l) for l in since):
+            if any(re.search(L["probe_line"][1], l) for l in since) or time.monotonic() >= deadline:
                 break
             time.sleep(2)
         self.vita.shot("probe-done")
         for line in since:
             if re.search(L["table"][1] + "|" + L["card"][1] + "|usb: won't expose", line):
                 print(f"  log   {line}")
+        self.require(not any(re.search(REUSED, l) for l in since), "the probe loaded vdsusb after the app's launch",
+                     "vdsusb was already loaded: restart the Vita (Liam's OK) and run the probe again")
         self.require(check_sequence(since, PROBE) is None, "the probe loaded, read the table, chose a card and unloaded",
                      f"missing: {check_sequence(since, PROBE)}")
         self.require(any(re.search(L["probe_line"][1], l) for l in since), "the popup says the probe found the card")
