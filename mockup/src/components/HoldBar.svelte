@@ -11,9 +11,9 @@
 </script>
 
 <button
-	class="relative flex h-[56px] w-full touch-none items-center justify-between overflow-hidden border-2 px-5 text-left text-body font-bold {isFocused
-		? 'border-fg'
-		: 'border-line'}"
+	class="relative flex h-[56px] w-full touch-none items-center justify-between overflow-hidden border border-line px-5 text-left text-body font-bold {isFocused
+		? 'bg-hover/40'
+		: ''}"
 	onpointerdown={(e) => {
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		app.startHold();

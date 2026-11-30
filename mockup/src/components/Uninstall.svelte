@@ -2,6 +2,7 @@
 	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
 	import HoldBar from './HoldBar.svelte';
+	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
 
 	interface UninstallProps {
@@ -18,70 +19,91 @@
 
 	function matchLabel(confidence: number | null): string {
 		if (confidence === null) return '';
-		return confidence >= 0.99 ? 'Sure match' : `Likely match, ${Math.round(confidence * 100)}%`;
+		return confidence >= 0.99 ? 'sure match' : `likely match, ${Math.round(confidence * 100)}%`;
 	}
+
+	const step = $derived(
+		overlay.share < 0.3
+			? 'Closing the app…'
+			: overlay.share < 0.9
+				? 'Removing its files…'
+				: 'Updating LiveArea…'
+	);
 </script>
 
-<Panel label="Uninstall" isFull>
-	<div class="flex h-[64px] shrink-0 items-end justify-between border-b border-line px-6 pb-3">
-		<h2 class="truncate text-title leading-none font-bold tracking-[-0.03em]">
-			Uninstall {overlay.name}
-		</h2>
-		<p class="shrink-0 pl-4 text-meta text-muted">Keeps LiveArea in sync.</p>
-	</div>
-	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
-		{#each overlay.rows as row, i (i)}
-			<li bind:this={items[i]}>
-				<button
-					class="flex w-full items-center gap-4 border-b border-line px-6 py-2.5 text-left {overlay.index ===
-					i
-						? 'bg-hover'
-						: 'hover:bg-hover/50'}"
-					aria-pressed={row.isChecked}
-					onclick={() => {
-						overlay.index = i;
-						if (!row.isLocked) row.isChecked = !row.isChecked;
-					}}
-				>
-					<span
-						class="flex size-[18px] shrink-0 items-center justify-center border-2 {row.isChecked
-							? 'border-fg bg-fg'
-							: 'border-muted'} {row.isLocked ? 'opacity-50' : ''}"
-					>
-						{#if row.isChecked}<span class="size-[6px] bg-bg"></span>{/if}
-					</span>
-					<span class="flex min-w-0 flex-1 flex-col">
-						<span class="text-body">
-							{row.label}
-							{#if row.isLocked}<span class="text-small text-muted">Always removed</span>{/if}
-							{#if row.label === 'Saves'}<span class="text-small text-muted">
-									Kept unless you tick it
-								</span>{/if}
-						</span>
-						<span class="truncate text-small text-muted">
-							{row.detail}{row.confidence !== null ? `, ${matchLabel(row.confidence)}` : ''}
-						</span>
-					</span>
-					<span class="shrink-0 text-meta tabular-nums">{formatSize(row.size)}</span>
-				</button>
-			</li>
-		{/each}
-	</ul>
-	<div class="flex shrink-0 flex-col gap-2 border-t border-line px-6 pt-3 pb-3">
-		<div
-			bind:this={items[overlay.rows.length]}
-			role="presentation"
-			onpointerenter={() => (overlay.index = overlay.rows.length)}
-		>
-			<HoldBar
-				label="Hold × to uninstall"
-				detail="{formatSize(total)}, {(app.holdMs / 1000).toFixed(1)} s"
-				isFocused={overlay.index === overlay.rows.length}
-			/>
+<Panel label="Uninstall" width={520} isDismissable={overlay.stage.state !== 'running'}>
+	{#if overlay.stage.state === 'confirm'}
+		<div class="flex shrink-0 flex-col gap-0.5 px-6 pt-5 pb-3">
+			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Uninstall {overlay.name}</h2>
 		</div>
-		<p class="text-meta text-muted">
-			<span class="font-bold text-fg">×</span> Tick or untick
-			<span class="ml-4 font-bold text-fg">○</span> Cancel
+		<ul class="no-scrollbar max-h-[220px] min-h-0 overflow-y-auto border-y border-line">
+			{#each overlay.rows as row, i (i)}
+				<li bind:this={items[i]}>
+					<button
+						class="flex w-full items-center gap-3 px-6 py-2 text-left {overlay.index === i
+							? 'bg-hover'
+							: 'hover:bg-hover/50'}"
+						aria-pressed={row.isChecked}
+						onclick={() => {
+							overlay.index = i;
+							if (!row.isLocked) row.isChecked = !row.isChecked;
+						}}
+					>
+						<span
+							class="flex size-[16px] shrink-0 items-center justify-center border {row.isChecked
+								? 'border-fg bg-fg'
+								: 'border-line'} {row.isLocked ? 'opacity-50' : ''}"
+						>
+							{#if row.isChecked}<span class="size-[6px] bg-bg"></span>{/if}
+						</span>
+						<span class="flex min-w-0 flex-1 flex-col">
+							<span class="text-meta">{row.label}</span>
+							<span class="truncate text-small text-muted">
+								{row.detail}{row.confidence !== null ? `, ${matchLabel(row.confidence)}` : ''}
+							</span>
+						</span>
+						<span class="shrink-0 text-meta tabular-nums">{formatSize(row.size)}</span>
+					</button>
+				</li>
+			{/each}
+		</ul>
+		<div class="flex shrink-0 flex-col gap-2 px-6 pt-3 pb-3">
+			<div
+				bind:this={items[overlay.rows.length]}
+				role="presentation"
+				onpointerenter={() => (overlay.index = overlay.rows.length)}
+			>
+				<HoldBar
+					label="Hold × to uninstall"
+					detail={formatSize(total)}
+					isFocused={overlay.index === overlay.rows.length}
+				/>
+			</div>
+			<p class="text-meta text-muted">
+				<span class="font-bold text-fg">×</span> Tick
+				<button class="ml-4 hover:text-fg" onclick={() => app.closeOverlay()}>
+					<span class="font-bold text-fg">○</span> Cancel
+				</button>
+			</p>
+		</div>
+	{:else if overlay.stage.state === 'running'}
+		<div class="flex flex-col gap-4 px-6 py-5">
+			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
+				Uninstalling {overlay.name}
+			</h2>
+			<ModalProgress share={overlay.share} line={step} />
+		</div>
+	{:else}
+		<div class="flex flex-col gap-1 px-6 py-5">
+			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
+				{overlay.name} didn't uninstall
+			</h2>
+			<p class="text-meta text-muted">{overlay.stage.reason}</p>
+		</div>
+		<p class="border-t border-line px-6 py-3 text-meta text-muted">
+			<button class="hover:text-fg" onclick={() => app.closeOverlay()}>
+				<span class="font-bold text-fg">×</span> Done
+			</button>
 		</p>
-	</div>
+	{/if}
 </Panel>

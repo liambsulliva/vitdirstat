@@ -22,8 +22,8 @@ export const FAIL_REASON: Record<FileOp, string> = {
 	copy: 'Could not read it (error 0x80010005). The file may be damaged.',
 	move: 'Could not read it (error 0x80010005). It stays where it was.',
 	delete: 'Another app has it open. Close that app and try again.',
-	extract: 'The archive is damaged (CRC mismatch). Nothing of it was kept.',
-	install: 'The promoter refused it (error 0x80870004). Nothing was installed.'
+	extract: 'The archive failed its CRC check, so nothing was kept.',
+	install: 'The promoter refused it with error 0x80870004.'
 };
 
 export function isArchive(name: string): boolean {
@@ -128,7 +128,7 @@ export function installInfo(
 		packageBytes: bytes,
 		installedBytes: Math.round(bytes * (tree.isDir[id] ? 1 : 1.18)),
 		destination: `ux0:app/${titleId}`,
-		replaces: installed ? `Replaces the installed version ${installed.appVer}.` : null
+		replaces: installed ? `Replaces version ${installed.appVer} and keeps its saves.` : null
 	};
 }
 
