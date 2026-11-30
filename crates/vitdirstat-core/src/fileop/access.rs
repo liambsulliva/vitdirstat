@@ -12,7 +12,7 @@
 //! - VitDirStat's own folder holds the journal, so no operation touches
 //!   it, apart from the engine's staging inside it.
 
-use crate::rules::{Protection, Rules, Subject};
+use crate::rules::{Protection, Rules, Subject, note};
 
 use super::paths::{device, is_inside, parent};
 
@@ -30,9 +30,10 @@ pub enum Denied {
     OwnData,
     /// A device root such as `ux0:`.
     DeviceRoot,
-    /// Locked, with the rule's explanation.
+    /// Locked, with the rule's explanation, a clause that may be empty.
     Locked(String),
-    /// Uninstall only, with the rule's explanation.
+    /// Uninstall only, with the rule's explanation, a clause that may be
+    /// empty.
     Managed(String),
     /// The device is out of reach for now, with the reason, such as
     /// "ux0 is connected over USB."
@@ -43,16 +44,25 @@ pub enum Denied {
 }
 
 impl Denied {
-    /// One or two sentences for a menu note, a toast or the summary.
+    /// One sentence for a menu note, a toast or the summary.
     pub fn sentence(&self) -> String {
+        let explained = |p: Protection, explain: &str| note(p, Some(explain), false).map(|n| n.sentence()).unwrap_or_default();
         match self {
             Denied::ReadOnly => "ur0 is read-only, even in Expert mode.".into(),
             Denied::OwnData => "VitDirStat keeps its journal and cache here.".into(),
             Denied::DeviceRoot => "A whole device can't be changed.".into(),
-            Denied::Locked(text) => format!("Locked. {text}").trim().to_string(),
-            Denied::Managed(text) => format!("Uninstall only. {text}").trim().to_string(),
+            Denied::Locked(explain) => explained(Protection::Never, explain),
+            Denied::Managed(explain) => explained(Protection::Managed, explain),
             Denied::Unavailable(reason) => reason.clone(),
-            Denied::Holds(path, why) => format!("It holds {path}. {}", why.sentence()),
+            Denied::Holds(path, why) => match why.as_ref() {
+                Denied::OwnData => format!("It holds {path}, where VitDirStat keeps its journal and cache."),
+                Denied::Locked(explain) if !explain.trim().is_empty() => {
+                    format!("It holds {path}, which is locked because {}.", explain.trim())
+                }
+                Denied::Locked(_) => format!("It holds {path}, which is locked."),
+                Denied::Managed(_) => format!("It holds {path}, which only Uninstall can remove."),
+                _ => format!("It holds {path}, which can't change."),
+            },
         }
     }
 }
@@ -60,8 +70,9 @@ impl Denied {
 /// A warning to show before a change that is allowed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
-    /// "Caution." for a Caution item, "Expert mode." for one only Expert
-    /// mode unlocks.
+    /// The bold start of the sentence, such as "Deleting it is permanent."
+    /// for a Caution item or "Expert mode" for one only Expert mode
+    /// unlocks. With `text` after a space, it reads as one sentence.
     pub lead: &'static str,
     pub text: String,
 }
@@ -117,16 +128,12 @@ impl<'a> Access<'a> {
         self.writable(path)?;
         let c = self.rules.classify(&Subject::new(path, is_dir));
         let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
+        let warning = |p| note(p, explain.as_deref(), self.expert).map(|n| Warning { lead: n.lead, text: n.text });
         match c.protection {
             Protection::Safe => Ok(None),
-            Protection::Caution => {
-                Ok(Some(Warning { lead: "Caution.", text: explain.unwrap_or_else(|| "Deleting it is permanent.".into()) }))
-            }
-            Protection::Managed | Protection::Never if self.expert => Ok(Some(Warning {
-                lead: "Expert mode.",
-                text: explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into()),
-            })),
-            Protection::Managed => Err(Denied::Managed(explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into()))),
+            Protection::Caution => Ok(warning(Protection::Caution)),
+            Protection::Managed | Protection::Never if self.expert => Ok(warning(c.protection)),
+            Protection::Managed => Err(Denied::Managed(explain.unwrap_or_default())),
             Protection::Never => Err(Denied::Locked(explain.unwrap_or_default())),
         }
     }
@@ -148,9 +155,9 @@ mod tests {
         let expert = Access::new(&rules, true);
         assert!(matches!(normal.change("ux0:tai/config.txt", false), Err(Denied::Locked(_))));
         assert!(matches!(normal.change("ux0:tai", true), Err(Denied::Locked(_))));
-        assert_eq!(expert.change("ux0:tai/config.txt", false).unwrap().unwrap().lead, "Expert mode.");
+        assert_eq!(expert.change("ux0:tai/config.txt", false).unwrap().unwrap().lead, "Expert mode");
         assert!(matches!(normal.change("ux0:app/ABCD00001", true), Err(Denied::Managed(_))));
-        assert_eq!(expert.change("ux0:app/ABCD00001", true).unwrap().unwrap().lead, "Expert mode.");
+        assert_eq!(expert.change("ux0:app/ABCD00001", true).unwrap().unwrap().lead, "Expert mode");
         assert_eq!(expert.change("ur0:tai/config.txt", false), Err(Denied::ReadOnly));
         assert_eq!(expert.change("ur0:temp/x", false), Err(Denied::ReadOnly));
         assert_eq!(expert.create_in("ur0:temp"), Err(Denied::ReadOnly));
@@ -182,7 +189,7 @@ mod tests {
     #[test]
     fn sentences() {
         assert_eq!(Denied::ReadOnly.sentence(), "ur0 is read-only, even in Expert mode.");
-        let held = Denied::Holds("ux0:x/tai".into(), Box::new(Denied::Locked("It matters.".into())));
-        assert_eq!(held.sentence(), "It holds ux0:x/tai. Locked. It matters.");
+        let held = Denied::Holds("ux0:x/tai".into(), Box::new(Denied::Locked("it matters".into())));
+        assert_eq!(held.sentence(), "It holds ux0:x/tai, which is locked because it matters.");
     }
 }

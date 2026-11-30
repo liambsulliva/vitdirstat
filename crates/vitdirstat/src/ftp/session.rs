@@ -172,7 +172,7 @@ impl Session<'_> {
         let locked = self.ctx.sign_ins.lock().unwrap_or_else(|e| e.into_inner()).locked_for(now);
         if let Some(wait) = locked {
             // Even the right PIN waits, or the lock would only slow guesses.
-            self.reply(421, &format!("Too many wrong PINs. Try again in {} s.", wait.as_secs().max(1)))?;
+            self.reply(421, &format!("Too many wrong PINs, so try again in {} s.", wait.as_secs().max(1)))?;
             return Ok(false);
         }
         if same(pin.as_bytes(), given.as_bytes()) {
@@ -450,7 +450,7 @@ impl Session<'_> {
             Err(e) => {
                 log!("ftp upload stopped: {e}");
                 let _ = self.ctx.fs.remove_file(&partial);
-                self.reply(426, "Upload stopped. Nothing was saved.")
+                self.reply(426, "The upload stopped, so nothing was saved.")
             }
         }
     }

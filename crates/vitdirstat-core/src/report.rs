@@ -27,7 +27,7 @@ pub fn markdown(devices: &[DeviceScan], date: &str, metric: Metric) -> String {
         let used = d.total.saturating_sub(d.free);
         let _ = write!(
             out,
-            "\n## {name}\n\n{} used of {}, {} free. The scan counted {} in {} files.\n\n",
+            "\n## {name}\n\n{} of {} is used and {} is free, and the scan counted {} in {} files.\n\n",
             format::size(used),
             format::size(d.total),
             format::size(d.free),
@@ -155,7 +155,7 @@ mod tests {
     fn markdown_lists_space_categories_and_files() {
         let tree = scanned();
         let md = markdown(&[DeviceScan { tree: &tree, total: 64 << 30, free: 40 << 30 }], "2026-11-28", Metric::Logical);
-        assert!(md.starts_with("# VitDirStat report, 2026-11-28\n\n## ux0\n\n24.0 GB used of 64.0 GB, 40.0 GB free."));
+        assert!(md.starts_with("# VitDirStat report, 2026-11-28\n\n## ux0\n\n24.0 GB of 64.0 GB is used and 40.0 GB is free, and the scan counted"));
         assert!(md.contains("4 files"));
         assert!(md.contains("| Media | "));
         let eboot = md.find("ux0:app/PCSE00001/eboot.bin").unwrap();

@@ -34,7 +34,7 @@ impl Denied {
             Denied::NotFound => "No such file or folder.".into(),
             Denied::Usb(dev) => format!("{dev} is connected over USB."),
             Denied::ReadOnly(dev) => format!("{dev} is read-only."),
-            Denied::Locked => "Locked. VitDirStat protects this item.".into(),
+            Denied::Locked => "VitDirStat locks this item.".into(),
             Denied::OwnData => "VitDirStat keeps its journal and settings here.".into(),
         }
     }

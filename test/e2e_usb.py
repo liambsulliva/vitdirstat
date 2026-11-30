@@ -31,7 +31,7 @@ from e2e_usb_real import release_buttons
 CONNECTED = "USB connected!"
 # A stub build says on the menu row and in the popup that nothing reaches
 # a computer (usb/stub.rs NOTE).
-NOTE = "Test build. The computer won't see the card."
+NOTE = "In this test build, the computer won't see the card."
 CONNECTING = "USB connecting…"
 FAILED = "USB mode didn't start"
 # The popup's step lines, in order; the first two show only when they apply.
@@ -138,9 +138,9 @@ def run(s, h, log):
     s.shot("usb-stopped")
 
     failures = [
-        ("the module", "Module missing. Reinstall VitDirStat.", 15, "cross"),
+        ("the module", "The USB module is missing, so reinstall VitDirStat.", 15, "cross"),
         ("the unmount", "Another app has a file open.", 15, "circle"),
-        ("no computer", "No computer found. Check the cable.", 60, "tap"),
+        ("no computer", "No computer answered, so check the cable.", 60, "tap"),
     ]
     for name, reason, timeout, close in failures:
         print(f"a start that fails at {name}")

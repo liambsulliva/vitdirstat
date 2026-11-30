@@ -9,7 +9,7 @@
 //!     key: "expert_mode",
 //!     section: Section::FileOperations,
 //!     label: "Expert mode",
-//!     hint: Some("Lets you change locked items. ur0 stays read-only."),
+//!     hint: Some("Lets you change locked items, but ur0 stays read-only."),
 //!     choices: &[Choice::new("off", "Off"), Choice::new("on", "On")],
 //!     confirm: true,
 //! };

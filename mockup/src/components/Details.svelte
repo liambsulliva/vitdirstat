@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { computeSizes, formatCount, formatSize, type NodeId } from '../core';
 	import { app } from '../lib/app.svelte';
-	import { ruleName } from '../lib/explain';
+	import { noteSentence, ruleName } from '../lib/explain';
 	import Panel from './Panel.svelte';
 
 	interface DetailsProps {
@@ -47,7 +47,7 @@
 			if (title.devices.length > 1) out.push(['Devices', title.devices.join(', ')]);
 		}
 		const note = app.note(target);
-		out.push(['Protection', `${note.lead || 'Safe.'} ${note.text}`]);
+		out.push(['Protection', noteSentence(note)]);
 		return out;
 	});
 </script>

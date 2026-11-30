@@ -3,7 +3,7 @@
 //! the selection.
 
 use vitdirstat_core::layout::{Classes, Direction, NO_TILE, Options, SCREEN_H, SCREEN_W, TileKind};
-use vitdirstat_core::rules::{Category, Classification, Protection, Subject};
+use vitdirstat_core::rules::{self, Category, Classification, Subject};
 use vitdirstat_core::text::{self, BODY, HEADING, META, SMALL, Span, Style};
 use vitdirstat_core::tree::NodeKind;
 use vitdirstat_core::{Layout, Metric, NodeId, Rect, Rules, Tree, format, palette};
@@ -24,6 +24,8 @@ mod ops_tests;
 pub use ops::{ConflictView, JobView, Request, Side};
 pub mod usb_ui;
 pub mod connect;
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod relayout_tests;
 #[cfg(test)]
@@ -871,8 +873,8 @@ impl App {
         let rule = c.protection_rule.or(c.category_rule).map(|r| self.rules.rules()[r].id.clone());
         rows.push(("Rule", rule.unwrap_or_else(|| "none".into())));
         let protection = match self.note(&path, &c) {
-            Some((lead, text)) => format!("{lead} {text}"),
-            None => "Safe. Nothing depends on it.".into(),
+            Some((lead, text)) => format!("{lead} {text}").trim_end().to_string(),
+            None => "Safe because nothing depends on it.".into(),
         };
         rows.push(("Protection", protection));
 
@@ -1337,22 +1339,12 @@ impl App {
         })
     }
 
-    /// The protection note: a bold lead naming the level, then what goes
-    /// wrong, as the mockup's `protectionNote` writes it.
+    /// The protection note, one sentence with a bold lead, as the mockup's
+    /// `protectionNote` writes it.
     fn note(&self, path: &str, c: &Classification) -> Option<(&'static str, String)> {
-        let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.clone());
+        let explain = c.protection_rule.and_then(|r| self.rules.rules()[r].explain.as_deref());
         let ur0 = vitdirstat_core::fileop::device(path).eq_ignore_ascii_case(vitdirstat_core::fileop::READ_ONLY_DEVICE);
-        match c.protection {
-            Protection::Never | Protection::Managed if self.expert() && !ur0 => {
-                Some(("Expert mode.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
-            }
-            Protection::Safe => None,
-            Protection::Caution => Some(("Caution.", explain.unwrap_or_else(|| "Deleting it is permanent.".into()))),
-            Protection::Managed => {
-                Some(("Uninstall only.", explain.unwrap_or_else(|| "Use Uninstall so LiveArea stays in sync.".into())))
-            }
-            Protection::Never => Some(("Locked.", explain.unwrap_or_default())),
-        }
+        rules::note(c.protection, explain, self.expert() && !ur0).map(|n| (n.lead, n.text))
     }
 
     /// The Largest or Marked list in the main area: a bar naming it, then
@@ -1378,7 +1370,7 @@ impl App {
             if marked {
                 let y = self.baseline(LIST_TOP + 24, 24.75, BODY);
                 self.text(MARGIN, y, "Nothing marked.", BODY, palette::FG);
-                let help = "Press □ on a tile or a row to queue it for deletion. Locked items explain why they can't be marked.";
+                let help = "Press □ on a tile or a row to mark it for deletion.";
                 let spans = [Span { text: help.into(), style: META }];
                 let lines = text::wrap(self.font.as_mut(), &spans, 520);
                 for (i, line) in lines.iter().enumerate() {
@@ -1415,15 +1407,10 @@ impl App {
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
             self.text_on(x, name_y, &name, META, ink, ground);
-            // Largest shows the parent folder; Marked the full path and,
-            // for a Caution item, its warning.
+            // Largest shows the parent folder, Marked the full path; the
+            // sidebar has the selected row's warning.
             let detail = if marked {
-                let path = tree.path(id);
-                let c = self.classify(&path, n.is_dir());
-                match self.note(&path, &c) {
-                    Some(("Caution.", text)) => format!("{path}. {text}"),
-                    _ => path,
-                }
+                tree.path(id)
             } else {
                 tree.parent(id).map(|p| tree.path(p)).unwrap_or_default()
             };

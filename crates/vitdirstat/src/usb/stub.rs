@@ -24,7 +24,7 @@ pub enum Outcome {
 
 /// What a stub build says wherever USB mode shows, since its steps and
 /// "USB connected!" would otherwise look like the real thing.
-pub const NOTE: &str = "Test build. The computer won't see the card.";
+pub const NOTE: &str = "In this test build, the computer won't see the card.";
 
 const CYCLE: [Outcome; 4] = [Outcome::Connects, Outcome::ModuleFails, Outcome::UnmountFails, Outcome::NoComputer];
 static STARTS: AtomicUsize = AtomicUsize::new(0);
@@ -178,9 +178,9 @@ mod tests {
     fn each_outcome_ends_the_way_the_real_failure_would() {
         let _s = serial();
         let expect = [
-            (Outcome::ModuleFails, "Module missing. Reinstall VitDirStat."),
+            (Outcome::ModuleFails, "The USB module is missing, so reinstall VitDirStat."),
             (Outcome::UnmountFails, "Another app has a file open."),
-            (Outcome::NoComputer, "No computer found. Check the cable."),
+            (Outcome::NoComputer, "No computer answered, so check the cable."),
         ];
         for (outcome, reason) in expect {
             let shared = Shared::default();
