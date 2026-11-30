@@ -53,6 +53,9 @@ pub(super) struct UsbUi {
     supported: bool,
     footer: Option<Rect>,
     buttons: Vec<(Rect, Button)>,
+    /// A usb-stub build: nothing reaches a computer, and the popup and the
+    /// menu row say so.
+    test_build: bool,
 }
 
 impl UsbUi {
@@ -67,6 +70,12 @@ impl App {
     /// Whether the Start menu offers USB mode.
     pub fn set_usb_support(&mut self, supported: bool) {
         self.usb.supported = supported;
+        self.usb.test_build = cfg!(feature = "usb-stub");
+    }
+
+    /// The stub's note for the popup and the menu row, in a test build.
+    pub(super) fn usb_note(&self) -> Option<&'static str> {
+        self.usb.test_build.then_some(crate::usb::stub::NOTE)
     }
 
     /// The device the "USB exposes" setting names.
@@ -228,7 +237,8 @@ impl App {
                 vec![("×", "Stop", Button::Open), ("○", "Keep running", Button::Back)],
             ),
         };
-        let body_h = PAD_Y + HEADING_H + if line.is_empty() { 0 } else { 4 + LINE_H } + PAD_Y;
+        let note = if which == Panel::Popup { self.usb_note() } else { None };
+        let body_h = PAD_Y + HEADING_H + if line.is_empty() { 0 } else { 4 + LINE_H } + if note.is_some() { 4 + LINE_H } else { 0 } + PAD_Y;
         let h = 2 + body_h + 1 + FOOTER_ROW_H;
         let panel = Rect::new((vitdirstat_core::layout::SCREEN_W as i32 - POPUP_W) / 2, (vitdirstat_core::layout::SCREEN_H as i32 - h) / 2, POPUP_W, h);
         self.panel = Some(panel);
@@ -246,6 +256,13 @@ impl App {
             let line = self.truncate(&line, META, w);
             let y = self.baseline(top, LINE_H as f32, META);
             self.text(x, y, &line, META, line_colour);
+            top += LINE_H;
+        }
+        if let Some(note) = note {
+            top += 4;
+            let note = self.truncate(note, META, w);
+            let y = self.baseline(top, LINE_H as f32, META);
+            self.text(x, y, &note, META, palette::FG_MUTED);
         }
         let rule = panel.y + 1 + body_h;
         self.fill(Rect::new(panel.x + 1, rule, panel.w - 2, 1), palette::BORDER);
@@ -290,7 +307,8 @@ impl App {
             None => ("", String::new()),
         };
         let footer = self.usb.footer.map_or("none".to_string(), |r| format!("{},{}", r.x + r.w / 2, r.y + r.h / 2));
-        format!("usb={state} usbpanel={panel} usbheading={heading:?} usbline={line:?} usbfooter={footer}")
+        let note = self.usb_note().unwrap_or_default();
+        format!("usb={state} usbpanel={panel} usbheading={heading:?} usbline={line:?} usbnote={note:?} usbfooter={footer}")
     }
 }
 
@@ -446,5 +464,40 @@ mod tests {
         for c in EXPOSES.choices {
             assert!(crate::usb::devices::find(c.value).is_some(), "{}", c.value);
         }
+    }
+
+    #[test]
+    fn a_test_build_says_so_in_the_popup_the_menu_row_and_the_trace() {
+        let (mut app, tree) = app_supported();
+        app.usb.test_build = true;
+        let note = "Test build. The computer won't see the card.";
+        assert_eq!(crate::usb::stub::NOTE, note);
+        // The Start menu row carries the note under its label.
+        let (_, global) = app.menu_rows(&tree);
+        let row = global.iter().find(|r| r.item == MenuItem::Usb).unwrap();
+        assert_eq!(row.note.as_deref(), Some(note));
+        assert!(!row.disabled, "the row still starts the stub");
+        // Every popup state shows it under the step line, and the trace has it.
+        app.toggle_usb();
+        for phase in [Phase::Starting("Unmounting ux0…".into()), Phase::Connected, Phase::Failed("No computer found. Check the cable.".into())] {
+            app.set_usb(view(phase));
+            app.draw_usb_panel();
+            assert!(app.usb_trace().contains(&format!("usbnote={note:?}")), "{}", app.usb_trace());
+        }
+        let with_note = app.panel.unwrap().h;
+        app.usb.test_build = false;
+        app.draw_usb_panel();
+        assert_eq!(app.panel.unwrap().h, with_note - 4 - LINE_H, "the note takes one more line");
+    }
+
+    #[test]
+    fn a_real_build_has_no_note() {
+        let (mut app, tree) = app_supported();
+        assert!(!cfg!(feature = "usb-stub"));
+        assert_eq!(app.usb_note(), None);
+        let (_, global) = app.menu_rows(&tree);
+        assert_eq!(global.iter().find(|r| r.item == MenuItem::Usb).unwrap().note, None);
+        app.toggle_usb();
+        assert!(app.usb_trace().contains("usbnote=\"\""), "{}", app.usb_trace());
     }
 }
