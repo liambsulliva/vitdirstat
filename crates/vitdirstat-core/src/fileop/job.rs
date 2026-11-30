@@ -264,6 +264,8 @@ pub struct Job {
     pub progress: Progress,
     prepared: bool,
     journaled: bool,
+    /// A job from the journal passed [`Job::verify`].
+    verified: bool,
 }
 
 /// What `Job::step` asks the run loop to do next.
@@ -302,6 +304,7 @@ impl Job {
             progress: Progress::default(),
             prepared: false,
             journaled: false,
+            verified: false,
         }
     }
 
@@ -468,6 +471,9 @@ impl Job {
     /// answer, the person stops it or the job halts. Run it again after
     /// [`Job::resolve`]. `producer` fills staging for extract and install.
     pub fn run(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, mut producer: Option<&mut (dyn Producer + '_)>) -> Run {
+        if let Some(refused) = self.check_recovered(fs, access, hooks) {
+            return refused;
+        }
         self.prepare(fs, access, hooks);
         if self.halted.is_some() {
             return Run::Halted;
@@ -874,7 +880,10 @@ impl Job {
     /// file is in one place, leaves the rest, and removes the journal.
     /// A move whose original was being removed finishes removing it, since
     /// the copy is the only complete one.
-    pub fn stop(&mut self, fs: &mut dyn Fs, hooks: &mut dyn Hooks) -> Run {
+    pub fn stop(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks) -> Run {
+        if let Some(refused) = self.check_recovered(fs, access, hooks) {
+            return refused;
+        }
         self.stopped = true;
         for i in 0..self.items.len() {
             match (self.op, self.items[i].phase) {
@@ -904,6 +913,92 @@ impl Job {
             }
         }
         self.end(fs, hooks)
+    }
+
+    /// Checks a job read back from the journal before Finish or Stop acts
+    /// on it, the way [`Job::prepare`] checks a new one. The journal is a
+    /// file anything can write, so nothing in it is trusted: every item not
+    /// yet ended must name plain paths, and pass the protection rules for
+    /// what Finish or Stop would do to it, inside folders too. `access`
+    /// must come from the current settings, never from the journal's own
+    /// Expert mode flag.
+    pub fn verify(&self, fs: &mut dyn Fs, access: &Access) -> Result<(), String> {
+        let refuse = |path: &str, why: String| Err(format!("{path}: {why}"));
+        if let Some(dest) = self.dest.as_deref().filter(|_| self.op.has_dest()) {
+            if !plain_path(dest) {
+                return refuse(dest, "not a plain path.".into());
+            }
+        }
+        for i in 0..self.items.len() {
+            let item = &self.items[i];
+            if item.phase.is_ended() {
+                continue;
+            }
+            if !plain_path(&item.src) || parent(&item.src).is_none() {
+                return refuse(&item.src, "not a plain path.".into());
+            }
+            let changes_source = matches!(self.op, Op::Move | Op::Delete);
+            let src_dir = fs.stat(&item.src).map(|m| m.is_dir).ok();
+            if changes_source {
+                if let Some(is_dir) = src_dir {
+                    if let Err(d) = access.change(&item.src, is_dir) {
+                        return refuse(&item.src, d.sentence());
+                    }
+                    if let Some(d) = self.blocked_inside(fs, access, &item.src) {
+                        return refuse(&item.src, d.sentence());
+                    }
+                } else if let Err(d) = access.change(&item.src, false) {
+                    // Gone or unreadable: the path alone still has to be one
+                    // that may change.
+                    return refuse(&item.src, d.sentence());
+                }
+            } else if let Err(d) = access.read(&item.src) {
+                return refuse(&item.src, d.sentence());
+            }
+            if !self.op.has_dest() {
+                continue;
+            }
+            if let Some(why) = super::names::name_error::<&str>(&item.name, &[]) {
+                return refuse(&item.name, why);
+            }
+            let dest = self.dest.as_deref().unwrap_or("");
+            if let Err(d) = access.create_in(dest) {
+                return refuse(dest, d.sentence());
+            }
+            // What is at the destination now is what Finish or Stop may
+            // remove: what a Replace clears, or the partial copy.
+            let dst = self.dest_of(i);
+            if let Ok(m) = fs.stat(&dst) {
+                if let Err(d) = access.change(&dst, m.is_dir) {
+                    return refuse(&dst, d.sentence());
+                }
+                if let Some(d) = self.blocked_inside(fs, access, &dst) {
+                    return refuse(&dst, d.sentence());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// For a job from the journal: [`Job::verify`] once, and on a refusal,
+    /// ends the job without changing anything and removes the journal, so
+    /// it isn't offered again.
+    fn check_recovered(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks) -> Option<Run> {
+        if !self.recovered || self.verified {
+            return None;
+        }
+        match self.verify(fs, access) {
+            Ok(()) => {
+                self.verified = true;
+                None
+            }
+            Err(why) => {
+                self.stopped = true;
+                self.halted = Some(format!("VitDirStat won't act on this journal, so nothing was changed. {why}"));
+                let _ = hooks.save(None);
+                Some(Run::Finished)
+            }
+        }
     }
 
     /// Bytes freed on the source device by the items done: a delete's
@@ -1021,6 +1116,7 @@ impl Job {
                 progress: Progress::default(),
                 prepared: true,
                 journaled: true,
+                verified: false,
             })
         })();
         job.ok_or(DecodeError::Corrupt)
@@ -1106,6 +1202,16 @@ pub fn measure(fs: &mut dyn Fs, path: &str) -> Result<(u64, u64, bool), FsError>
 /// launch. Anything already gone counts as removed.
 pub fn remove_all(fs: &mut dyn Fs, path: &str) -> Result<(), FsError> {
     remove_tree(fs, path, &mut |_| {}).map_err(|(_, e)| e)
+}
+
+/// A path a journal may name: `dev:` and names with no empty, `.` or
+/// `..` parts, and no backslashes or control characters.
+fn plain_path(path: &str) -> bool {
+    let Some((dev, rest)) = path.split_once(':') else { return false };
+    !dev.is_empty()
+        && dev.chars().all(|c| c.is_ascii_alphanumeric())
+        && !path.chars().any(|c| c.is_control() || c == '\\')
+        && (rest.is_empty() || rest.split('/').all(|n| !n.is_empty() && n != "." && n != ".."))
 }
 
 /// Every name in `folder`, for Keep both.

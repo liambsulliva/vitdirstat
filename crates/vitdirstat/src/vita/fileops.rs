@@ -114,7 +114,10 @@ impl FileOps {
             match r {
                 Request::Start(job) => self.spawn(job, None),
                 Request::Recover(finish) => {
-                    if let Some(job) = self.recovered.take() {
+                    if let Some(mut job) = self.recovered.take() {
+                        // Expert mode comes from Settings now; the journal's
+                        // own flag is never trusted.
+                        job.expert = app.expert_mode();
                         self.spawn(job, Some(finish));
                     }
                 }
@@ -273,7 +276,7 @@ fn work(job: &mut Job, recover: Option<bool>, shared: &Arc<(Mutex<Shared>, Condv
     let mut fs = VitaCard;
     let mut hooks = WorkerHooks { shared, last: Instant::now() - PUBLISH_EVERY };
     if recover == Some(false) {
-        job.stop(&mut fs, &mut hooks);
+        job.stop(&mut fs, &access, &mut hooks);
         return job.summary();
     }
     let mut producer = super::produce::for_job(job);
@@ -332,7 +335,7 @@ fn rehearse(job: &mut Job, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
     }
     // Long enough for the progress screen to be seen and captured.
     thread::sleep(Duration::from_millis(1500));
-    job.stop(&mut DryCard, &mut Dry);
+    job.stop(&mut DryCard, &access, &mut Dry);
     job.summary()
 }
 

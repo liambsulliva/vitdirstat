@@ -199,6 +199,12 @@ impl App {
         a
     }
 
+    /// Whether Expert mode is on, for the frontend.
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    pub fn expert_mode(&self) -> bool {
+        self.expert()
+    }
+
     /// Whether Expert mode is on, from its Settings row.
     pub(super) fn expert(&self) -> bool {
         self.settings.get(EXPERT.key) == "on"

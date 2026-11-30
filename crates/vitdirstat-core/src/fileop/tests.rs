@@ -400,7 +400,7 @@ fn crash_everywhere(
             let rules = rules();
             let access = Access::new(&rules, false);
             let result = match then {
-                Then::Stop => job.stop(&mut fs, &mut hooks),
+                Then::Stop => job.stop(&mut fs, &access, &mut hooks),
                 _ => job.run(&mut fs, &access, &mut hooks, None),
             };
             assert_eq!(result, Run::Finished, "{name}: cut {cut}, {then:?}");
@@ -633,9 +633,111 @@ fn extract_survives_a_cut_at_every_step() {
                 assert_eq!(job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false })), Run::Finished);
                 assert!(fs.exists("uma0:pack/sce_sys/param.sfo"), "cut {cut}");
             } else {
-                job.stop(&mut fs, &mut hooks);
+                job.stop(&mut fs, &access, &mut hooks);
             }
             assert!(!fs.exists(&job.staging()), "cut {cut}: staging left");
         }
     }
+}
+
+/// A journal written by something else, read back as the app reads it at
+/// launch.
+fn forged(job: Job, fs: &mut MemFs) -> Job {
+    let mut job = Job::decode(&job.encode()).unwrap();
+    job.settle(fs);
+    job
+}
+
+/// Finish and Stop on `job`, each on its own copy of `fs`, without Expert
+/// mode. Returns both cards and summaries.
+fn finish_and_stop(job: &Job, fs: &MemFs) -> Vec<(MemFs, Summary, TestHooks)> {
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut out = Vec::new();
+    for stop in [false, true] {
+        let (mut fs, mut job) = (fs.clone(), job.clone());
+        let mut hooks = TestHooks { journal: Some(job.encode()), ..TestHooks::default() };
+        let r = if stop { job.stop(&mut fs, &access, &mut hooks) } else { job.run(&mut fs, &access, &mut hooks, None) };
+        assert_eq!(r, Run::Finished);
+        out.push((fs, job.summary(), hooks));
+    }
+    out
+}
+
+#[test]
+fn a_forged_journal_cant_delete_or_move_a_locked_item() {
+    let mut fs = card();
+    fs.file("ux0:data/stuff/exploit/bootstrap.self", 3);
+    let cases = [
+        (Op::Delete, None, "ux0:tai", Phase::Pending),
+        (Op::Delete, None, "ux0:tai", Phase::Removing),
+        (Op::Delete, None, "ux0:data/VitDirStat", Phase::Removing),
+        // A folder holding a locked file.
+        (Op::Delete, None, "ux0:data/stuff", Phase::Pending),
+        (Op::Move, Some("uma0:"), "ux0:tai", Phase::Removing),
+        (Op::Move, Some("uma0:"), "ux0:tai", Phase::Copied),
+        (Op::Move, Some("ux0:data"), "ux0:tai/config.txt", Phase::Renaming),
+        (Op::Delete, None, "ur0:temp/x.txt", Phase::Removing),
+    ];
+    for (op, dest, src, phase) in cases {
+        let mut job = Job::new(50, op, dest.map(str::to_string), &sources(&[src]), 0);
+        job.items[0].phase = phase;
+        // The journal even claims Expert mode; only Settings decides that.
+        job.expert = true;
+        let job = forged(job, &mut fs);
+        for (after, summary, hooks) in finish_and_stop(&job, &fs) {
+            assert_eq!(after.paths(), fs.paths(), "{op:?} {src} {phase:?} changed the card");
+            assert!(summary.lead.starts_with("VitDirStat won't act on this journal"), "{src}: {}", summary.lead);
+            assert!(hooks.journal.is_none(), "the refused journal stays");
+        }
+    }
+}
+
+#[test]
+fn a_forged_journal_cant_reach_outside_through_a_name_or_destination() {
+    let fs = card();
+    let cases: [(Op, &str, &str, Phase); 5] = [
+        // Stop removes a partial copy at dest/name: here that would be ux0:tai.
+        (Op::Copy, "ux0:", "tai", Phase::Copying),
+        (Op::Copy, "ux0:data", "../tai", Phase::Copying),
+        (Op::Move, "ux0:", "tai", Phase::Clearing),
+        (Op::Copy, "ux0:data/../tai", "x", Phase::Copying),
+        (Op::Copy, "ur0:temp", "x.txt", Phase::Pending),
+    ];
+    for (op, dest, name, phase) in cases {
+        let mut fs = fs.clone();
+        let mut job = Job::new(51, op, Some(dest.into()), &sources(&["ux0:video/clip.mp4"]), 0);
+        job.items[0].name = name.into();
+        job.items[0].phase = phase;
+        let job = forged(job, &mut fs);
+        for (after, summary, _) in finish_and_stop(&job, &fs) {
+            assert_eq!(after.paths(), fs.paths(), "{op:?} to {dest}/{name} changed the card");
+            assert!(summary.lead.starts_with("VitDirStat won't act on this journal"), "{dest}/{name}: {}", summary.lead);
+        }
+    }
+}
+
+#[test]
+fn verify_passes_a_real_interrupted_job_and_expert_mode_from_settings() {
+    let mut fs = card();
+    // A real move cut off after its copy, as the crash tests make them.
+    let mut job = Job::new(52, Op::Move, Some("uma0:backup".into()), &sources(&["ux0:video/clip.mp4"]), 0);
+    let rules = rules();
+    let normal = Access::new(&rules, false);
+    job.prepare(&mut fs, &normal, &mut TestHooks::default());
+    fs.file("uma0:backup/clip.mp4", 500);
+    job.items[0].phase = Phase::Copied;
+    let mut job = forged(job, &mut fs);
+    assert_eq!(job.verify(&mut fs, &normal), Ok(()));
+    assert_eq!(job.run(&mut fs, &normal, &mut TestHooks::default(), None), Run::Finished);
+    assert!(!fs.exists("ux0:video/clip.mp4"));
+
+    // A locked item a person unlocked in Settings may finish.
+    let mut job = Job::new(53, Op::Delete, None, &sources(&["ux0:tai/config.txt"]), 0);
+    job.items[0].phase = Phase::Removing;
+    let mut job = forged(job, &mut fs);
+    let expert = Access::new(&rules, true);
+    assert!(job.verify(&mut fs, &normal).is_err());
+    assert_eq!(job.run(&mut fs, &expert, &mut TestHooks::default(), None), Run::Finished);
+    assert!(!fs.exists("ux0:tai/config.txt"));
 }
