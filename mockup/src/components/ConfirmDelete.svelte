@@ -20,12 +20,7 @@
 					name: app.tree().name[id],
 					path: src >= 0 ? app.model.tree.path(src) : app.tree().path(id),
 					size: app.data.live.value[id],
-					warning:
-						note.level === 'caution'
-							? { lead: 'Caution.', text: note.text }
-							: note.level === 'never'
-								? { lead: 'Expert mode.', text: note.text }
-								: null
+					warning: note.level === 'caution' || note.level === 'never' ? note.text : null
 				};
 			})
 			.sort((a, b) => b.size - a.size)
@@ -34,39 +29,32 @@
 	const warnings = $derived(rows.filter((r) => r.warning).length);
 </script>
 
-<Panel label="Confirm delete" isFull>
-	<div class="flex h-[64px] shrink-0 items-end justify-between border-b border-line px-6 pb-3">
-		<h2 class="text-title leading-none font-bold tracking-[-0.03em]">
+<Panel label="Confirm delete" width={520}>
+	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+		<p class="truncate text-heading font-bold tracking-[-0.02em]">
 			Delete {formatCount(rows.length, 'item', 'items')}
-		</h2>
-		<p class="text-meta text-muted">
-			{warnings > 0 ? `${formatCount(warnings, 'warning', 'warnings')}. ` : ''}There is no undo. The
-			Vita has no trash.
+		</p>
+		<p class="truncate text-meta text-muted">
+			{formatSize(total)}{warnings > 0
+				? ` with ${formatCount(warnings, 'warning', 'warnings')}`
+				: ''}, and there's no undo.
 		</p>
 	</div>
-	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+	<ul class="no-scrollbar max-h-[200px] overflow-y-auto border-t border-line">
 		{#each rows as row (row.id)}
-			<li class="flex items-start gap-4 border-b border-line px-6 py-3">
-				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-					<span class="truncate text-body font-medium">{row.name}</span>
-					<span class="truncate text-small text-muted">{row.path}</span>
+			<li class="flex items-start gap-4 border-b border-line px-6 py-2">
+				<div class="flex min-w-0 flex-1 flex-col">
+					<span class="truncate text-meta">{row.name}</span>
 					{#if row.warning}
-						<span class="text-small">
-							<span class="font-bold">{row.warning.lead}</span>
-							{row.warning.text}
-						</span>
+						<span class="truncate text-small">{row.warning}</span>
 					{/if}
 				</div>
-				<span class="shrink-0 text-meta tabular-nums">{formatSize(row.size)}</span>
+				<span class="shrink-0 text-meta text-muted tabular-nums">{formatSize(row.size)}</span>
 			</li>
 		{/each}
 	</ul>
-	<div class="flex shrink-0 flex-col gap-2 border-t border-line px-6 pt-3 pb-3">
-		<HoldBar
-			label="Hold × to delete"
-			detail="{formatSize(total)}, {(app.holdMs / 1000).toFixed(1)} s"
-			isFocused
-		/>
-		<p class="text-meta text-muted"><span class="font-bold text-fg">○</span> Cancel</p>
-	</div>
+	<HoldBar label="Hold × to delete" detail="{(app.holdMs / 1000).toFixed(1)} s" isFocused />
+	<p class="border-t border-line px-6 py-3 text-meta text-muted">
+		<span class="font-bold text-fg">○</span> Cancel
+	</p>
 </Panel>

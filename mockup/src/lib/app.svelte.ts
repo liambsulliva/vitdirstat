@@ -1165,8 +1165,7 @@ class App {
 				return o.ids.length > 1 ? 'They are already here.' : 'It is already here.';
 		}
 		const need = this.destNeed(o);
-		if (need > dev.free)
-			return `Not enough room. It needs ${formatSize(need)}, and ${o.device} has ${formatSize(dev.free)} free.`;
+		if (need > dev.free) return `${o.device} doesn't have room for it.`;
 		return null;
 	}
 
@@ -1287,11 +1286,27 @@ class App {
 			dest.index = 1;
 			return;
 		}
-		if (o.mode === 'rename') this.say(`Renamed ${tree.name[o.target]} to ${name}.`);
-		else {
-			const base = tree.path(o.target);
-			this.say(`Made ${base.endsWith(':') ? base + name : `${base}/${name}`}.`);
-		}
+		// Both run as one-item jobs, so the same modal shows their progress.
+		const isRename = o.mode === 'rename';
+		const folder = isRename ? tree.parent[o.target] : o.target;
+		const where = tree.path(folder);
+		const item: OpItem = {
+			src: o.target,
+			name,
+			bytes: 1,
+			files: [
+				{
+					path: isRename
+						? tree.path(o.target)
+						: where.endsWith(':')
+							? where + name
+							: `${where}/${name}`,
+					bytes: 1
+				}
+			],
+			conflict: NO_NODE
+		};
+		this.startJob(isRename ? 'rename' : 'folder', [item], where, tree.device[folder]);
 	}
 
 	openInstall(src: NodeId): void {
@@ -1398,7 +1413,7 @@ class App {
 		const m = this.model;
 		if (item.conflict === item.src && !item.isForcedConflict) return 'It is the same item.';
 		if (m.cls.prot[item.conflict] >= PROTECTION_RANK.managed) {
-			if (!this.isExpertMode) return noteSentence(this.sourceNote(item.conflict));
+			if (!this.isExpertMode) return this.sourceNote(item.conflict).text;
 			if (m.tree.device[item.conflict] === 'ur0') return 'ur0 is read-only, even in Expert mode.';
 		}
 		return null;
@@ -1421,7 +1436,7 @@ class App {
 		if (choice === 'skip') {
 			j.skipped.push({
 				name: item.name,
-				detail: 'Skipped. The one already there stays.',
+				detail: 'The one already there stays.',
 				bytes: item.bytes
 			});
 			j.doneBytes += item.bytes;
@@ -1482,7 +1497,7 @@ class App {
 				const left = item.files.slice(j.file);
 				j.failed.push({
 					name: item.name,
-					detail: `${f.path}. ${FAIL_REASON[j.op]}`,
+					detail: FAIL_REASON[j.op],
 					bytes: item.bytes
 				});
 				j.doneBytes += left.reduce((s, x) => s + x.bytes, 0) - j.fileDone;
@@ -1530,10 +1545,10 @@ class App {
 			if (current) {
 				const partial =
 					j.op === 'move'
-						? 'Stopped after the file in hand. What moved is at the destination; the rest stayed put.'
+						? 'Part of it moved, and the rest stayed where it was.'
 						: j.op === 'delete'
-							? 'Stopped partway. Some files inside it are gone.'
-							: 'Stopped partway. The part already written was removed.';
+							? 'Some files inside it are already gone.'
+							: 'The part already written was removed.';
 				j.skipped.push({ name: current.name, detail: partial, bytes: current.bytes });
 			}
 			for (const item of j.items.slice(j.item + 1))
@@ -1547,10 +1562,10 @@ class App {
 			const freed = m.free(doneSrcs);
 			this.marks.folders.clear();
 			this.marks.library.clear();
-			lead = `Freed ${formatSize(freed)}. The space shows hatched until the next rescan.`;
+			lead = `Freed ${formatSize(freed)}.`;
 		} else if (j.op === 'install') {
 			if (dest) dest.free -= doneBytes;
-			lead = j.done.length > 0 ? 'Its bubble is on the home screen.' : 'Nothing was installed.';
+			lead = j.done.length > 0 ? '' : 'Nothing was installed.';
 		} else {
 			const moved =
 				j.op === 'move' ? doneSrcs.filter((s) => m.tree.device[s] !== j.destDevice) : [];
@@ -1571,7 +1586,7 @@ class App {
 				: j.failed.length > 0 || j.skipped.length > 0
 					? `${verb.done} ${j.done.length} of ${noun(total)}`
 					: `${verb.done} ${name}`;
-		if (j.isCancelled) lead = `Stopped after ${j.done.length} of ${noun(total)}. ${lead}`.trim();
+		if (j.isCancelled) lead = `Stopped after ${j.done.length} of ${noun(total)}.`;
 		const sections: SummarySection[] = [
 			{ heading: 'Done', rows: j.done },
 			{ heading: 'Failed', rows: j.failed },
@@ -1580,7 +1595,39 @@ class App {
 		this.job = null;
 		this.memo.clear();
 		this.refresh();
+		// Nothing failed: the modal closes and one line says what happened.
+		// A failure keeps the modal up with its reason, as USB mode does.
+		if (j.failed.length === 0) {
+			this.overlays = [];
+			this.say(this.jobToast(j, name));
+			return;
+		}
 		this.overlays = [{ kind: 'summary', title, lead, sections, recovery: null, index: 0 }];
+	}
+
+	/** The toast for a job that ended without failures. */
+	private jobToast(j: Job, name: string): string {
+		const noun = (n: number) => formatCount(n, 'item', 'items');
+		const total = j.items.length;
+		const where = j.dest;
+		if (j.isCancelled)
+			return `${OP_VERB[j.op].noun} stopped after ${j.done.length} of ${noun(total)}.`;
+		const some = j.skipped.length > 0 ? `${j.done.length} of ${noun(total)}` : name;
+		const skipped = j.skipped.length > 0 ? `, with ${j.skipped.length} skipped` : '';
+		switch (j.op) {
+			case 'delete': {
+				const freed = j.done.reduce((s, d) => s + d.bytes, 0);
+				return `Deleted ${some} and freed ${formatSize(freed)}${skipped}.`;
+			}
+			case 'install':
+				return `Installed ${name}.`;
+			case 'rename':
+				return `Renamed ${this.model.tree.name[j.items[0].src]} to ${name}.`;
+			case 'folder':
+				return `Made ${where.endsWith(':') ? where + name : `${where}/${name}`}.`;
+			default:
+				return `${OP_VERB[j.op].done} ${some} to ${where}${skipped}${skipped || !where.endsWith(':') ? '.' : ''}`;
+		}
 	}
 
 	/** A job that ran inside its modal: success closes it with a toast; a failure or a stop stays in the modal. */
@@ -1633,7 +1680,7 @@ class App {
 		if (half)
 			sections.push({
 				heading: `Copied, but still on ${ux0.device} too`,
-				rows: [row(half, `The copy in ${dest} is complete; the original wasn't removed yet.`)]
+				rows: [row(half, `The copy in ${dest} is complete.`)]
 			});
 		if (items.length > 3)
 			sections.push({
@@ -1659,7 +1706,7 @@ class App {
 			{
 				kind: 'summary',
 				title: "A move didn't finish",
-				lead: `VitDirStat closed during a move on ${when}. The journal in ux0:data/VitDirStat shows where it stopped.`,
+				lead: `VitDirStat closed during a move on ${when}.`,
 				sections,
 				recovery: { items: finish, dest, destDevice: other.device },
 				index: 0
@@ -1675,9 +1722,7 @@ class App {
 			return;
 		}
 		this.overlays = [];
-		this.say(
-			`Stopped. The extra copy in ${o.recovery.dest} was removed, so every file is in one place.`
-		);
+		this.say(`Removed the extra copy in ${o.recovery.dest}, so every file is in one place.`);
 	}
 
 	// Connections

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
 
@@ -9,9 +8,6 @@
 
 	let { overlay }: SummaryProps = $props();
 
-	const counts = $derived(
-		overlay.sections.map((s) => `${s.rows.length} ${s.heading.toLowerCase()}`).join(', ')
-	);
 	const choices = $derived.by(() => {
 		const r = overlay.recovery;
 		if (!r) return [];
@@ -24,64 +20,50 @@
 			},
 			{
 				label: 'Stop',
-				detail: `Removes the extra copy in ${r.dest}. What already moved stays there.`
+				detail: `Removes the extra copy in ${r.dest} and keeps what already moved.`
 			}
 		];
 	});
 </script>
 
-<Panel label={overlay.title} isFull isDismissable={!overlay.recovery}>
-	<div
-		class="flex h-[64px] shrink-0 items-end justify-between gap-6 border-b border-line px-6 pb-3"
-	>
-		<h2 class="truncate text-title leading-none font-bold tracking-[-0.03em]">{overlay.title}</h2>
-		{#if !overlay.recovery}
-			<p class="shrink-0 text-meta text-muted">{counts}</p>
-		{/if}
+<Panel label={overlay.title} width={520} isDismissable={!overlay.recovery}>
+	<div class="flex flex-col gap-1 px-6 pt-5 pb-3" aria-live="polite">
+		<p class="truncate text-heading font-bold tracking-[-0.02em]">{overlay.title}</p>
+		{#if overlay.lead}<p class="truncate text-meta text-muted">{overlay.lead}</p>{/if}
 	</div>
-	{#if overlay.lead}
-		<p class="shrink-0 border-b border-line px-6 py-3 text-body leading-snug">{overlay.lead}</p>
-	{/if}
-	<div class="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-2">
-		{#each overlay.sections as section (section.heading)}
-			<h3 class="px-6 pt-4 pb-1 text-meta font-bold">
-				{section.heading} <span class="font-normal text-muted">{section.rows.length}</span>
-			</h3>
-			<ul>
-				{#each section.rows as row, i (i)}
-					<li class="flex items-start gap-4 border-b border-line px-6 py-2">
-						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span class="truncate text-meta font-medium">{row.name}</span>
-							<span class="text-small leading-snug break-words text-muted">{row.detail}</span>
-						</div>
-						<span class="shrink-0 text-meta tabular-nums">{formatSize(row.bytes)}</span>
-					</li>
-				{/each}
-			</ul>
-		{/each}
-	</div>
-	{#if overlay.recovery}
-		<div class="grid shrink-0 grid-cols-2 gap-3 border-t border-line px-6 pt-3">
-			{#each choices as choice, i (choice.label)}
-				<button
-					class="flex flex-col gap-0.5 border-2 px-4 py-2 text-left {overlay.index === i
-						? 'border-fg'
-						: 'border-line'}"
-					onpointerenter={() => (overlay.index = i)}
-					onclick={() => app.resolveRecovery(i === 0)}
-				>
-					<span class="text-body font-bold">{choice.label}</span>
-					<span class="text-small leading-snug text-muted">{choice.detail}</span>
-				</button>
+	<ul class="no-scrollbar max-h-[180px] overflow-y-auto border-t border-line">
+		{#each overlay.sections.filter((s) => s.heading !== 'Done' || overlay.recovery) as section (section.heading)}
+			{#each section.rows as row, i (i)}
+				<li class="flex flex-col border-b border-line px-6 py-2">
+					<span class="flex justify-between gap-4 text-meta">
+						<span class="truncate">{row.name}</span>
+						<span class="shrink-0 text-small text-muted">{section.heading}</span>
+					</span>
+					<span class="truncate text-small text-muted">{row.detail}</span>
+				</li>
 			{/each}
-		</div>
-		<p class="shrink-0 px-6 py-3 text-meta text-muted">
-			<span class="font-bold text-fg">◁ ▷</span> Choose
+		{/each}
+	</ul>
+	{#if overlay.recovery}
+		{#each choices as choice, i (choice.label)}
+			<button
+				class="flex w-full flex-col border-b border-line px-6 py-2 text-left {overlay.index === i
+					? 'bg-hover'
+					: 'hover:bg-hover/50'}"
+				onpointerenter={() => (overlay.index = i)}
+				onclick={() => app.resolveRecovery(i === 0)}
+			>
+				<span class="text-body font-bold">{choice.label}</span>
+				<span class="truncate text-small text-muted">{choice.detail}</span>
+			</button>
+		{/each}
+		<p class="px-6 py-3 text-meta text-muted">
+			<span class="font-bold text-fg">↑ ↓</span> Choose
 			<span class="ml-4 font-bold text-fg">×</span> OK
 		</p>
 	{:else}
-		<p class="shrink-0 border-t border-line px-6 py-3 text-meta text-muted">
-			<span class="font-bold text-fg">×</span> Close
+		<p class="px-6 py-3 text-meta text-muted">
+			<span class="font-bold text-fg">×</span> Done
 		</p>
 	{/if}
 </Panel>

@@ -44,47 +44,43 @@
 	}
 </script>
 
-<Panel label={title} width={560}>
-	<div class="flex flex-col gap-1 border-b border-line px-6 py-4">
-		<h2 class="truncate text-heading font-bold tracking-[-0.02em]">{title}</h2>
-		<p class="truncate text-small text-muted">{where}</p>
+<Panel label={title} width={520}>
+	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+		<p class="truncate text-heading font-bold tracking-[-0.02em]">{title}</p>
+		<p class="truncate text-meta text-muted">{where}</p>
 	</div>
-	<div class="flex flex-col gap-3 px-6 py-4">
-		<button
-			class="flex h-[48px] w-full items-center justify-between border px-3 text-left {overlay.index ===
-			0
-				? 'border-2 border-fg'
-				: 'border-line'}"
-			onclick={() => {
-				overlay.index = 0;
-				overlay.isKeyboardOpen = true;
-			}}
-		>
-			<span class="truncate text-body">{overlay.value}</span>
-			<span class="shrink-0 pl-4 text-meta text-muted">
-				<span class="font-bold text-fg">×</span> Edit
-			</span>
-		</button>
-		{#if problem && !isUntouched}
-			<p class="text-meta"><span class="font-bold">Can't use this name.</span> {problem}</p>
-		{:else}
-			<p class="text-meta text-muted">× opens the system keyboard.</p>
-		{/if}
-		{#if caution}
-			<p class="text-small"><span class="font-bold">Expert mode.</span> {caution}</p>
-		{/if}
-		<button
-			class="flex h-[48px] w-full items-center border-2 px-5 text-left text-body font-bold {overlay.index ===
-			1
-				? 'border-fg'
-				: 'border-line'} {problem ? 'text-muted' : ''}"
-			aria-disabled={!!problem}
-			onpointerenter={() => (overlay.index = 1)}
-			onclick={() => app.finishName(overlay)}
-		>
-			{isRename ? 'Rename' : 'Make folder'}
-		</button>
-	</div>
+	<button
+		class="flex h-[48px] w-full items-center justify-between border-y border-line px-6 text-left {overlay.index ===
+		0
+			? 'bg-hover'
+			: 'hover:bg-hover/50'}"
+		onclick={() => {
+			overlay.index = 0;
+			overlay.isKeyboardOpen = true;
+		}}
+	>
+		<span class="truncate text-body">{overlay.value}</span>
+		<span class="shrink-0 pl-4 text-meta text-muted">
+			<span class="font-bold text-fg">×</span> Edit
+		</span>
+	</button>
+	{#if problem && !isUntouched}
+		<p class="truncate px-6 pt-3 text-meta">{problem}</p>
+	{/if}
+	{#if caution}
+		<p class="truncate px-6 pt-3 text-small">{caution}</p>
+	{/if}
+	<button
+		class="mt-3 flex h-[48px] w-full items-center border-t border-line px-6 text-left text-body font-bold {overlay.index ===
+		1
+			? 'bg-hover'
+			: ''} {problem ? 'text-muted' : ''}"
+		aria-disabled={!!problem}
+		onpointerenter={() => (overlay.index = 1)}
+		onclick={() => app.finishName(overlay)}
+	>
+		{isRename ? 'Rename' : overlay.mode === 'pick' ? 'Use this name' : 'Make folder'}
+	</button>
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
 		<span class="font-bold text-fg">↑ ↓</span> Choose
 		<span class="ml-4 font-bold text-fg">×</span> OK
@@ -102,7 +98,6 @@
 			class="flex items-center justify-between border-b border-line px-6 py-2 text-small text-muted"
 		>
 			<span>{title}</span>
-			<span>System keyboard. The Vita draws this screen, not VitDirStat.</span>
 		</div>
 		<div class="flex items-center gap-3 px-6 py-4">
 			<input

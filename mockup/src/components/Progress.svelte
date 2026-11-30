@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { formatCount, formatSize } from '../core';
 	import { app } from '../lib/app.svelte';
-	import { OP_VERB, formatDuration } from '../lib/fileops';
+	import { formatDuration } from '../lib/fileops';
+	import type { Overlay } from '../lib/app.svelte';
+	import Conflict from './Conflict.svelte';
+	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
 
 	const job = $derived(app.job);
@@ -12,80 +15,51 @@
 		return job.totalBytes === 0 ? 1 : job.doneBytes / job.totalBytes;
 	});
 	const timing = $derived.by(() => {
-		if (!job) return { speed: '', left: '' };
+		if (!job) return { left: '' };
 		const elapsed = performance.now() - job.startedAt;
-		const left = share > 0.04 ? formatDuration((elapsed * (1 - share)) / share) : 'Working it out';
-		const speed = elapsed > 0 ? `${formatSize((job.doneBytes / elapsed) * 1000)}/s` : '';
-		return { speed, left };
+		return {
+			left:
+				share > 0.04 && share < 1 ? `${formatDuration((elapsed * (1 - share)) / share)} left` : ''
+		};
 	});
-	const stats = $derived.by((): [string, string][] => {
-		if (!job) return [];
-		const items = `${Math.min(job.item + 1, job.items.length)} of ${formatCount(job.items.length, 'item', 'items')}`;
-		const out: [string, string][] = [['Item', items]];
+	// A name conflict is answered inside this modal, not in one of its own.
+	const conflict = $derived.by(() => {
+		const top = app.topOverlay();
+		return top?.kind === 'conflict' ? (top as Extract<Overlay, { kind: 'conflict' }>) : null;
+	});
+	const detail = $derived.by(() => {
+		if (!job || job.op === 'rename' || job.op === 'folder') return '';
 		if (isDelete)
-			out.push([
-				'Files',
-				`${job.doneFiles.toLocaleString('en-US')} of ${job.totalFiles.toLocaleString('en-US')}`
-			]);
-		else {
-			out.push(['Data', `${formatSize(job.doneBytes)} of ${formatSize(job.totalBytes)}`]);
-			out.push(['Speed', timing.speed]);
-		}
-		out.push(['Time left', timing.left]);
-		return out;
+			return `${job.doneFiles.toLocaleString('en-US')} of ${formatCount(job.totalFiles, 'file', 'files')}`;
+		return `${formatSize(job.doneBytes)} of ${formatSize(job.totalBytes)}`;
 	});
 </script>
 
 {#if job}
-	<Panel label={job.title} isFull isDismissable={false}>
-		<div
-			class="flex h-[64px] shrink-0 items-end justify-between gap-6 border-b border-line px-6 pb-3"
-		>
-			<h2 class="truncate text-title leading-none font-bold tracking-[-0.03em]">{job.title}</h2>
-			{#if job.dest}
-				<p class="shrink-0 truncate text-meta text-muted">
-					{job.op === 'install' ? job.dest : `to ${job.dest}`}
-				</p>
-			{/if}
-		</div>
-		<div class="flex flex-1 flex-col gap-6 px-6 pt-8">
-			<div class="flex flex-col gap-3">
-				<p class="text-display leading-none font-bold tabular-nums">{Math.floor(share * 100)}%</p>
-				<div
-					class="h-[8px] bg-line"
-					role="progressbar"
-					aria-label="{OP_VERB[job.op].noun} progress"
-					aria-valuenow={Math.floor(share * 100)}
-				>
-					<div class="h-full bg-fg" style="width: {share * 100}%"></div>
-				</div>
+	<Panel label={job.title} width={520} isDismissable={false}>
+		{#if conflict}
+			<Conflict overlay={conflict} />
+		{:else}
+			<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+				<p class="truncate text-heading font-bold tracking-[-0.02em]">{job.title}…</p>
+				{#if job.dest}<p class="truncate text-meta text-muted">To {job.dest}</p>{/if}
 			</div>
-			<dl class="grid grid-cols-4 gap-4 text-meta">
-				{#each stats as [label, value] (label)}
-					<div class="flex flex-col gap-0.5">
-						<dt class="text-small text-muted">{label}</dt>
-						<dd class="tabular-nums">{value}</dd>
-					</div>
-				{/each}
-			</dl>
-			<div class="flex flex-col gap-0.5 border-t border-line pt-3">
-				<p class="text-small text-muted">{job.op === 'install' ? 'Step' : 'Now'}</p>
-				<p class="truncate text-meta">{app.jobFile() || 'Finishing'}</p>
+			<div class="px-6 pb-4">
+				<ModalProgress
+					{share}
+					line={app.jobFile() || 'Finishing'}
+					detail={[`${Math.floor(share * 100)}%`, detail, timing.left].filter(Boolean).join(', ')}
+				/>
 			</div>
-			<p class="mt-auto text-small text-muted">
-				Keep the Vita on. If it switches off, VitDirStat finds the unfinished {OP_VERB[
-					job.op
-				].noun.toLowerCase()} in its journal at the next launch and offers to finish it.
+			<p class="border-t border-line px-6 py-3 text-meta text-muted">
+				{#if job.isCancelled}
+					Stopping after this file.
+				{:else}
+					<button class="hover:text-fg" onclick={() => app.cancelJob()}>
+						<span class="font-bold text-fg">○</span> Stop
+					</button>
+				{/if}
 			</p>
-		</div>
-		<p class="mt-4 shrink-0 border-t border-line px-6 py-3 text-meta text-muted">
-			{#if job.isCancelled}
-				Stopping after the file in hand.
-			{:else}
-				<button class="hover:text-fg" onclick={() => app.cancelJob()}>
-					<span class="font-bold text-fg">○</span> Cancel
-				</button>
-			{/if}
-		</p>
+		{/if}
 	</Panel>
 {/if}

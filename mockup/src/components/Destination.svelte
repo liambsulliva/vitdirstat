@@ -15,10 +15,6 @@
 		void app.version;
 		return app.destFolders(overlay);
 	});
-	const sizes = $derived.by(() => {
-		void app.version;
-		return app.modelSizes();
-	});
 	const device = $derived(app.model.device(overlay.device)!);
 	const need = $derived(app.destNeed(overlay));
 	const block = $derived(app.destBlock(overlay));
@@ -30,63 +26,32 @@
 	const what = $derived(
 		overlay.ids.length === 1 ? tree.name[overlay.ids[0]] : `${overlay.ids.length} items`
 	);
-	const used = $derived(device.total - device.free);
+	const room = $derived(
+		device.isLocked
+			? 'read-only'
+			: `${formatSize(device.free)} free${need > 0 ? `, needs ${formatSize(need)}` : ''}`
+	);
 
 	$effect(() => {
 		items[overlay.index]?.scrollIntoView({ block: 'nearest' });
 	});
-
-	function pickDevice(name: string) {
-		const d = app.model.device(name)!;
-		overlay.device = d.device;
-		overlay.folder = d.root;
-		overlay.newFolder = null;
-		overlay.index = 0;
-	}
 </script>
 
-<Panel label="{verb} to" isFull>
-	<div
-		class="flex h-[64px] shrink-0 items-end justify-between gap-6 border-b border-line px-6 pb-3"
-	>
-		<h2 class="truncate text-title leading-none font-bold tracking-[-0.03em]">
-			{verb}
-			{what} to
-		</h2>
-		<p class="shrink-0 text-meta text-muted">
-			{need > 0 ? `Needs ${formatSize(need)}` : 'Needs no extra space'}
-		</p>
+<Panel label="{verb} to" width={520}>
+	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+		<p class="truncate text-heading font-bold tracking-[-0.02em]">{verb} {what} to</p>
+		<p class="truncate text-meta text-muted">{path}</p>
 	</div>
-	<div class="flex h-[44px] shrink-0 items-stretch gap-6 border-b border-line px-6">
-		{#each app.model.devices as d (d.device)}
-			<button
-				class="flex items-baseline gap-2 border-b-2 pt-0.5 text-meta {overlay.device === d.device
-					? 'border-fg'
-					: 'border-transparent hover:text-fg'}"
-				aria-pressed={overlay.device === d.device}
-				onclick={() => pickDevice(d.device)}
-			>
-				<span
-					class="self-center {overlay.device === d.device ? 'font-bold' : 'text-muted'} {d.isLocked
-						? 'text-muted'
-						: ''}"
-				>
-					{d.device}
-				</span>
-				<span class="self-center text-small text-muted">
-					{d.isLocked ? 'read-only' : `${formatSize(d.free)} free`}
-				</span>
-			</button>
-		{/each}
+	<div class="flex items-baseline gap-3 border-y border-line px-6 py-2 text-meta">
+		<button class="font-bold text-fg" onclick={() => app.setDestDevice(overlay, -1)}>&lt;</button>
+		<span class="font-bold {device.isLocked ? 'text-muted' : ''}">{device.device}</span>
+		<button class="font-bold text-fg" onclick={() => app.setDestDevice(overlay, 1)}>&gt;</button>
+		<span class="ml-auto truncate text-small text-muted">{room}</span>
 	</div>
-	<p class="flex shrink-0 items-baseline gap-2 truncate px-6 pt-3 pb-2 text-meta">
-		<span class="truncate">{path}</span>
-		{#if overlay.newFolder !== null}<span class="text-small text-muted">New</span>{/if}
-	</p>
-	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto border-t border-line">
+	<ul class="no-scrollbar max-h-[200px] overflow-y-auto">
 		<li bind:this={items[0]}>
 			<button
-				class="flex h-[44px] w-full items-center gap-3 px-6 text-left text-body {overlay.index === 0
+				class="flex h-[40px] w-full items-center gap-3 px-6 text-left text-body {overlay.index === 0
 					? 'bg-hover'
 					: 'hover:bg-hover/50'} {device.isLocked ? 'text-muted' : ''}"
 				onclick={() => app.pickDest(overlay, 0)}
@@ -98,7 +63,7 @@
 			{@const isSource = overlay.ids.includes(id)}
 			<li bind:this={items[i + 1]}>
 				<button
-					class="flex h-[44px] w-full items-center gap-3 border-t border-line px-6 text-left {overlay.index ===
+					class="flex h-[40px] w-full items-center gap-3 border-t border-line px-6 text-left {overlay.index ===
 					i + 1
 						? 'bg-hover'
 						: 'hover:bg-hover/50'}"
@@ -108,72 +73,43 @@
 					<span class="min-w-0 flex-1 truncate text-meta {isSource ? 'text-muted' : ''}">
 						{tree.name[id]}/
 					</span>
-					{#if isSource}
-						<span class="text-small text-muted">
+					{#if isSource}<span class="text-small text-muted">
 							Being {overlay.op === 'move' ? 'moved' : 'copied'}
-						</span>
-					{/if}
-					<span class="w-[88px] shrink-0 text-right text-meta text-muted tabular-nums">
-						{formatSize(sizes.value[id])}
-					</span>
+						</span>{/if}
 				</button>
 			</li>
 		{:else}
-			<li class="border-t border-line px-6 py-3 text-meta text-muted">
-				{overlay.newFolder !== null
-					? `Empty. VitDirStat makes this folder when the ${verb.toLowerCase()} starts.`
-					: 'No folders here.'}
-			</li>
+			{#if overlay.newFolder !== null}
+				<li class="border-t border-line px-6 py-2 text-meta text-muted">
+					New. VitDirStat makes it when the {verb.toLowerCase()} starts.
+				</li>
+			{/if}
 		{/each}
 	</ul>
-	<div class="flex shrink-0 flex-col gap-2 border-t border-line px-6 pt-3 pb-3">
-		{#if !device.isLocked}
-			<div class="flex flex-col gap-1">
-				<div class="relative h-[6px] overflow-hidden bg-line" aria-hidden="true">
-					<span
-						class="absolute inset-y-0 left-0 bg-muted"
-						style="width: {(used / device.total) * 100}%"
-					></span>
-					<span
-						class="absolute inset-y-0 bg-fg"
-						style="left: {(used / device.total) * 100}%; width: {Math.min(
-							need / device.total,
-							1 - used / device.total
-						) * 100}%"
-					></span>
-				</div>
-				<p class="flex justify-between text-small text-muted tabular-nums">
-					<span>{device.device}: {formatSize(used)} used, {formatSize(device.free)} free</span>
-					<span>After: {formatSize(Math.max(0, device.free - need))} free</span>
-				</p>
-			</div>
-		{/if}
-		<div
-			bind:this={items[action]}
-			role="presentation"
-			onpointerenter={() => (overlay.index = action)}
+	<div
+		bind:this={items[action]}
+		role="presentation"
+		onpointerenter={() => (overlay.index = action)}
+	>
+		<button
+			class="flex h-[48px] w-full items-center justify-between border-t border-line px-6 text-left text-body font-bold {overlay.index ===
+			action
+				? 'bg-hover'
+				: ''} {block ? 'text-muted' : ''}"
+			aria-disabled={!!block}
+			onclick={() => app.runDest(overlay)}
 		>
-			<button
-				class="flex h-[56px] w-full items-center justify-between border-2 px-5 text-left text-body font-bold {overlay.index ===
-				action
-					? 'border-fg'
-					: 'border-line'} {block ? 'text-muted' : ''}"
-				aria-disabled={!!block}
-				onclick={() => app.runDest(overlay)}
-			>
-				<span>{verb} here</span>
-				<span class="truncate pl-4 text-meta font-normal text-muted">{path}</span>
-			</button>
-		</div>
-		{#if block}
-			<p class="text-meta"><span class="font-bold">Can't use this folder.</span> {block}</p>
-		{/if}
-		<p class="text-meta text-muted">
-			<span class="font-bold text-fg">×</span> Open
-			<span class="ml-4 font-bold text-fg">○</span> Up
-			<span class="ml-4 font-bold text-fg">◁ ▷</span> Device
-			<span class="ml-4 font-bold text-fg">△</span>
-			{verb} here
-		</p>
+			<span>{verb} here</span>
+		</button>
 	</div>
+	{#if block}
+		<p class="truncate px-6 pb-3 text-meta">{block}</p>
+	{/if}
+	<p class="border-t border-line px-6 py-3 text-meta text-muted">
+		<span class="font-bold text-fg">×</span> Open
+		<span class="ml-4 font-bold text-fg">○</span> Up
+		<span class="ml-4 font-bold text-fg">&lt; &gt;</span> Device
+		<span class="ml-4 font-bold text-fg">△</span>
+		{verb} here
+	</p>
 </Panel>

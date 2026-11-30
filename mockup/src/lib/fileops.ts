@@ -1,6 +1,6 @@
 import { NO_NODE, type NodeId, type TitleTable, type Tree } from '../core';
 
-export type FileOp = 'copy' | 'move' | 'delete' | 'extract' | 'install';
+export type FileOp = 'copy' | 'move' | 'delete' | 'extract' | 'install' | 'rename' | 'folder';
 export type ConflictChoice = 'replace' | 'both' | 'skip';
 export type TailnetState = 'none' | 'stopped' | 'offline' | 'running';
 export type SimOutcome = 'normal' | 'conflict' | 'failure';
@@ -15,15 +15,19 @@ export const OP_VERB: Record<FileOp, { doing: string; done: string; noun: string
 	move: { doing: 'Moving', done: 'Moved', noun: 'Move' },
 	delete: { doing: 'Deleting', done: 'Deleted', noun: 'Delete' },
 	extract: { doing: 'Extracting', done: 'Extracted', noun: 'Extract' },
-	install: { doing: 'Installing', done: 'Installed', noun: 'Install' }
+	install: { doing: 'Installing', done: 'Installed', noun: 'Install' },
+	rename: { doing: 'Renaming', done: 'Renamed', noun: 'Rename' },
+	folder: { doing: 'Making', done: 'Made', noun: 'New folder' }
 };
 
 export const FAIL_REASON: Record<FileOp, string> = {
-	copy: 'Could not read it (error 0x80010005). The file may be damaged.',
-	move: 'Could not read it (error 0x80010005). It stays where it was.',
-	delete: 'Another app has it open. Close that app and try again.',
+	copy: "The card couldn't read it (error 0x80010005).",
+	move: "The card couldn't read it (error 0x80010005), so it stayed where it was.",
+	delete: 'Close the app that has it open, then try again.',
 	extract: 'The archive failed its CRC check, so nothing was kept.',
-	install: 'The promoter refused it with error 0x80870004.'
+	install: 'The promoter refused it with error 0x80870004.',
+	rename: 'Close the app that has it open, then try again.',
+	folder: 'The card is read-only.'
 };
 
 export function isArchive(name: string): boolean {
