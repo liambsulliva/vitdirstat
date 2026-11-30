@@ -68,12 +68,23 @@ def wait_until_up(log):
 
 def menu_to(s, h, item, tab="ux0"):
     """START, then ↓ until the menu sits on `item`. True when it got there."""
+    # START on an open menu closes it, so a menu an earlier step left open
+    # (a refused row keeps it) closes first.
+    if s.state.get("menu", "closed") != "closed":
+        s.step("○ closes the menu left open", lambda: h.press("circle"), menu="closed")
     s.step("START opens the menu", lambda: h.press("start"), menu=lambda v: v.endswith(f":{tab}") or v.startswith("Device:"))
     for _ in range(14):
         if s.state.get("menu", "").startswith(f"{item}:"):
             return True
         s.step(f"↓ toward {item}", lambda: h.press("down"), menu=lambda v: v != "closed")
     return s.state.get("menu", "").startswith(f"{item}:")
+
+
+def refused(s, h, item):
+    """After × on a menu row that didn't open its screen: the row refused,
+    so the menu is still open on it and a toast says why. ○ closes it."""
+    s.check(f"{item} says why it's refused", s.state.get("menu", "").startswith(f"{item}:") and bool(s.state.get("toast")), f"menu={s.state.get('menu')} toast={s.state.get('toast')!r}")
+    s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
 
 def fileops_section(s, h, log, seed):
@@ -141,7 +152,9 @@ def fileops_section(s, h, log, seed):
             while s.state.get("ops", "none") != "none":
                 s.step("○ backs out", lambda: h.press("circle"))
         else:
-            s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+            refused(s, h, "Move")
+    else:
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
     print("Rename with the system keyboard")
     if menu_to(s, h, "Rename"):
@@ -160,6 +173,8 @@ def fileops_section(s, h, log, seed):
             if ":kb:" in s.state.get("ops", ""):
                 s.fail("the keyboard answers START", "still open")
                 s.shot("fileops-keyboard-stuck")
+        else:
+            refused(s, h, "Rename")
     else:
         s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
@@ -169,8 +184,13 @@ def fileops_section(s, h, log, seed):
         s.shot("fileops-new-folder")
         if s.state.get("ops") != "none":
             s.step("○ cancels", lambda: h.press("circle"), ops="none")
+        else:
+            refused(s, h, "NewFolder")
     else:
         s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+    # The marking below works on the map, with nothing over it.
+    if s.state.get("menu", "closed") != "closed":
+        s.step("○ closes the menu left open", lambda: h.press("circle"), menu="closed")
     print("delete confirm from the Marked view")
     for _ in range(8):
         s.step("□ tries to mark the selection", lambda: h.press("square"), mode="Map")
