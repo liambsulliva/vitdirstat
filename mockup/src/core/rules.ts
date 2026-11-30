@@ -172,8 +172,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'files',
 		protection: 'never',
-		explain:
-			'the Vita reads this file to recognise the card'
+		explain: 'the Vita reads this file to recognise the card'
 	},
 	{
 		id: 'system-files',
@@ -182,8 +181,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'files',
 		protection: 'never',
-		explain:
-			'the system manages these files'
+		explain: 'the system manages these files'
 	},
 	{
 		id: 'tai',
@@ -201,8 +199,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'plugins',
 		protection: 'never',
-		explain:
-			'HENkaku and StorageMgr load from here at boot'
+		explain: 'HENkaku and StorageMgr load from here at boot'
 	},
 	{
 		id: 'license',
@@ -211,8 +208,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'licence',
 		protection: 'never',
-		explain:
-			'games and DLC check their licences here when they start'
+		explain: 'games and DLC check their licences here when they start'
 	},
 	{
 		id: 'ur0-shell',
@@ -221,8 +217,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'database',
 		protection: 'never',
-		explain:
-			'SceShell keeps the LiveArea database here'
+		explain: 'SceShell keeps the LiveArea database here'
 	},
 	{
 		id: 'adrenaline-core',
@@ -231,24 +226,21 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'apps',
 		subtype: 'emulator',
 		protection: 'never',
-		explain:
-			'Adrenaline boots PSP mode from these files'
+		explain: 'Adrenaline boots PSP mode from these files'
 	},
 	{
 		id: 'h-encore',
 		name: 'h-encore chain',
 		glob: ['{dev}:app/PCSG90096/**', '**/bootstrap.self'],
 		protection: 'never',
-		explain:
-			'h-encore starts HENkaku after a reboot'
+		explain: 'h-encore starts HENkaku after a reboot'
 	},
 	{
 		id: 'ur0',
 		name: 'Everything on ur0',
 		glob: ['ur0:**'],
 		protection: 'never',
-		explain:
-			"ur0 holds the system's app database and settings"
+		explain: "ur0 holds the system's app database and settings"
 	},
 	{
 		id: 'vpk',
@@ -297,8 +289,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'cruft',
 		subtype: 'partial',
 		protection: 'caution',
-		explain:
-			'the system may still be downloading this'
+		explain: 'the system may still be downloading this'
 	},
 	{
 		id: 'rom',
