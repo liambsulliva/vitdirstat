@@ -180,7 +180,8 @@ impl App {
                     self.fill(Rect::new(left, top, width, 1), palette::BORDER);
                     let y = self.baseline(top + 1 + 12, LINE_H as f32, META);
                     let pairs: Vec<(&str, &str)> = hints.iter().map(|(g, l)| (g.as_str(), l.as_str())).collect();
-                    self.hints(x, y, &pairs);
+                    let spans = self.hints(x, y, &pairs);
+                    self.ops.hint_rects = spans.into_iter().map(|(a, b)| Rect::new(a - 8, top + 1, b - a + 16, FOOTER_H)).collect();
                 }
             }
             rects.push(r);
@@ -303,11 +304,16 @@ impl App {
     }
 
     /// A line of button hints such as "× Open  ○ Up", from `x` on `y`.
-    pub(super) fn hints(&mut self, x: i32, y: i32, hints: &[(&str, &str)]) {
+    /// Returns where each hint starts and ends.
+    pub(super) fn hints(&mut self, x: i32, y: i32, hints: &[(&str, &str)]) -> Vec<(i32, i32)> {
         let mut x = x;
+        let mut spans = Vec::with_capacity(hints.len());
         for &(glyphs, label) in hints {
+            let start = x;
             if glyphs.is_empty() {
-                x = self.text(x, y, label, META, palette::FG_MUTED) + 16;
+                x = self.text(x, y, label, META, palette::FG_MUTED);
+                spans.push((start, x));
+                x += 16;
                 continue;
             }
             for (k, g) in glyphs.split(' ').enumerate() {
@@ -316,8 +322,11 @@ impl App {
                 }
                 x = self.glyph(x, y, g);
             }
-            x = self.text(x + 6, y, label, META, palette::FG_MUTED) + 16;
+            x = self.text(x + 6, y, label, META, palette::FG_MUTED);
+            spans.push((start, x));
+            x += 16;
         }
+        spans
     }
 }
 

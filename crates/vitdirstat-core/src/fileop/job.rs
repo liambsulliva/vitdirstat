@@ -509,7 +509,7 @@ impl Job {
     }
 
     fn save(&mut self, hooks: &mut dyn Hooks) -> Result<(), String> {
-        hooks.save(Some(&self.encode())).map_err(|e| format!("The journal couldn't be saved. {}", e.describe()))?;
+        hooks.save(Some(&self.encode())).map_err(|e| format!("The journal couldn't be saved because {}", because(&e.describe())))?;
         self.journaled = true;
         Ok(())
     }
@@ -539,7 +539,7 @@ impl Job {
         if self.make_dest {
             if let Some(dest) = self.dest.clone() {
                 if let Err(e) = make_dir_ok(fs, &dest) {
-                    self.halted = Some(format!("{dest} couldn't be made. {}", e.describe()));
+                    self.halted = Some(format!("{dest} couldn't be made because {}", because(&e.describe())));
                     return Run::Halted;
                 }
             }
@@ -599,7 +599,7 @@ impl Job {
         match hooks.save(None) {
             Ok(()) => Run::Finished,
             Err(e) => {
-                self.halted = Some(format!("The journal couldn't be removed. {}", e.describe()));
+                self.halted = Some(format!("The journal couldn't be removed because {}", because(&e.describe())));
                 Run::Halted
             }
         }
@@ -1080,7 +1080,7 @@ impl Job {
             }
             Err(why) => {
                 self.stopped = true;
-                self.halted = Some(format!("VitDirStat won't act on this journal, so nothing was changed. {why}"));
+                self.halted = Some(format!("VitDirStat won't act on this journal because {}", because(&why)));
                 let _ = hooks.save(None);
                 Some(Run::Finished)
             }
@@ -1298,6 +1298,17 @@ fn walk_until(fs: &mut dyn Fs, root: &str, budget: usize, f: &mut dyn FnMut(&str
         }
     }
     Ok(Walked::All)
+}
+
+/// A reason sentence as the end of another: "The memory card is full."
+/// becomes "the memory card is full.", for "… because the memory card is
+/// full." Names such as VitDirStat keep their capital.
+fn because(reason: &str) -> String {
+    let mut c = reason.chars();
+    match (c.next(), reason.split(' ').next()) {
+        (Some(f), Some(word)) if word.chars().skip(1).all(|x| x.is_lowercase() || !x.is_alphabetic()) => f.to_lowercase().chain(c).collect(),
+        _ => reason.to_string(),
+    }
 }
 
 /// How many files the check reads between progress reports.

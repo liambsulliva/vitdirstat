@@ -165,6 +165,9 @@ pub struct Ops {
     /// The screen as compose left it under the open modal, so a press can
     /// redraw the modal alone and give back what a bigger one covered.
     pub(super) backdrop: Option<Vec<u8>>,
+    /// Where each hint of the last modal footer was drawn, in order, for
+    /// a tap on one hint.
+    pub(super) hint_rects: Vec<Rect>,
 }
 
 impl Ops {
@@ -181,6 +184,7 @@ impl Ops {
             hits: Vec::new(),
             renaming: None,
             backdrop: None,
+            hint_rects: Vec::new(),
         }
     }
 }
@@ -1020,7 +1024,7 @@ const EXPERT: SettingRow = SettingRow {
     key: "expert_mode",
     section: Section::FileOperations,
     label: "Expert mode",
-    hint: Some("Lets you change locked items. ur0 stays read-only."),
+    hint: Some("Lets you change locked items, but ur0 stays read-only."),
     choices: &[SettingChoice::new("off", "Off"), SettingChoice::new("on", "On")],
     confirm: true,
 };

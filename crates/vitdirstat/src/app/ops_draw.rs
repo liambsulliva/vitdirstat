@@ -358,7 +358,7 @@ impl App {
         let sy = self.baseline(bar.y, bar.h as f32, META);
         self.text_on(bar.right() - 20 - sw, sy, &seconds, META, palette::FG_MUTED, ground(bar.right() - 20 - sw));
         self.ops.hits.push((bar, Hit::Hold));
-        self.hints(PAD, H - 14, &[("↓", "Go to the hold bar"), ("×", "OK"), ("○", "Cancel")]);
+        let _ = self.hints(PAD, H - 14, &[("↓", "Go to the hold bar"), ("×", "OK"), ("○", "Cancel")]);
     }
 
     /// Wrapped body text from `top`, at most `max_lines` lines. Returns
