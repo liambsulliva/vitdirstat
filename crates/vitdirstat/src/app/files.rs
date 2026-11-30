@@ -14,7 +14,7 @@ use vitdirstat_core::fileop::{Choice, Job, Op, file_name, parent, stem};
 use vitdirstat_core::owner::{Title, TitleTable, attribute};
 use vitdirstat_core::uninstall::{self, Row as UninstallRow};
 use vitdirstat_core::viewer::Kind;
-use vitdirstat_core::{NodeId, Rect, Tree, archive, format};
+use vitdirstat_core::{NodeId, Tree, archive, format};
 
 use super::menu::{MenuItem, Row};
 use super::modal::{Block, Check, RowSpec};
@@ -749,6 +749,7 @@ pub fn draw_confirm(app: &mut App) {
 mod tests {
     use super::*;
     use crate::app::ops::{JobView, Request as OpRequest};
+    use vitdirstat_core::Rect;
 
     fn info(bytes: u64) -> InstallInfo {
         InstallInfo {
