@@ -21,10 +21,6 @@ const BUSY_EVERY: Duration = Duration::from_millis(4);
 /// sleep between them.
 const IDLE_EVERY: Duration = Duration::from_millis(16);
 const QUIET_AFTER: Duration = Duration::from_secs(2);
-/// How far above its starting priority the pad thread runs (a lower number
-/// is a higher priority; 64 is the highest a user thread may have).
-const PRIORITY_LIFT: i32 = 32;
-const HIGHEST_USER_PRIORITY: i32 = 64;
 
 pub struct PadReader {
     edges: Arc<Mutex<Vec<Edge>>>,
@@ -85,7 +81,7 @@ fn raise_priority() {
         log!("pad thread priority unknown ({:#010x})", before as u32);
         return;
     }
-    let wanted = (before - PRIORITY_LIFT).max(HIGHEST_USER_PRIORITY);
+    let wanted = crate::input::pad_priority(before);
     // SAFETY: as above.
     let r = unsafe { sceKernelChangeThreadPriority(0, wanted) };
     log!("pad thread priority {before} -> {wanted} ({:#010x})", r as u32);
