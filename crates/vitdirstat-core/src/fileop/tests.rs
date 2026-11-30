@@ -264,6 +264,7 @@ fn stopping_mid_copy_removes_the_partial_copy() {
     assert_eq!(s.title, "Copy stopped");
     assert_eq!(s.lead, "Stopped after 1 of 3 items.");
     assert!(!s.keeps_open, "a stop closes the modal with a line");
+    assert!(s.stopped);
     assert_eq!(s.toast, "Copy stopped after 1 of 3 items.");
     assert_eq!(s.sections[1].heading, "Not done");
     assert_eq!(s.sections[1].rows[0].detail, "The part already written was removed.");
@@ -275,7 +276,10 @@ fn stopping_mid_copy_removes_the_partial_copy() {
     run_job(&mut job, &mut fs, &mut hooks, false);
     assert!(fs.exists("ux0:data/gamex"));
     assert!(snapshot(&fs, "ux0:data/gamex").len() < 17);
-    assert_eq!(job.summary().sections[0].rows[0].detail, "Some files inside it are already gone.");
+    let s = job.summary();
+    assert_eq!(s.sections[0].rows[0].detail, "Some files inside it are already gone.");
+    // A folder left half gone keeps the modal open to say so.
+    assert!(s.keeps_open && s.stopped);
 }
 
 #[test]
@@ -292,6 +296,8 @@ fn a_read_error_fails_the_item_and_the_rest_go_on() {
     assert_eq!(s.title, "Moved 1 of 2 items");
     assert!(s.sections[1].rows[0].detail.starts_with("The card couldn't read or write it"), "{}", s.sections[1].rows[0].detail);
     assert!(s.keeps_open, "a failure keeps the modal open");
+    // The row names the file inside the folder that failed.
+    assert_eq!(s.sections[1].rows[0].name, "gamex/level1/part2.bin");
 }
 
 #[test]

@@ -266,12 +266,25 @@ impl App {
         let filled = (inside.w as f32 * share.clamp(0.0, 1.0)) as i32;
         self.fill(Rect::new(inside.x, inside.y, filled, inside.h), palette::HOVER);
         let ground = |at: i32| if at < inside.x + filled { palette::HOVER } else { base };
+        // Glyph by glyph, so each takes the shades of what's under it as
+        // the fill passes through the text.
         let y = self.baseline(bar.y, bar.h as f32, BODY.bold());
-        self.text_on(bar.x + 20, y, label, BODY.bold(), palette::FG, ground(bar.x + 20));
+        let mut x = bar.x + 20;
+        for c in label.chars() {
+            let g = c.to_string();
+            let w = self.width(&g, BODY.bold());
+            self.text_on(x, y, &g, BODY.bold(), palette::FG, ground(x + w / 2));
+            x += w;
+        }
         let dw = self.width(detail, META);
-        let dx = bar.right() - 20 - dw;
+        let mut x = bar.right() - 20 - dw;
         let yd = self.baseline(bar.y, bar.h as f32, META);
-        self.text_on(dx, yd, detail, META, palette::FG_MUTED, ground(dx));
+        for c in detail.chars() {
+            let g = c.to_string();
+            let w = self.width(&g, META);
+            self.text_on(x, yd, &g, META, palette::FG_MUTED, ground(x + w / 2));
+            x += w;
+        }
     }
 
     /// A button glyph from a hint line: the font has ×, < and >; the app

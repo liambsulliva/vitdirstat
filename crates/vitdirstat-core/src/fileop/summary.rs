@@ -28,9 +28,12 @@ pub struct Summary {
     /// "2 done, 1 failed", for the top right.
     pub counts: String,
     pub sections: Vec<Section>,
-    /// Something failed or the job halted: the modal stays open on this
-    /// summary. Otherwise it closes and [`Summary::toast`] says how it went.
+    /// Something failed, the job halted, or a stopped delete left a folder
+    /// partly gone: the modal stays open on this summary. Otherwise it
+    /// closes and [`Summary::toast`] says how it went.
     pub keeps_open: bool,
+    /// The person stopped it, or it halted.
+    pub stopped: bool,
     /// The one line a job that ended without a failure leaves, such as
     /// "Copied gamex to uma0:".
     pub toast: String,
@@ -110,7 +113,8 @@ impl Job {
                 })),
                 Phase::Failed => {
                     let f = it.failure.clone().unwrap_or_else(|| super::job::Failure::new(&it.src, "It couldn't be changed."));
-                    failed.push(row(f.reason));
+                    // The row names the file that failed, inside a folder too.
+                    failed.push(Row { name: self.failed_name(it, &f.path), detail: f.reason, bytes: it.bytes });
                 }
                 Phase::Skipped => skipped.push(row("The one already there stays.".into())),
                 _ if it.partial => skipped.push(row(match self.op {
@@ -148,7 +152,8 @@ impl Job {
             lead = why.clone();
         }
         let toast = self.toast(&v, done.len(), skipped.len(), stopped);
-        let keeps_open = !failed.is_empty() || self.halted.is_some();
+        let half_deleted = self.op == Op::Delete && self.items.iter().any(|it| it.partial);
+        let keeps_open = !failed.is_empty() || self.halted.is_some() || half_deleted;
         let mut sections = vec![
             Section { heading: "Done".into(), rows: done },
             Section { heading: "Failed".into(), rows: failed },
@@ -156,7 +161,23 @@ impl Job {
         ];
         sections.retain(|s| !s.rows.is_empty());
         let counts = sections.iter().map(|s| format!("{} {}", s.rows.len(), s.heading.to_lowercase())).collect::<Vec<_>>().join(", ");
-        Summary { title, lead, counts, sections, keeps_open, toast }
+        Summary { title, lead, counts, sections, keeps_open, stopped, toast }
+    }
+
+    /// The failed file as the row names it: the item's name, then the path
+    /// inside it when the failure was deeper, such as "gamex/eboot.bin".
+    fn failed_name(&self, it: &super::job::Item, path: &str) -> String {
+        let at_dest = self.dest.as_deref().map(|d| super::paths::join(d, &it.name));
+        for base in [Some(it.src.clone()), at_dest].into_iter().flatten() {
+            if path.eq_ignore_ascii_case(&base) {
+                return it.name.clone();
+            }
+            let prefix = format!("{base}/");
+            if path.len() > prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+                return format!("{}/{}", it.name, &path[prefix.len()..]);
+            }
+        }
+        it.name.clone()
     }
 
     /// The mockup's `jobToast`: one line for a job that ended without a
@@ -213,8 +234,8 @@ impl Job {
                     _ => format!("Now in {dest}"),
                 })),
                 (_, Phase::Failed) => {
-                    let reason = it.failure.as_ref().map_or(String::new(), |f| f.reason.clone());
-                    add("Failed".into(), row(reason));
+                    let (name, reason) = it.failure.as_ref().map_or((it.name.clone(), String::new()), |f| (self.failed_name(it, &f.path), f.reason.clone()));
+                    add("Failed".into(), Row { name, detail: reason, bytes: it.bytes });
                 }
                 (_, Phase::Skipped) => add("Skipped".into(), row("The one already there stays.".into())),
                 (Op::Move, Phase::Copied) => {

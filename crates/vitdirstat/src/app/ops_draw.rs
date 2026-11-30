@@ -21,7 +21,7 @@ const TITLE_H: i32 = 64;
 /// Folder rows the picker shows at once, as the mockup's 200 px list.
 const DEST_ROWS: usize = 5;
 /// Rows the delete confirm and the summary show before they scroll.
-const LIST_ROWS: usize = 4;
+pub(super) const LIST_ROWS: usize = 4;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -62,6 +62,8 @@ impl App {
             Some(Screen::Expert { .. }) => self.draw_expert(),
             None => {}
         }
+        // A press redraws the modal alone; its line stays on top.
+        self.draw_toast();
         let _ = tree;
         self.dirty = true;
     }
@@ -368,7 +370,7 @@ impl App {
     /// the y below the last line.
     fn para(&mut self, x: i32, top: i32, w: i32, text: &str, colour: u8, max_lines: usize) -> i32 {
         let spans = vec![Span { text: text.to_string(), style: BODY }];
-        let lines = text::wrap(self.font.as_mut(), &spans, w);
+        let lines = text::wrap(&mut super::Shapes(self.font.as_mut()), &spans, w);
         let mut y = top;
         for line in lines.iter().take(max_lines) {
             let base = self.baseline(y, 25.0, BODY);

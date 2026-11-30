@@ -468,7 +468,7 @@ impl App {
             let failed = summary.keeps_open.then(|| {
                 summary.sections.iter().find(|s| s.heading == "Failed").and_then(|s| s.rows.first()).map_or(summary.lead.clone(), |r| r.detail.clone())
             });
-            let stopped = summary.sections.iter().any(|s| s.heading == "Not done");
+            let stopped = summary.stopped;
             self.ops.screens.clear();
             self.modal_job_ended(failed, stopped);
             return;
@@ -567,8 +567,9 @@ impl App {
                 }
                 Button::Up => *scroll = scroll.saturating_sub(1),
                 Button::Down => {
-                    let rows: usize = summary.sections.iter().map(|s| s.rows.len() + 1).sum();
-                    *scroll = (*scroll + 1).min(rows.saturating_sub(1));
+                    // Only the rows the summary draws: not Done, no headings.
+                    let rows: usize = summary.sections.iter().filter(|s| s.heading != "Done").map(|s| s.rows.len()).sum();
+                    *scroll = (*scroll + 1).min(rows.saturating_sub(super::ops_draw::LIST_ROWS));
                 }
                 _ => return false,
             },
@@ -967,6 +968,14 @@ impl App {
             }
             NameMode::Folder(folder) => {
                 let path = join(&folder, &name);
+                // USB mode can't take the device while the folder is made.
+                let _held = match crate::usb::lock::hold(&path) {
+                    Ok(h) => h,
+                    Err(why) => {
+                        self.say(&why.to_string());
+                        return;
+                    }
+                };
                 let Some(card) = self.ops.card.as_mut() else { return };
                 match card.make_dir(&path) {
                     Ok(()) => {
