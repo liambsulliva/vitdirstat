@@ -491,13 +491,27 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "usb-stub"))]
     fn a_real_build_has_no_note() {
         let (mut app, tree) = app_supported();
-        assert!(!cfg!(feature = "usb-stub"));
         assert_eq!(app.usb_note(), None);
         let (_, global) = app.menu_rows(&tree);
         assert_eq!(global.iter().find(|r| r.item == MenuItem::Usb).unwrap().note, None);
         app.toggle_usb();
         assert!(app.usb_trace().contains("usbnote=\"\""), "{}", app.usb_trace());
+    }
+
+    /// The other build of the same check: with the usb-stub feature, the
+    /// app sets the note itself, nothing in the test sets it.
+    #[test]
+    #[cfg(feature = "usb-stub")]
+    fn a_stub_build_has_the_note_without_being_told() {
+        let (mut app, tree) = app_supported();
+        let note = crate::usb::stub::NOTE;
+        assert_eq!(app.usb_note(), Some(note));
+        let (_, global) = app.menu_rows(&tree);
+        assert_eq!(global.iter().find(|r| r.item == MenuItem::Usb).unwrap().note.as_deref(), Some(note));
+        app.toggle_usb();
+        assert!(app.usb_trace().contains(&format!("usbnote={note:?}")), "{}", app.usb_trace());
     }
 }
