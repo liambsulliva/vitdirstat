@@ -24,6 +24,8 @@ mod ops_tests;
 pub use ops::{ConflictView, JobView, Request, Side};
 pub mod usb_ui;
 pub mod connect;
+#[cfg(test)]
+mod relayout_tests;
 pub mod settings;
 
 pub const HEADER_H: i32 = 48;
@@ -142,6 +144,13 @@ const DELETE_ROW_H: i32 = 56;
 /// Whole rows that fit between the list's bar and the footer.
 const VISIBLE_ROWS: usize = ((MAIN.h - LIST_BAR_H) / ROW_H) as usize;
 
+/// See [`App::recomputed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recomputed {
+    pub classes: u32,
+    pub layouts: u32,
+}
+
 /// Free and total space of the device on screen.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -221,6 +230,12 @@ pub struct App {
     /// The last status the footer showed, kept for redraws.
     status: Status,
     timings: Vec<(&'static str, f64)>,
+    /// How many times the colour classes and layouts were worked out
+    /// rather than taken from a cache, for the tests and the log.
+    pub recomputed: Recomputed,
+    /// The tree's node count at the last full relayout, so a held one
+    /// can tell the tree only grew.
+    held_len: u64,
     /// Each folder's colour class and the category totals for the tree the
     /// key names, and the keys the layout and list rows were made for.
     classes: Classes,
@@ -284,6 +299,8 @@ impl App {
             actions: Vec::new(),
             status: Status::default(),
             timings: Vec::new(),
+            recomputed: Recomputed::default(),
+            held_len: 0,
             classes: Classes::new(&Tree::new("", 0), Metric::Allocated),
             tree_key: None,
             layout_key: None,
@@ -355,16 +372,42 @@ impl App {
     /// Lays out the current view again and redraws the screen buffer. The
     /// scanner calls for this a few times a second while it runs.
     pub fn relayout(&mut self, tree: &Tree, status: Status) {
+        self.relayout_with(tree, status, false);
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// A relayout for an input while a scan grows `tree`: the colour
+    /// classes and the layout from the last live update stay, so the press
+    /// only pays for a redraw. A scan only appends nodes, so the ids they
+    /// hold stay valid. A new folder or device still lays out in full.
+    pub fn relayout_held(&mut self, tree: &Tree, status: Status) {
+        self.relayout_with(tree, status, true);
+    }
+
+    fn relayout_with(&mut self, tree: &Tree, status: Status, hold: bool) {
         // The tree changes only during a scan or after a device switch;
         // the colour classes, the totals and the layout are kept until it
         // or the open folder changes, so most inputs only redraw.
-        let key = tree_key(tree);
+        let mut key = tree_key(tree);
+        if hold {
+            if let (Some(old), Some((_, view))) = (self.tree_key, self.layout_key) {
+                if view == self.view && tree.len() as u64 >= self.held_len {
+                    key = old;
+                }
+            }
+        }
+        if !hold || self.tree_key != Some(key) {
+            self.held_len = tree.len() as u64;
+        }
         if self.tree_key != Some(key) {
             let t = std::time::Instant::now();
             // Switching back to a device reuses what was worked out for it.
             self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
                 Some(i) => self.class_cache.remove(i).1,
-                None => Classes::new(tree, self.options.metric),
+                None => {
+                    self.recomputed.classes += 1;
+                    Classes::new(tree, self.options.metric)
+                }
             };
             remember(&mut self.class_cache, key, self.classes.clone());
             self.totals = self.classes.totals;
@@ -376,7 +419,10 @@ impl App {
             let lkey = (key, self.view);
             self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey) {
                 Some(i) => self.layout_cache.remove(i).1,
-                None => Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes)),
+                None => {
+                    self.recomputed.layouts += 1;
+                    Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes))
+                }
             };
             remember(&mut self.layout_cache, lkey, self.layout.clone());
             self.layout_key = Some(lkey);

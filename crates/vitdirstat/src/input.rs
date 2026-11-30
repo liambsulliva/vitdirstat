@@ -60,6 +60,53 @@ impl Sampler {
     }
 }
 
+/// Whether an input `age_ms` old when the frame loop takes it is stale:
+/// one that sat through a stall the app didn't cause, such as the system
+/// menu, and would act long after the person pressed. Time spent in the
+/// app's own last frame (`gap_ms`, since the loop last took inputs)
+/// doesn't count against it, so a slow frame never loses a press.
+pub fn is_stale(age_ms: u32, gap_ms: u32, limit_ms: u32) -> bool {
+    age_ms > gap_ms.saturating_add(limit_ms)
+}
+
+/// When the map follows a running scan. A live update recomputes the
+/// colour classes and the layout of a growing tree, which takes hundreds
+/// of milliseconds on a big card, so it waits for a pause in the input and
+/// runs at most a fifth of the time.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+pub struct LivePacer {
+    last: Option<std::time::Instant>,
+    cost: std::time::Duration,
+}
+
+pub const LIVE_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(300);
+/// Quiet time after an input before a live update may run.
+pub const LIVE_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
+/// A live update may take this share of the frame thread's time, at most:
+/// the gap after it is this many times its cost.
+const LIVE_COST_FACTOR: u32 = 4;
+
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+impl LivePacer {
+    pub fn new() -> LivePacer {
+        LivePacer { last: None, cost: std::time::Duration::ZERO }
+    }
+
+    pub fn due(&self, now: std::time::Instant, last_input: std::time::Instant) -> bool {
+        if now.saturating_duration_since(last_input) < LIVE_QUIET {
+            return false;
+        }
+        let gap = LIVE_MIN_GAP.max(self.cost * LIVE_COST_FACTOR);
+        self.last.is_none_or(|t| now.saturating_duration_since(t) >= gap)
+    }
+
+    /// A live update finished at `now` after `cost`.
+    pub fn ran(&mut self, now: std::time::Instant, cost: std::time::Duration) {
+        self.last = Some(now);
+        self.cost = cost;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +191,36 @@ mod tests {
         }
         let edges = run(&timeline, t + 10);
         assert_eq!(edges.iter().filter(|e| e.down).count(), 120);
+    }
+
+    #[test]
+    fn a_slow_frame_never_makes_a_press_stale() {
+        // A press queued 450 ms ago, while the last frame took 500 ms.
+        assert!(!is_stale(450, 500, 400));
+        // The same press after a 16 ms frame sat somewhere else: stale.
+        assert!(is_stale(450, 16, 400));
+        assert!(!is_stale(400, 0, 400));
+    }
+
+    #[test]
+    fn live_updates_wait_for_quiet_and_scale_with_their_cost() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut p = LivePacer::new();
+        let input = t0;
+        assert!(!p.due(ms(500), input), "ran during input");
+        assert!(p.due(ms(1000), input));
+        // An update that cost 350 ms waits 1.4 s for the next.
+        p.ran(ms(1350), Duration::from_millis(350));
+        assert!(!p.due(ms(2000), input));
+        assert!(!p.due(ms(2700), input));
+        assert!(p.due(ms(2750), input));
+        // A cheap one waits the minimum.
+        p.ran(ms(3000), Duration::from_millis(10));
+        assert!(!p.due(ms(3200), input));
+        assert!(p.due(ms(3300), input));
+        // A press holds them off again.
+        assert!(!p.due(ms(3400), ms(3000)));
     }
 }

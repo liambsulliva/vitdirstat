@@ -59,8 +59,6 @@ const IDLE_POLL: Duration = Duration::from_millis(16);
 const POWER_SAMPLE_EVERY: Duration = Duration::from_secs(30);
 /// How long a toast stays up.
 const TOAST_FOR: Duration = Duration::from_secs(4);
-/// The spec asks for two to four treemap updates a second during a scan.
-const LIVE_EVERY: Duration = Duration::from_millis(300);
 const SCAN_STACK: usize = 256 * 1024;
 /// How long the input rests before the All tab's tree is built ahead.
 const ALL_TREE_AFTER: Duration = Duration::from_secs(2);
@@ -451,7 +449,10 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut last_input = Instant::now();
     let mut needs_layout = true;
     let mut needs_reset = false;
-    let mut last_layout = Instant::now();
+    let mut pacer = crate::input::LivePacer::new();
+    // When the loop last took inputs, so a press that waited out a slow
+    // frame isn't counted as stale.
+    let mut last_take = Instant::now();
     let mut was_done = false;
     let mut toast_at: Option<Instant> = None;
     let jobs = Arc::new(Jobs::default());
@@ -482,6 +483,8 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let mut tab_changed = false;
         // Buttons come from the pad thread's samples, which keep presses
         // shorter than a frame; SDL's own button events would miss them.
+        let gap_ms = last_take.elapsed().as_millis() as u32;
+        last_take = Instant::now();
         let presses = pad.take();
         for event in presses.into_iter().chain(events.poll_iter().filter(|e| !pad::is_sdl_button(e))) {
             let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::FingerDown { .. });
@@ -489,7 +492,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 // An input that sat in SDL's queue through a stall would act
                 // late, after the person has probably pressed again; drop it.
                 let age = timer.ticks().saturating_sub(event.get_timestamp());
-                if age > STALE_INPUT_MS {
+                if crate::input::is_stale(age, gap_ms, STALE_INPUT_MS) {
                     log!("dropped an input {age} ms old");
                     continue;
                 }
@@ -667,9 +670,14 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             needs_layout = true;
         }
         let done = scans.iter().all(|s| s.done);
-        if (!done && last_layout.elapsed() >= LIVE_EVERY) || (done && !was_done) {
+        // A live update during a scan recomputes the whole map, so it waits
+        // for a pause in the input; an input's own relayout reuses the last
+        // one (relayout_held) and stays quick.
+        let live = (!done && !had_input && pacer.due(Instant::now(), last_input)) || (done && !was_done);
+        if live {
             needs_layout = true;
         }
+        let layout_started = Instant::now();
         let used = scans.iter().filter(|s| !s.done).fold(0u64, |a, s| a.saturating_add(s.usage.used()));
         let scanned = scans.iter().filter(|s| !s.done).fold(0u64, |a, s| a.saturating_add(s.tree.scanned(Metric::Allocated)));
         let progress = match (done, used) {
@@ -692,7 +700,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     app.reset(&scans[0].tree);
                 }
                 app.set_tabs(app_labels(devices), open);
-                app.relayout(&scans[0].tree, status);
+                if live || done || needs_reset {
+                    app.relayout(&scans[0].tree, status);
+                } else {
+                    app.relayout_held(&scans[0].tree, status);
+                }
             } else {
                 // Rebuild the combined tree while scans run, carrying the
                 // view and selection over to the new ids.
@@ -701,7 +713,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                 if let Some(ready) = prebuilt {
                     app.prime_classes(&ready.combined.tree, ready.classes);
                     combined = Some(ready.combined);
-                } else if combined.is_none() || !done {
+                } else if combined.is_none() || (!done && live) {
                     let (tree, offsets) = Tree::combine(&trees);
                     let next = Combined { tree, offsets };
                     if let Some(old) = &combined {
@@ -721,7 +733,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
             needs_layout = false;
             needs_reset = false;
-            last_layout = Instant::now();
+            if live && !done {
+                pacer.ran(Instant::now(), layout_started.elapsed());
+            }
         }
         drop(scans);
         if had_input {
@@ -777,11 +791,13 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         if work.as_millis() > SLOW_FRAME_MS && last_slow_log.elapsed() >= Duration::from_secs(1) {
             let stages: Vec<String> = app.timings().iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
             log!(
-                "slow frame: {} ms ({} ms input and layout, {} ms upload; recent stages in ms: {})",
+                "slow frame: {} ms ({} ms input and layout, {} ms upload; recent stages in ms: {}; recomputed {} classes, {} layouts so far)",
                 work.as_millis(),
                 laid_out.as_millis(),
                 (work - laid_out).as_millis(),
-                stages.join(", ")
+                stages.join(", "),
+                app.recomputed.classes,
+                app.recomputed.layouts
             );
             last_slow_log = Instant::now();
         }
