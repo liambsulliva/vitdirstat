@@ -192,15 +192,28 @@ def fileops_section(s, h, log, seed):
     if s.state.get("menu", "closed") != "closed":
         s.step("○ closes the menu left open", lambda: h.press("circle"), menu="closed")
     print("delete confirm from the Marked view")
-    for _ in range(8):
-        s.step("□ tries to mark the selection", lambda: h.press("square"), mode="Map")
-        if s.state.get("marked") == "1" or s.state.get("details"):
+    # The map's tiles move whenever the card's contents do, so the search
+    # walks the Largest list at ux0: instead, top to bottom, reading each
+    # row. ↓ stops counting as a move once the selection stays put.
+    for _ in range(3):
+        if s.state.get("mode") == "Largest":
             break
-        s.step("→ moves on", lambda: h.press("right"))
-    if s.state.get("details"):
-        s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+        s.step("△ steps toward Largest", lambda: h.press("triangle"))
+    s.check("the Largest list is open at ux0:", s.state.get("mode") == "Largest" and s.state.get("view") == "ux0:", f"mode={s.state.get('mode')} view={s.state.get('view')}")
+    tried = []
+    for _ in range(30):
+        row = s.state.get("selected", "")
+        tried.append(row)
+        s.step(f"□ tries to mark {row}", lambda: h.press("square"), mode="Largest")
+        if s.state.get("details"):
+            s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+        if s.state.get("marked") == "1":
+            break
+        s.step("↓ goes to the next row", lambda: h.press("down"), mode="Largest")
+        if s.state.get("selected", "") == row:
+            break
     if s.state.get("marked") == "1":
-        s.step("△ △ opens Marked", lambda: [h.press("triangle"), h.press("triangle")], mode="Marked")
+        s.step("△ opens Marked", lambda: h.press("triangle"), mode="Marked")
         s.step("↓ × on the Delete row opens the confirm", lambda: [h.press("down"), h.press("cross")], ops="Confirm:1")
         s.shot("fileops-confirm")
         if dry:
@@ -221,7 +234,7 @@ def fileops_section(s, h, log, seed):
             s.step("↑ □ unmarks", lambda: [h.press("up"), h.press("square")], marked="0")
         s.step("○ goes back to the map", lambda: h.press("circle"), mode="Map")
     else:
-        s.fail("□ marks an item", "none of the first tiles could be marked")
+        s.fail("□ marks an item", f"no row of the Largest list at ux0: could be marked; tried {', '.join(tried)}")
 
     after = listing()
     changed = [f for f in WATCHED if before[f] != after[f]]
