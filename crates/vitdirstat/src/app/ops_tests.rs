@@ -614,3 +614,23 @@ fn opening_a_modal_from_a_list_asks_for_a_compose() {
     assert!(app.press(Button::Open, &tree), "the press that opens the confirm must ask for a relayout");
     assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:1");
 }
+
+#[test]
+fn text_draws_the_button_shapes_the_font_lacks() {
+    // Device run 1: "Press □ on a tile…" showed "_" where the square goes.
+    let (_card, _tree, mut app) = setup("shapes");
+    let w = super::SCREEN_W as usize;
+    let (x, y) = (100, 200);
+    let at = |app: &App, px: i32, py: i32| app.pixels[py as usize * w + px as usize];
+    for px in 90..140 {
+        for py in 180..210 {
+            app.pixels[py * w + px] = vitdirstat_core::palette::BG;
+        }
+    }
+    let end = app.text(x, y, "□", vitdirstat_core::text::META, vitdirstat_core::palette::FG_MUTED);
+    // NoFont draws nothing, so the square starts one pixel in.
+    assert_eq!(at(&app, x + 1, y - 10), vitdirstat_core::palette::FG_MUTED, "top edge");
+    assert_eq!(at(&app, x + 10, y - 5), vitdirstat_core::palette::FG_MUTED, "right edge");
+    assert_eq!(at(&app, x + 5, y - 5), vitdirstat_core::palette::BG, "hollow inside");
+    assert_eq!(end, x + 13);
+}
