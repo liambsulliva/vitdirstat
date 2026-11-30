@@ -70,6 +70,10 @@ def vita(*args, check=True):
         time.sleep(5)
     if check and run.returncode != 0:
         raise SystemExit(f"vita {' '.join(args)} failed: {run.stderr.strip() or run.stdout.strip()}")
+    # VitaCompanion refuses a whole chain it can't run (more than 32 commands,
+    # say) but still exits 0, so a refused press must not pass for a sent one.
+    if check and args and args[0] == "cmd" and "Error" in run.stdout:
+        raise SystemExit(f"vita {' '.join(args)[:80]} was refused: {run.stdout.strip()}")
     return run.stdout.strip()
 
 
