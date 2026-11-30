@@ -59,13 +59,16 @@ SIDEBAR_X = 820
 # answering for a minute or two, which shouldn't end a run. Presses, installs
 # and launches are never repeated: a repeat could act twice.
 RETRIED = {"get", "ls", "screenshot", "status"}
+# A folder that isn't there is an answer, not a dropped link, so `ls` gives
+# up at once. `get` keeps retrying, since the log is briefly gone mid-rotation.
+MISSING = re.compile(r"^vita: 550 Invalid directory\.$", re.M)
 
 
 def vita(*args, check=True):
     deadline = time.monotonic() + (180 if args and args[0] in RETRIED else 0)
     while True:
         run = subprocess.run([VITA, *args], capture_output=True, text=True)
-        if run.returncode == 0 or time.monotonic() >= deadline:
+        if run.returncode == 0 or time.monotonic() >= deadline or MISSING.search(run.stdout + run.stderr):
             break
         time.sleep(5)
     if check and run.returncode != 0:
