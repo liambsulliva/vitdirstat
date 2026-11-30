@@ -386,3 +386,14 @@ mod tests {
         assert!(!ready(&i));
     }
 }
+
+impl App {
+    /// A job started from an Extract, Install or Uninstall confirm ended.
+    /// `failed` holds the reason when it failed. T3 fills this in; until
+    /// then the confirm closes.
+    pub(super) fn modal_job_ended(&mut self, failed: Option<String>, stopped: bool) {
+        let _ = (failed, stopped);
+        self.viewers.confirm = None;
+        self.close_overlay();
+    }
+}

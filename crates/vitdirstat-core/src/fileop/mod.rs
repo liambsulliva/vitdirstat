@@ -24,7 +24,7 @@ mod memfs;
 #[cfg(test)]
 mod tests;
 
-pub use access::{Access, Denied, OWN_DATA, READ_ONLY_DEVICE, Warning};
+pub use access::{Access, Denied, OWN_DATA, READ_ONLY_DEVICE, Warning, first_sentence};
 pub use fs::{DirEntry, Fs, FsError, Meta, TEMP_SUFFIX};
 pub use job::{Choice, Failure, Hooks, Item, Job, Op, Phase, Producer, Progress, Run, STAGING, Quick, blocked_within, blocked_within_quick, measure, names_in, remove_all};
 pub use names::{keep_both_name, name_error, same_name, stem};

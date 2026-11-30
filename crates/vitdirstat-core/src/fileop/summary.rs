@@ -28,6 +28,12 @@ pub struct Summary {
     /// "2 done, 1 failed", for the top right.
     pub counts: String,
     pub sections: Vec<Section>,
+    /// Something failed or the job halted: the modal stays open on this
+    /// summary. Otherwise it closes and [`Summary::toast`] says how it went.
+    pub keeps_open: bool,
+    /// The one line a job that ended without a failure leaves, such as
+    /// "Copied gamex to uma0:".
+    pub toast: String,
 }
 
 /// The screen for a job found unfinished at launch.
@@ -98,18 +104,18 @@ impl Job {
                 Phase::Done => done.push(row(match self.op {
                     Op::Delete => it.src.clone(),
                     Op::Rename => format!("Was {}", it.src),
-                    Op::Install => "Its bubble is on the home screen.".into(),
+                    Op::Install => "Installed.".into(),
                     _ if it.replaced => format!("{} to {dest}, over the old one", v.done),
                     _ => format!("{} to {dest}", v.done),
                 })),
                 Phase::Failed => {
                     let f = it.failure.clone().unwrap_or_else(|| super::job::Failure::new(&it.src, "It couldn't be changed."));
-                    failed.push(row(format!("{}. {}", f.path, f.reason)));
+                    failed.push(row(f.reason));
                 }
-                Phase::Skipped => skipped.push(row("Skipped. The one already there stays.".into())),
+                Phase::Skipped => skipped.push(row("The one already there stays.".into())),
                 _ if it.partial => skipped.push(row(match self.op {
-                    Op::Delete => "Stopped partway. Some files inside it are gone.".into(),
-                    _ => "Stopped partway. The part already written was removed.".into(),
+                    Op::Delete => "Some files inside it are already gone.".into(),
+                    _ => "The part already written was removed.".into(),
                 })),
                 _ => skipped.push(row("Not started.".into())),
             }
@@ -136,11 +142,13 @@ impl Job {
             _ => String::new(),
         };
         if stopped {
-            lead = format!("Stopped after {} of {}. {lead}", done.len(), items(total)).trim().to_string();
+            lead = format!("Stopped after {} of {}.", done.len(), items(total));
         }
         if let Some(why) = &self.halted {
-            lead = format!("{why} {lead}");
+            lead = why.clone();
         }
+        let toast = self.toast(&v, done.len(), skipped.len(), stopped);
+        let keeps_open = !failed.is_empty() || self.halted.is_some();
         let mut sections = vec![
             Section { heading: "Done".into(), rows: done },
             Section { heading: "Failed".into(), rows: failed },
@@ -148,7 +156,38 @@ impl Job {
         ];
         sections.retain(|s| !s.rows.is_empty());
         let counts = sections.iter().map(|s| format!("{} {}", s.rows.len(), s.heading.to_lowercase())).collect::<Vec<_>>().join(", ");
-        Summary { title, lead, counts, sections }
+        Summary { title, lead, counts, sections, keeps_open, toast }
+    }
+
+    /// The mockup's `jobToast`: one line for a job that ended without a
+    /// failure, stopped ones included.
+    fn toast(&self, v: &Verb, done: usize, skipped: usize, stopped: bool) -> String {
+        let total = self.items.len();
+        if stopped {
+            return format!("{} stopped after {done} of {}.", capital(v.noun), items(total));
+        }
+        let some = if skipped > 0 {
+            format!("{done} of {}", items(total))
+        } else {
+            match self.items.as_slice() {
+                [one] => one.name.clone(),
+                many => items(many.len()),
+            }
+        };
+        let skipped = if skipped > 0 { format!(", with {skipped} skipped") } else { String::new() };
+        let dest = self.dest_text();
+        match self.op {
+            Op::Delete => format!("Deleted {some} and freed {}{skipped}.", format::size(self.freed())),
+            Op::Rename => {
+                let it = &self.items[0];
+                format!("Renamed {} to {}.", super::paths::file_name(&it.src), it.name)
+            }
+            Op::Install => format!("Installed {some}."),
+            _ => {
+                let stop = if !skipped.is_empty() || !dest.ends_with(':') { "." } else { "" };
+                format!("{} {some} to {dest}{skipped}{stop}", v.done)
+            }
+        }
     }
 
     /// The launch screen for this job, after [`Job::settle`]. `when` is
@@ -174,7 +213,7 @@ impl Job {
                     _ => format!("Now in {dest}"),
                 })),
                 (_, Phase::Failed) => {
-                    let reason = it.failure.as_ref().map_or(String::new(), |f| format!("{}. {}", f.path, f.reason));
+                    let reason = it.failure.as_ref().map_or(String::new(), |f| f.reason.clone());
                     add("Failed".into(), row(reason));
                 }
                 (_, Phase::Skipped) => add("Skipped".into(), row("The one already there stays.".into())),
@@ -182,14 +221,14 @@ impl Job {
                     copied.push(it.name.clone());
                     add(
                         format!("Copied, but still on {from} too"),
-                        row(format!("The copy in {dest} is complete; the original wasn't removed yet.")),
+                        row(format!("The copy in {dest} is complete.")),
                     );
                 }
                 (Op::Move, Phase::Removing) => {
                     copied.push(it.name.clone());
                     add(
                         format!("Copied, and partly removed from {from}"),
-                        row(format!("The copy in {dest} is complete; part of the original is still there.")),
+                        row(format!("The copy in {dest} is complete, and part of the original is still there.")),
                     );
                 }
                 (Op::Delete, Phase::Removing) => {
@@ -208,7 +247,7 @@ impl Job {
                     partway.push(it.name.clone());
                     let detail = match self.op {
                         Op::Extract | Op::Install => "Part of it is unpacked in staging.".into(),
-                        _ => format!("Part of it is in {dest}; the original is complete."),
+                        _ => format!("Part of it is in {dest}, and the original is complete."),
                     };
                     add(format!("{} partway", capital(v.done)), row(detail));
                 }
@@ -232,13 +271,13 @@ impl Job {
                     steps.push(format!("moves {rest}"));
                 }
                 let stop = if copied.iter().any(|n| self.items.iter().any(|it| &it.name == n && it.phase == Phase::Removing)) {
-                    format!("Removes the extra copy in {dest}. A half-removed original finishes moving.")
+                    format!("Removes the extra copy in {dest} and finishes moving a half-removed original.")
                 } else {
-                    format!("Removes the extra copy in {dest}. What already moved stays there.")
+                    format!("Removes the extra copy in {dest} and keeps what already moved.")
                 };
                 (format!("{}.", capital(&steps.join(", then "))), stop)
             }
-            Op::Copy => ("Copies the rest.".into(), "Removes the partial copy. What already copied stays there.".into()),
+            Op::Copy => ("Copies the rest.".into(), "Removes the partial copy and keeps what already copied.".into()),
             Op::Delete => ("Deletes the rest.".into(), "Leaves the rest as it is.".into()),
             Op::Rename => ("Renames it.".into(), "Keeps the old name.".into()),
             Op::Extract => ("Unpacks the rest.".into(), "Removes the partly unpacked files.".into()),
@@ -246,7 +285,7 @@ impl Job {
         };
         Recovery {
             title: format!("A {} didn't finish", v.noun),
-            lead: format!("VitDirStat closed during a {} on {when}. The journal in ux0:data/VitDirStat shows where it stopped.", v.noun),
+            lead: format!("VitDirStat closed during a {} on {when}.", v.noun),
             sections,
             finish,
             stop,

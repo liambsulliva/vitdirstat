@@ -13,6 +13,7 @@ use crate::font::{self, Font};
 pub mod viewer;
 mod files;
 mod menu;
+mod modal;
 use menu::{MenuItem, ROW_H as MENU_ROW_H};
 mod ops;
 mod ops_draw;
@@ -223,7 +224,7 @@ pub struct App {
     /// The node the Details overlay shows.
     details_of: Option<NodeId>,
     /// Where the open overlay was drawn; everything else dims.
-    panel: Option<Rect>,
+    pub(super) panel: Option<Rect>,
     /// Paths marked for deletion. Paths, not node ids, so marks hold
     /// across device tabs, All and rescans.
     marks: std::collections::BTreeSet<String>,
@@ -1145,6 +1146,7 @@ impl App {
         self.draw_details_panel(tree);
         connect::draw(self);
         settings::draw(self);
+        self.ops.backdrop = self.ops_open().then(|| self.pixels.clone());
         self.draw_ops(tree);
         viewer::draw(self);
         self.draw_usb_panel();

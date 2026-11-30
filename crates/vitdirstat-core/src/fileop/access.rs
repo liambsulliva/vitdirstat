@@ -43,17 +43,33 @@ pub enum Denied {
 }
 
 impl Denied {
-    /// One or two sentences for a menu note, a toast or the summary.
+    /// One sentence for a menu note, a toast or the summary, short enough
+    /// for one line of a 520 px modal where the path allows.
     pub fn sentence(&self) -> String {
         match self {
             Denied::ReadOnly => "ur0 is read-only, even in Expert mode.".into(),
             Denied::OwnData => "VitDirStat keeps its journal and cache here.".into(),
             Denied::DeviceRoot => "A whole device can't be changed.".into(),
-            Denied::Locked(text) => format!("Locked. {text}").trim().to_string(),
-            Denied::Managed(text) => format!("Uninstall only. {text}").trim().to_string(),
+            Denied::Locked(text) if text.is_empty() => "It's locked.".into(),
+            Denied::Locked(text) => first_sentence(text),
+            Denied::Managed(text) if text.is_empty() => "Use Uninstall so LiveArea stays in sync.".into(),
+            Denied::Managed(text) => first_sentence(text),
             Denied::Unavailable(reason) => reason.clone(),
-            Denied::Holds(path, why) => format!("It holds {path}. {}", why.sentence()),
+            Denied::Holds(path, why) => match why.as_ref() {
+                Denied::OwnData => format!("It holds {path}, where VitDirStat keeps its journal."),
+                Denied::Managed(_) => format!("It holds {path}, which only Uninstall removes."),
+                Denied::ReadOnly => format!("It holds {path}, which is read-only."),
+                _ => format!("It holds {path}, which is locked."),
+            },
         }
+    }
+}
+
+/// The first sentence of a rule's explanation, which may run to two.
+pub fn first_sentence(text: &str) -> String {
+    match text.find(". ") {
+        Some(i) => text[..=i].to_string(),
+        None => text.to_string(),
     }
 }
 
@@ -183,6 +199,8 @@ mod tests {
     fn sentences() {
         assert_eq!(Denied::ReadOnly.sentence(), "ur0 is read-only, even in Expert mode.");
         let held = Denied::Holds("ux0:x/tai".into(), Box::new(Denied::Locked("It matters.".into())));
-        assert_eq!(held.sentence(), "It holds ux0:x/tai. Locked. It matters.");
+        assert_eq!(held.sentence(), "It holds ux0:x/tai, which is locked.");
+        assert_eq!(Denied::Locked("It matters. More so here.".into()).sentence(), "It matters.");
+        assert_eq!(Denied::Holds("ux0:data/VitDirStat".into(), Box::new(Denied::OwnData)).sentence(), "It holds ux0:data/VitDirStat, where VitDirStat keeps its journal.");
     }
 }

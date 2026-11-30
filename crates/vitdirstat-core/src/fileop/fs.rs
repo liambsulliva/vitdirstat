@@ -39,9 +39,9 @@ impl FsError {
     pub fn describe(self) -> String {
         let text = match self.errno() {
             2 => "It isn't there any more.",
-            5 => "The card couldn't be read or written. It may be damaged.",
+            5 => "The card couldn't read or write it, so it may be damaged.",
             13 | 1 => "The system refused access.",
-            16 => "Another app has it open.",
+            16 => "Close the app that has it open, then try again.",
             17 => "Something with that name is already there.",
             28 => "The memory card is full.",
             30 => "The card is read-only.",

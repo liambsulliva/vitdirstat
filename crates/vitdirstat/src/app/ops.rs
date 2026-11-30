@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use vitdirstat_core::fileop::{Access, Choice, Denied, Job, Op, Progress, Recovery, Summary, TEMP_SUFFIX};
 use vitdirstat_core::fileop::{device, file_name, is_inside, join, name_error, parent, same_name};
-use vitdirstat_core::{Rect, Tree, format};
+use vitdirstat_core::{Rect, Tree};
 
 use super::{App, Button, find_path};
 use crate::card::{Card, Space};
@@ -69,12 +69,14 @@ pub struct JobView {
     pub title: String,
     pub op: Op,
     pub dest: Option<String>,
-    pub items: usize,
     pub progress: Progress,
     pub started: Instant,
     /// Stop was pressed; the job ends after the file in hand.
     pub stopping: bool,
     pub conflict: Option<ConflictView>,
+    /// Started from a confirm modal such as Extract or Install, which
+    /// ends it itself (see `App::modal_job_ended` in `files.rs`).
+    pub modal: bool,
 }
 
 impl JobView {
@@ -83,11 +85,11 @@ impl JobView {
             title: job.title(),
             op: job.op,
             dest: job.dest.clone(),
-            items: job.items.len(),
             progress: job.progress.clone(),
             started: Instant::now(),
             stopping: false,
             conflict: None,
+            modal: false,
         }
     }
 }
@@ -160,6 +162,9 @@ pub struct Ops {
     /// The rename running on the worker, from and to, for its marks and
     /// its line when it ends.
     pub(super) renaming: Option<(String, String)>,
+    /// The screen as compose left it under the open modal, so a press can
+    /// redraw the modal alone and give back what a bigger one covered.
+    pub(super) backdrop: Option<Vec<u8>>,
 }
 
 impl Ops {
@@ -175,6 +180,7 @@ impl Ops {
             card: None,
             hits: Vec::new(),
             renaming: None,
+            backdrop: None,
         }
     }
 }
@@ -186,10 +192,10 @@ impl App {
         !self.ops.screens.is_empty()
     }
 
-    /// Whether the open file operation screen fills the whole screen. The
-    /// name dialog alone is a panel over the map; over the picker it isn't.
+    /// Whether the open file operation screen fills the whole screen: only
+    /// the Expert mode confirm does; the rest are modals over the map.
     pub(super) fn ops_covers_screen(&self) -> bool {
-        self.ops.screens.iter().any(|s| !matches!(s, Screen::Name { .. }))
+        matches!(self.ops.screens.last(), Some(Screen::Expert { .. }))
     }
 
     /// The app's requests for the frontend, emptied.
@@ -234,7 +240,7 @@ impl App {
             Some("on") => self.ops.screens.push(Screen::Expert { index: 0 }),
             Some(_) => {
                 self.settings.set(EXPERT.key, "off");
-                self.say("Expert mode is off. Locked items are locked again.");
+                self.say("Expert mode is off, so locked items are locked again.");
             }
             None => {}
         }
@@ -431,33 +437,44 @@ impl App {
             self.ops.conflict_for_all = false;
         }
         let stopping = self.ops.job.as_ref().is_some_and(|j| j.stopping);
-        self.ops.job = Some(JobView { stopping: view.stopping || stopping, ..view });
-        if !matches!(self.ops.screens.last(), Some(Screen::Progress)) {
+        let modal = self.ops.job.as_ref().is_some_and(|j| j.modal);
+        self.ops.job = Some(JobView { stopping: view.stopping || stopping, modal: view.modal || modal, ..view });
+        // A confirm modal draws its own job from `ops.job`.
+        if !modal && !matches!(self.ops.screens.last(), Some(Screen::Progress)) {
             self.ops.screens = vec![Screen::Progress];
             self.close_overlay();
         }
         self.dirty = true;
     }
 
-    /// The job ended: the finish summary replaces the progress screen.
+    /// The job ended. Without a failure the modal closes and one line
+    /// says how it went; a failure keeps the modal open on the summary.
     pub fn job_done(&mut self, op: Op, summary: Summary) {
-        self.ops.job = None;
+        let modal = self.ops.job.take().is_some_and(|j| j.modal);
         if matches!(op, Op::Copy | Op::Move | Op::Delete) {
             self.marks.clear();
         }
-        // A rename that worked needs no summary screen, only a line.
         if let Some((from, to)) = self.ops.renaming.take().filter(|_| op == Op::Rename) {
             let renamed = summary.sections.first().is_some_and(|s| s.heading == "Done");
-            if renamed {
-                if self.marks.remove(&from) {
-                    self.marks.insert(to.clone());
-                }
-                self.ops.screens.clear();
-                self.say(&format!("Renamed {} to {}.", file_name(&from), file_name(&to)));
-                return;
+            if renamed && self.marks.remove(&from) {
+                self.marks.insert(to);
             }
         }
-        self.ops.screens = vec![Screen::Summary { summary, scroll: 0 }];
+        if modal {
+            let failed = summary.keeps_open.then(|| {
+                summary.sections.iter().find(|s| s.heading == "Failed").and_then(|s| s.rows.first()).map_or(summary.lead.clone(), |r| r.detail.clone())
+            });
+            let stopped = summary.sections.iter().any(|s| s.heading == "Not done");
+            self.ops.screens.clear();
+            self.modal_job_ended(failed, stopped);
+            return;
+        }
+        if summary.keeps_open {
+            self.ops.screens = vec![Screen::Summary { summary, scroll: 0 }];
+            return;
+        }
+        self.ops.screens.clear();
+        self.say(&summary.toast);
     }
 
     /// The system keyboard closed, with the text typed or `None` for
@@ -596,12 +613,22 @@ impl App {
             self.dirty = true;
             return false;
         }
-        if button == Button::Back && !job.stopping {
-            job.stopping = true;
-            self.request(Request::Cancel);
-            self.dirty = true;
+        if button == Button::Back {
+            self.stop_job();
         }
         false
+    }
+
+    /// ○ Stop: the job ends after the file in hand. Confirm modals that
+    /// run their own job call this too.
+    pub(super) fn stop_job(&mut self) {
+        let Some(job) = self.ops.job.as_mut() else { return };
+        if job.stopping {
+            return;
+        }
+        job.stopping = true;
+        self.request(Request::Cancel);
+        self.dirty = true;
     }
 
     fn resolve(&mut self, index: usize) {
@@ -670,7 +697,7 @@ impl App {
             Some(Screen::Expert { .. }) => {
                 self.settings.set(EXPERT.key, "on");
                 self.ops.screens.pop();
-                self.say("Expert mode is on. Locked items now carry a caution line instead of a lock.");
+                self.say("Expert mode is on, so locked items show a caution line instead of a lock.");
             }
             _ => {}
         }
@@ -682,6 +709,15 @@ impl App {
     pub(super) fn start_job(&mut self, job: Job) {
         self.ops.job = Some(JobView::new(&job));
         self.ops.screens = vec![Screen::Progress];
+        self.request(Request::Start(job));
+    }
+
+    /// A job a confirm modal runs and draws itself, such as Extract or
+    /// Install: no file operation screen opens, its progress is in
+    /// `ops.job`, and `modal_job_ended` hears how it ended.
+    pub(super) fn start_modal_job(&mut self, job: Job) {
+        self.ops.job = Some(JobView { modal: true, ..JobView::new(&job) });
+        self.ops.screens.clear();
         self.request(Request::Start(job));
     }
 
@@ -857,12 +893,7 @@ impl App {
         }
         let need = Self::dest_need(d);
         if need > space.free {
-            return Some(format!(
-                "Not enough room. It needs {}, and {} has {} free.",
-                format::size(need),
-                space.device,
-                format::size(space.free)
-            ));
+            return Some(format!("{} doesn't have room for it.", space.device));
         }
         None
     }
@@ -938,7 +969,7 @@ impl App {
                         self.say(&format!("Made {path}."));
                         self.request(Request::Rescan(vec![folder.clone()]));
                     }
-                    Err(e) => self.say(&format!("Couldn't make the folder. {}", e.describe())),
+                    Err(e) => self.say(&e.describe()),
                 }
             }
         }

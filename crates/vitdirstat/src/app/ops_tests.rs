@@ -157,7 +157,7 @@ fn start_menu_lists_file_operations() {
     let (context, _) = app.menu_rows(&tree);
     let delete = context.iter().find(|r| r.item == super::menu::MenuItem::Delete).unwrap();
     assert!(delete.disabled);
-    assert!(delete.note.as_ref().unwrap().starts_with("Locked."));
+    assert!(delete.note.as_ref().is_some_and(|n| !n.contains(". ")), "one sentence: {:?}", delete.note);
 }
 
 #[test]
@@ -184,9 +184,9 @@ fn copy_to_another_device_through_the_picker() {
     assert!(card.dir.join("uma0/Backups/gamex/level0/a.bin").exists());
     assert!(card.dir.join("ux0/data/gamex/level0/a.bin").exists());
     app.job_done(job.op, job.summary());
-    assert_eq!(field(&app.trace(&tree), "ops"), "Summary:Copied gamex");
-    press(&mut app, &tree, &[Button::Open]);
+    // It worked: the modal closes and one line says so.
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "toast"), "Copied gamex to uma0:Backups.");
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn rename_checks_what_a_folder_holds() {
     std::fs::write(app_dir.join("eboot.bin"), b"x").unwrap();
     app.open_rename("ux0:app", &tree);
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
-    assert!(field(&app.trace(&tree), "toast").starts_with("It holds ux0:app/ABCD00001. Uninstall only."), "{}", app.trace(&tree));
+    assert_eq!(field(&app.trace(&tree), "toast"), "It holds ux0:app/ABCD00001, which only Uninstall removes.");
     // A folder of plain files still renames.
     app.open_rename("ux0:data/gamex", &tree);
     assert!(field(&app.trace(&tree), "ops").starts_with("Name:Rename"));
@@ -410,7 +410,7 @@ fn rename_checks_what_a_folder_holds() {
     app.open_rename("ux0:app", &tree);
     assert!(field(&app.trace(&tree), "ops").starts_with("Name:Rename"), "{}", app.trace(&tree));
     match app.ops.screens.last() {
-        Some(super::ops::Screen::Name { caution, .. }) => assert!(caution.as_deref().is_some_and(|c| c.starts_with("Uninstall only.")), "{caution:?}"),
+        Some(super::ops::Screen::Name { caution, .. }) => assert_eq!(caution.as_deref(), Some("Use Uninstall so LiveArea stays in sync.")),
         _ => panic!("no name dialog"),
     }
 }
@@ -449,4 +449,152 @@ fn jobs_carry_the_scan_of_their_sources() {
     press(&mut app, &tree, &[Button::Open, Button::Right, Button::View]);
     let job = app.take_requests().into_iter().find_map(|r| if let Request::Start(j) = r { Some(j) } else { None }).expect("no copy requested");
     assert_eq!(job.items[0].scanned.as_ref().map(|t| t.node(0).size), Some(900));
+}
+
+// The 520 px modals: each state draws one centred panel of the mockup's
+// width, and its trace says which state it is.
+
+fn assert_modal(app: &App, what: &str) {
+    let p = app.panel.unwrap_or_else(|| panic!("{what}: no panel"));
+    assert_eq!(p.w, super::modal::MODAL_W, "{what}: {p:?}");
+    assert_eq!(p.x, (super::SCREEN_W as i32 - p.w) / 2, "{what}: not centred, {p:?}");
+    assert!(p.h <= super::modal::MODAL_MAX_H, "{what}: {} px tall", p.h);
+}
+
+fn view(app: &App, title: &str, op: Op, dest: Option<&str>, done: u64, total: u64) -> super::ops::JobView {
+    let mut job = Job::new(1, op, dest.map(str::to_string), &["ux0:data/gamex".to_string()], 0);
+    job.progress = Progress { done_bytes: done, total_bytes: total, current: "level0/a.bin".into(), ..Progress::default() };
+    let mut v = super::ops::JobView::new(&job);
+    v.title = title.into();
+    let _ = app;
+    v
+}
+
+#[test]
+fn every_state_is_one_520_px_modal() {
+    let (_card, tree, mut app) = setup("modals");
+    // Select: the picker.
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Copy");
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Dest:Copy:"));
+    assert_modal(&app, "picker");
+    // The device line: → shows the next device, and a tap on its right
+    // half does the same.
+    press(&mut app, &tree, &[Button::Right]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Dest:Copy:uma0::0");
+    press(&mut app, &tree, &[Button::Left]);
+    // New folder here opens the name dialog in its own modal.
+    press(&mut app, &tree, &[Button::Up, Button::Up, Button::Up, Button::Open]);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Name:Pick:0:"), "{}", app.trace(&tree));
+    assert_modal(&app, "name");
+    press(&mut app, &tree, &[Button::Back]);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Dest:Copy:"));
+    assert_modal(&app, "picker again");
+    press(&mut app, &tree, &[Button::Back, Button::Back, Button::Back]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+
+    // Confirm: the delete hold bar.
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Delete");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:1");
+    assert_modal(&app, "delete confirm");
+    press(&mut app, &tree, &[Button::Back]);
+
+    // Progress, then a conflict inside the same modal, then progress again.
+    app.ops.screens = vec![super::ops::Screen::Progress];
+    app.update_job(view(&app, "Copying gamex", Op::Copy, Some("uma0:"), 500, 1000));
+    app.relayout(&tree, status());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Progress:50");
+    assert_modal(&app, "progress");
+    let progress = app.panel.unwrap();
+    let mut v = view(&app, "Copying gamex", Op::Copy, Some("uma0:"), 500, 1000);
+    v.conflict = Some(super::ops::ConflictView {
+        item: 0,
+        name: "gamex".into(),
+        dest: "uma0:".into(),
+        there: super::ops::Side { bytes: 100, files: 3, is_dir: true },
+        this: super::ops::Side { bytes: 5500, files: 3, is_dir: true },
+        replace_block: None,
+        both: "gamex (2)".into(),
+        left: 0,
+    });
+    app.update_job(v);
+    app.relayout(&tree, status());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Conflict:1:one");
+    assert_modal(&app, "conflict");
+    let conflict = app.panel.unwrap();
+    assert!(conflict.h > progress.h);
+    // □ ticks "Do this for the rest"; ○ skips, and the bar comes back.
+    press(&mut app, &tree, &[Button::Mark]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Conflict:1:all");
+    press(&mut app, &tree, &[Button::Back]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Resolve(Choice::Skip, true))));
+    // The press redraws the smaller modal alone; what the conflict covered
+    // comes back from the map under it.
+    let under = app.ops.backdrop.clone().expect("a backdrop under the modal");
+    app.draw_ops(&tree);
+    let now = app.panel.unwrap();
+    assert!(now.h < conflict.h);
+    let (x, y) = (conflict.x + 4, conflict.y + 2);
+    assert!(!now.contains(x, y));
+    assert_eq!(app.pixels[y as usize * super::SCREEN_W as usize + x as usize], under[y as usize * super::SCREEN_W as usize + x as usize]);
+    // ○ on the bar asks to stop, and the footer says so.
+    press(&mut app, &tree, &[Button::Back]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Cancel)));
+    assert_eq!(field(&app.trace(&tree), "ops"), "Progress:50:stopping");
+}
+
+#[test]
+fn a_failure_keeps_the_modal_and_a_stop_closes_it() {
+    let (card, tree, mut app) = setup("failure");
+    // A copy whose item fails: the modal stays on the summary.
+    std::fs::remove_file(card.dir.join("ux0/data/gamex/c.dat")).unwrap();
+    let mut job = Job::new(2, Op::Copy, Some("uma0:".into()), &["ux0:data/gamex/c.dat".to_string()], 0);
+    let rules = Rules::builtin();
+    let access = Access::new(&rules, false);
+    let mut fs = HostCard::new(&card.dir, &["ux0", "uma0"]);
+    assert_eq!(job.run(&mut fs, &access, &mut Quiet, None), Run::Finished);
+    app.ops.screens = vec![super::ops::Screen::Progress];
+    app.ops.job = Some(super::ops::JobView::new(&job));
+    app.job_done(job.op, job.summary());
+    app.relayout(&tree, status());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Summary:Copied 0 of 1 item");
+    assert_modal(&app, "failure");
+    press(&mut app, &tree, &[Button::Open]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+
+    // A stopped copy closes with one line.
+    let mut job = Job::new(3, Op::Copy, Some("uma0:".into()), &["ux0:video/clip.mp4".to_string()], 0);
+    job.stopped = true;
+    app.ops.screens = vec![super::ops::Screen::Progress];
+    app.ops.job = Some(super::ops::JobView::new(&job));
+    app.job_done(job.op, job.summary());
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert_eq!(field(&app.trace(&tree), "toast"), "Copy stopped after 0 of 1 item.");
+}
+
+#[test]
+fn the_unfinished_move_asks_in_the_same_modal() {
+    let (_card, tree, mut app) = setup("recovery");
+    let recovery = vitdirstat_core::fileop::Recovery {
+        title: "A move didn't finish".into(),
+        lead: "VitDirStat closed during a move on 30 Nov, 08:38.".into(),
+        sections: vec![vitdirstat_core::fileop::Section {
+            heading: "Copied, but still on ux0 too".into(),
+            rows: vec![vitdirstat_core::fileop::Row { name: "pack.vpk".into(), detail: "The copy in uma0:downloads is complete.".into(), bytes: 9 }],
+        }],
+        finish: "Removes the original of pack.vpk.".into(),
+        stop: "Removes the extra copy in uma0:downloads and keeps what already moved.".into(),
+    };
+    app.open_recovery(recovery);
+    app.relayout(&tree, status());
+    assert_eq!(field(&app.trace(&tree), "ops"), "Recovery:0");
+    assert_modal(&app, "recovery");
+    press(&mut app, &tree, &[Button::Down]);
+    assert_eq!(field(&app.trace(&tree), "ops"), "Recovery:1");
+    press(&mut app, &tree, &[Button::Open]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Recover(false))));
+    assert!(field(&app.trace(&tree), "ops").starts_with("Progress"));
 }
