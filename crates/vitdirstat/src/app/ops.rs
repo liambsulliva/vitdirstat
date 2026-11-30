@@ -33,7 +33,8 @@ pub enum Request {
     Recover(bool),
     /// Open the system keyboard over the name dialog.
     Keyboard { title: String, text: String },
-    /// Scan these devices again, such as `ux0`, since the card changed.
+    /// Scan these folders again, such as `ux0:data`, since the card
+    /// changed there.
     Rescan(Vec<String>),
 }
 
@@ -903,7 +904,7 @@ impl App {
                 match card.make_dir(&path) {
                     Ok(()) => {
                         self.say(&format!("Made {path}."));
-                        self.request(Request::Rescan(vec![device(&path).to_string()]));
+                        self.request(Request::Rescan(vec![folder.clone()]));
                     }
                     Err(e) => self.say(&format!("Couldn't make the folder. {}", e.describe())),
                 }

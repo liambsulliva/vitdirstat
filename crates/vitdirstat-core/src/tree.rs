@@ -211,6 +211,117 @@ impl Tree {
         }
     }
 
+    /// The node at `path`, such as `ux0:data/gamex`, when the tree has
+    /// it. Names match as the card does, ignoring ASCII case.
+    pub fn find(&self, path: &str) -> Option<NodeId> {
+        let root = self.name(self.root());
+        let rest = path.strip_prefix(root).or_else(|| {
+            (path.len() >= root.len() && path[..root.len()].eq_ignore_ascii_case(root)).then(|| &path[root.len()..])
+        })?;
+        let mut at = self.root();
+        for part in rest.split('/').filter(|p| !p.is_empty()) {
+            at = self.children(at).find(|&c| self.name(c).eq_ignore_ascii_case(part))?;
+        }
+        Some(at)
+    }
+
+    /// A copy of this tree with folder `dir`'s contents replaced by the
+    /// children of `sub`'s root, a fresh scan of that folder, and the sizes
+    /// above it adjusted. Returns the new tree and, for every old node, its
+    /// id in the new one: inside `dir`, an entry still there keeps its
+    /// mapping by name, and one that's gone maps to [`NO_NODE`].
+    pub fn graft(&self, dir: NodeId, sub: &Tree) -> (Tree, Vec<NodeId>) {
+        let mut out = Tree::new(self.name(self.root()), self.cluster);
+        let mut map = vec![NO_NODE; self.nodes.len()];
+        // A folder counts a cluster for its own entries (see `add_dir`); a
+        // fresh scan's root doesn't.
+        let own = if dir == self.root() { 0 } else { self.cluster };
+        let fresh_allocated = sub.nodes[sub.root() as usize].allocated.saturating_add(own);
+        let mut new_of_sub = vec![NO_NODE; sub.nodes.len()];
+        {
+            let (src, dst) = (&self.nodes[0], &mut out.nodes[0]);
+            (dst.size, dst.allocated, dst.files, dst.flags, dst.class, dst.kind) =
+                (src.size, src.allocated, src.files, src.flags, src.class, src.kind);
+        }
+        map[0] = 0;
+        // (from `sub`, source id, new parent). Children go on the stack in
+        // order and come off reversed; `push` puts each first among its
+        // siblings, so they end up in their original order.
+        let mut stack: Vec<(bool, NodeId, NodeId)> = Vec::new();
+        let kids = |tree: &Tree, id: NodeId| tree.children(id).collect::<Vec<_>>();
+        let push_kids = |stack: &mut Vec<(bool, NodeId, NodeId)>, from_sub: bool, ids: Vec<NodeId>, parent: NodeId| {
+            stack.extend(ids.into_iter().map(|c| (from_sub, c, parent)));
+        };
+        if dir == self.root() {
+            push_kids(&mut stack, true, kids(sub, sub.root()), 0);
+        } else {
+            push_kids(&mut stack, false, kids(self, 0), 0);
+        }
+        while let Some((from_sub, id, parent)) = stack.pop() {
+            let tree = if from_sub { sub } else { self };
+            let n = &tree.nodes[id as usize];
+            let new = out.push(parent, tree.name(id), n.kind, n.flags);
+            {
+                let o = &mut out.nodes[new as usize];
+                (o.size, o.allocated, o.files, o.class) = (n.size, n.allocated, n.files, n.class);
+            }
+            if from_sub {
+                new_of_sub[id as usize] = new;
+                push_kids(&mut stack, true, kids(sub, id), new);
+            } else {
+                map[id as usize] = new;
+                if id == dir {
+                    let r = &sub.nodes[sub.root() as usize];
+                    let o = &mut out.nodes[new as usize];
+                    (o.size, o.allocated, o.files, o.flags) = (r.size, fresh_allocated, r.files, r.flags);
+                    push_kids(&mut stack, true, kids(sub, sub.root()), new);
+                } else {
+                    push_kids(&mut stack, false, kids(self, id), new);
+                }
+            }
+        }
+        // The folder's new totals reach every folder above it.
+        let (old, fresh) = (&self.nodes[dir as usize], &sub.nodes[sub.root() as usize]);
+        let delta = |a: u64, b: u64| b as i128 - a as i128;
+        let (ds, da, df) = (delta(old.size, fresh.size), delta(old.allocated, fresh_allocated), delta(old.files as u64, fresh.files as u64));
+        if dir == self.root() {
+            let o = &mut out.nodes[0];
+            (o.size, o.allocated, o.files, o.flags) = (fresh.size, fresh.allocated, fresh.files, fresh.flags);
+        } else {
+            let mut at = out.nodes[map[dir as usize] as usize].parent;
+            while at != NO_NODE {
+                let n = &mut out.nodes[at as usize];
+                n.size = (n.size as i128 + ds).max(0) as u64;
+                n.allocated = (n.allocated as i128 + da).max(0) as u64;
+                n.files = (n.files as i128 + df).clamp(0, u32::MAX as i128) as u32;
+                at = n.parent;
+            }
+        }
+        if self.unscanned != NO_NODE {
+            out.unscanned = map[self.unscanned as usize];
+        }
+        // Inside the folder, old entries map to the fresh ones by name.
+        let mut pairs = vec![(dir, sub.root())];
+        while let Some((old_id, sub_id)) = pairs.pop() {
+            map[old_id as usize] = if old_id == dir { map[dir as usize] } else { new_of_sub[sub_id as usize] };
+            let fresh: std::collections::HashMap<String, NodeId> =
+                sub.children(sub_id).map(|c| (sub.name(c).to_ascii_lowercase(), c)).collect();
+            for c in self.children(old_id) {
+                match fresh.get(&self.name(c).to_ascii_lowercase()) {
+                    Some(&f) => pairs.push((c, f)),
+                    None => {
+                        let mut gone = vec![c];
+                        while let Some(g) = gone.pop() {
+                            map[g as usize] = NO_NODE;
+                            gone.extend(self.children(g));
+                        }
+                    }
+                }
+            }
+        }
+        (out, map)
+    }
+
     /// Copies `devices` under one new root with an empty name, for the "All"
     /// view. Paths below it still start at the device, such as `ux0:app`.
     /// Node `id` of device `d` becomes `offsets[d] + id`.
@@ -434,5 +545,74 @@ mod tests {
         assert_eq!(all.node(offsets[1] + film).allocated, 98_304);
         let (empty, none) = Tree::combine(&[]);
         assert!(empty.is_empty() && none.is_empty());
+    }
+
+    fn card() -> Tree {
+        let mut t = Tree::new("ux0:", 4096);
+        let data = t.add_dir(t.root(), "data");
+        let game = t.add_dir(data, "gamex");
+        t.add_file(game, "a.bin", 10_000);
+        t.add_file(game, "b.bin", 20_000);
+        let video = t.add_dir(t.root(), "video");
+        t.add_file(video, "clip.mp4", 50_000);
+        t.set_unscanned(1 << 20);
+        t
+    }
+
+    #[test]
+    fn find_follows_names_ignoring_case() {
+        let t = card();
+        let game = t.find("ux0:data/gamex").unwrap();
+        assert_eq!(t.path(game), "ux0:data/gamex");
+        assert_eq!(t.find("UX0:Data/GAMEX"), Some(game));
+        assert_eq!(t.find("ux0:"), Some(t.root()));
+        assert_eq!(t.find("ux0:data/nothing"), None);
+        assert_eq!(t.find("uma0:data"), None);
+    }
+
+    #[test]
+    fn graft_swaps_one_folder_and_fixes_the_totals_above_it() {
+        let t = card();
+        let game = t.find("ux0:data/gamex").unwrap();
+        let kept = t.find("ux0:data/gamex/b.bin").unwrap();
+        let gone = t.find("ux0:data/gamex/a.bin").unwrap();
+        let clip = t.find("ux0:video/clip.mp4").unwrap();
+        // A fresh scan of the folder: a.bin deleted, c.bin copied in.
+        let mut sub = Tree::new("ux0:data/gamex", 4096);
+        sub.add_file(sub.root(), "b.bin", 20_000);
+        sub.add_file(sub.root(), "c.bin", 5_000);
+        let (g, map) = t.graft(game, &sub);
+        assert_eq!(g.len(), t.len(), "one file out, one in");
+        let new_game = g.find("ux0:data/gamex").unwrap();
+        assert_eq!(map[game as usize], new_game);
+        assert_eq!(map[gone as usize], NO_NODE);
+        assert_eq!(g.path(map[kept as usize]), "ux0:data/gamex/b.bin");
+        assert_eq!(g.path(map[clip as usize]), "ux0:video/clip.mp4");
+        assert!(g.find("ux0:data/gamex/c.bin").is_some());
+        assert_eq!(g.node(new_game).size, 25_000);
+        assert_eq!(g.node(new_game).files, 2);
+        let data = g.find("ux0:data").unwrap();
+        assert_eq!(g.node(data).size, 25_000);
+        assert_eq!(g.node(new_game).allocated, sub.node(0).allocated + 4096);
+        assert_eq!(g.node(data).allocated, sub.node(0).allocated + 2 * 4096);
+        let before = t.node(0).allocated - t.node(game).allocated;
+        assert_eq!(g.node(0).allocated, before + g.node(new_game).allocated);
+        // The root keeps the unscanned block and the rest of the card.
+        assert_eq!(g.node(0).size, t.node(0).size - 30_000 + 25_000);
+        assert_eq!(g.scanned(Metric::Logical), t.scanned(Metric::Logical) - 5_000);
+        // Everything else keeps its place and order.
+        let names = |tree: &Tree, id: NodeId| tree.children(id).map(|c| tree.name(c).to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&g, 0), names(&t, 0));
+    }
+
+    #[test]
+    fn graft_of_the_root_replaces_the_device() {
+        let t = card();
+        let mut sub = Tree::new("ux0:", 4096);
+        sub.add_file(sub.root(), "only.bin", 1);
+        let (g, map) = t.graft(t.root(), &sub);
+        assert_eq!(g.node(0).files, 1);
+        assert_eq!(map[t.find("ux0:video").unwrap() as usize], NO_NODE);
+        assert!(g.find("ux0:only.bin").is_some());
     }
 }

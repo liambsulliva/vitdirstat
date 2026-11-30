@@ -14,6 +14,8 @@ mod ftp;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod input;
 mod log;
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+mod rescan;
 mod recovery;
 mod settings;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
