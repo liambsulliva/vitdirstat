@@ -134,6 +134,7 @@ class Suite:
         self.passed, self.failed = 0, []
         self.state = {}
         self.max_lag = 0
+        self.silent = 0
 
     def step(self, name, gesture, **expect):
         """Runs `gesture`, then checks the interface state against
@@ -144,7 +145,13 @@ class Suite:
             self.state = self.log.next_state(self.human.sent - before)
         except AssertionError as e:
             self.fail(name, str(e))
+            self.silent += 1
+            if self.silent >= 3:
+                # Every later check would fail on the input count, so stop here.
+                self.shot("stopped-answering")
+                raise SystemExit("the app stopped answering presses; the Vita may be locked, asleep or on another app (see stopped-answering.png)")
             return
+        self.silent = 0
         wrong = []
         if self.state.get("inputs") != str(self.human.sent):
             wrong.append(f"ghost or lost input: the app acted on {self.state.get('inputs')} of {self.human.sent} inputs")
