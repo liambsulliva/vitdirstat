@@ -395,9 +395,17 @@ def reach(s, h, log, cards, pattern, skip=ENCRYPTED, min_size=1):
     return False
 
 
-def listing():
-    """The app's data folder without its log, to show nothing changed."""
-    return sorted(l for l in vita("ls", DATA, check=False).splitlines() if "log.txt" not in l and not l.startswith("vita:"))
+# Files the app rewrites on its own: its log and the last session's, the
+# scan caches a rescan saves, and the reports and trace folders.
+OWN_FILES = re.compile(r"^(log(\.1)?\.txt|cache-\w+\.bin|reports|trace)$")
+
+
+def listing(lines=None):
+    """The app's data folder without the files it rewrites itself, to show
+    nothing else changed."""
+    if lines is None:
+        lines = vita("ls", DATA, check=False).splitlines()
+    return sorted(l for l in lines if l.strip() and not l.startswith("vita:") and not OWN_FILES.match(l.split()[-1]))
 
 
 def first_file(folder, pattern):
@@ -700,13 +708,15 @@ def _section(s, h, log):
     path = reach(s, h, log, cards, AUDIO, min_size=256 << 10)
     if path:
         open_from_menu(s, h, "a sound", "Audio")
-        s.shot("viewer-audio")
-        # × flips playing; a sound that already ended starts again, so the
-        # check is against the state before each press.
+        # × flips playing, and a sound that already ended starts again, so
+        # each × is checked against the state just before it. The screenshot
+        # waits until after: it takes seconds, and a short clip can end in
+        # that time.
         was = viewer_field(s.state.get("viewer"), "playing")
         s.step("× pauses", lambda: h.press("cross"), viewer=lambda v: viewer_field(v, "playing") not in (None, was))
         was = viewer_field(s.state.get("viewer"), "playing")
         s.step("× plays again", lambda: h.press("cross"), viewer=lambda v: viewer_field(v, "playing") not in (None, was))
+        s.shot("viewer-audio")
         s.step("○ stops and closes", lambda: h.press("circle"), viewer=None)
     else:
         skip_or_fail(s, path, "sound")

@@ -444,6 +444,25 @@ class ReachTests(unittest.TestCase):
         self.assertEqual(len(s.failed), 1)
 
 
+class ListingTests(unittest.TestCase):
+    """Run 10: a rotated log and rescanned caches read as a changed data folder."""
+
+    def row(self, name, size=10, when="Nov 30 10:00"):
+        return f"-rw-rw-rw- 1 root root {size} {when} {name}"
+
+    def test_the_apps_own_files_are_left_out(self):
+        before = [self.row(n) for n in ("log.txt", "cache-ux0.bin", "reports", "trace", "settings.toml")]
+        after = [self.row(n, 99, "Nov 30 11:00") for n in ("log.txt", "log.1.txt", "cache-ux0.bin", "cache-uma0.bin", "reports", "trace")]
+        after.append(self.row("settings.toml"))
+        self.assertEqual(ev.listing(after + ["vita: via lan"]), ev.listing(before))
+
+    def test_any_other_change_shows(self):
+        before = [self.row("settings.toml")]
+        self.assertNotEqual(ev.listing(before + [self.row("staging")]), ev.listing(before))
+        self.assertNotEqual(ev.listing([self.row("settings.toml", 11)]), ev.listing(before))
+        self.assertNotEqual(ev.listing(before + [self.row("cache-ux0.bin.tmp")]), ev.listing(before))
+
+
 class LiveStateTests(unittest.TestCase):
     """The run-9 failures: a page round trip that doesn't come back to 0,
     and a walk planned from a cache that a rescan had outgrown."""
