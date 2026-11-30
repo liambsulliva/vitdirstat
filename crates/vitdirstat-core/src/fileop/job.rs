@@ -605,7 +605,9 @@ impl Job {
             }
             (Op::Extract | Op::Install, Phase::Copying | Phase::Placing) => {
                 let _ = remove_tree(fs, &self.staged(i), &mut |_| {});
-                if phase == Phase::Placing && !self.same_device_staging() {
+                // Only an extract places anything at a destination; an
+                // install has none, and its staged folder is all there is.
+                if self.op == Op::Extract && phase == Phase::Placing && !self.same_device_staging() && self.dest.is_some() {
                     let _ = remove_tree(fs, &self.dest_of(i), &mut |_| {});
                 }
             }
@@ -1245,6 +1247,11 @@ fn remove_tree(fs: &mut dyn Fs, root: &str, f: &mut dyn FnMut(&str)) -> Result<(
 /// `f` hears each file removed with its size and returns false to stop;
 /// the result is then `Ok(false)`.
 fn remove_tree_until(fs: &mut dyn Fs, root: &str, f: &mut dyn FnMut(&str, u64) -> bool) -> Result<bool, (String, FsError)> {
+    // Only ever a whole Vita path below a device root: a bare name would be
+    // read against whatever folder the system counts as current.
+    if !plain_path(root) || parent(root).is_none() {
+        return Err((root.to_string(), FsError(22)));
+    }
     let meta = match fs.stat(root) {
         Ok(m) => m,
         Err(e) if e.is_not_found() => return Ok(true),

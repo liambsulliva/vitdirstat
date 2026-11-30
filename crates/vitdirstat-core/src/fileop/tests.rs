@@ -741,3 +741,45 @@ fn verify_passes_a_real_interrupted_job_and_expert_mode_from_settings() {
     assert_eq!(job.run(&mut fs, &expert, &mut TestHooks::default(), None), Run::Finished);
     assert!(!fs.exists("ux0:tai/config.txt"));
 }
+
+/// Unpacks like [`FakeUnpacker`], then the installer refuses the package.
+struct RefusedInstall;
+
+impl Producer for RefusedInstall {
+    fn produce(&mut self, fs: &mut dyn Fs, item: &Item, into: &str, progress: &mut dyn FnMut(u64, &str)) -> Result<(), Failure> {
+        FakeUnpacker { fail: false }.produce(fs, item, into, progress)
+    }
+
+    fn install(&mut self, _: &mut dyn Fs, item: &Item, _: &str) -> Result<(), Failure> {
+        Err(Failure::new(&item.src, "The promoter refused it."))
+    }
+}
+
+#[test]
+fn a_failed_install_removes_only_its_staging() {
+    let mut fs = card();
+    fs.file("ux0:downloads/pack.vpk", 20);
+    // Things named like the item, where a bare relative path could land.
+    fs.file("pack", 3);
+    fs.file("pack.vpk", 3);
+    let before: Vec<String> = fs.paths().into_iter().filter(|p| !p.starts_with(STAGING) && *p != STAGING).collect();
+    let mut job = Job::new(60, Op::Install, None, &sources(&["ux0:downloads/pack.vpk"]), 0);
+    job.items[0].name = "pack".into();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    assert_eq!(job.run(&mut fs, &access, &mut TestHooks::default(), Some(&mut RefusedInstall)), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(!fs.exists(&job.staging()), "staging is cleared");
+    let after: Vec<String> = fs.paths().into_iter().filter(|p| !p.starts_with(STAGING) && *p != STAGING).collect();
+    assert_eq!(after, before, "a failed install removed something outside staging");
+}
+
+#[test]
+fn removal_refuses_a_path_without_a_device() {
+    let mut fs = MemFs::new(DEVICES);
+    fs.file("pack", 3);
+    for bad in ["pack", "", "ux0:", "ux0:data/../tai"] {
+        assert!(remove_all(&mut fs, bad).is_err(), "{bad:?}");
+    }
+    assert!(fs.exists("pack"));
+}
