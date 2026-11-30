@@ -239,7 +239,24 @@ const MAX_IMAGE_FILE: u64 = 48 << 20;
 
 impl Io {
     pub fn defer(&mut self, request: Request) {
+        // Play and pause only set a flag, so they apply in the frame of the
+        // press: a frame's tick would otherwise put back the old state the
+        // app already drew over.
+        if let Request::AudioPlay(play) = request {
+            self.play(play);
+            return;
+        }
         self.pending.push(request);
+    }
+
+    fn play(&mut self, play: bool) {
+        let Some(a) = &self.audio else { return };
+        // A sound that ended starts again from the top.
+        if play && a.state.finished.swap(false, Ordering::AcqRel) {
+            a.state.seek.store(-(i32::MAX / 2), Ordering::Release);
+        }
+        a.state.playing.store(play, Ordering::Release);
+        self.last_tick = None;
     }
 
     /// Runs the requests the last frame's input made.
@@ -303,14 +320,8 @@ impl Io {
                 self.typing = true;
                 video.text_input().start();
             }
-            Request::AudioToggle => {
-                if let Some(a) = &self.audio {
-                    if a.state.finished.swap(false, Ordering::AcqRel) {
-                        a.state.seek.store(-(i32::MAX / 2), Ordering::Release);
-                    }
-                    let playing = !a.state.playing.load(Ordering::Acquire);
-                    a.state.playing.store(playing, Ordering::Release);
-                }
+            Request::AudioPlay(play) => {
+                self.play(play);
                 self.tick(app, true);
             }
             Request::AudioSeek(by) => {

@@ -50,8 +50,9 @@ pub enum Request {
     InstallInfo { path: String, size: u64 },
     /// The confirm closed before its reading finished: stop it.
     StopMeasure,
-    /// Play or pause, or seek by seconds.
-    AudioToggle,
+    /// Play (true) or pause, or seek by seconds. The viewer shows the new
+    /// state at once, so the frame that took the press draws and traces it.
+    AudioPlay(bool),
     AudioSeek(i32),
     /// The viewer closed; drop its file and stop any audio.
     Close,
@@ -252,8 +253,11 @@ pub fn press(app: &mut App, button: Button) -> bool {
             }
             img.view.clamp(img.width, img.height, BODY.w as u32, BODY.h as u32);
         }
-        Content::Audio(_) => match button {
-            Button::Open => request = Some(Request::AudioToggle),
+        Content::Audio(a) => match button {
+            Button::Open => {
+                a.playing = !a.playing;
+                request = Some(Request::AudioPlay(a.playing));
+            }
             Button::Left => request = Some(Request::AudioSeek(-10)),
             Button::Right => request = Some(Request::AudioSeek(10)),
             _ => return false,
@@ -566,4 +570,44 @@ fn draw_sfo(app: &mut App) {
 /// Picks the viewer for a file from its name alone, for the menu label.
 pub fn guess(name: &str) -> Kind {
     viewer::kind_for_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Action;
+    use vitdirstat_core::Tree;
+
+    fn playing_sound(playing: bool) -> App {
+        let tree = Tree::new("ux0:", 0);
+        let mut app = App::new(&tree, Box::new(crate::font::NoFont));
+        app.viewers.open = Some(Viewer {
+            path: "ux0:music/a.ogg".into(),
+            name: "a.ogg".into(),
+            size: 1,
+            kind: Kind::Audio,
+            content: Content::Audio(AudioShown { position: 1.0, duration: Some(9.0), playing, rate: 44100, problem: None }),
+        });
+        app
+    }
+
+    // Run 11: the trace of the first × after opening a sound still said
+    // playing=true, because the toggle waited for the next frame.
+    #[test]
+    fn cross_shows_the_new_play_state_in_its_own_frame() {
+        let mut app = playing_sound(true);
+        press(&mut app, Button::Open);
+        assert!(app.viewers.trace().contains("playing=false"), "{}", app.viewers.trace());
+        assert!(app.take_actions().contains(&Action::View(Request::AudioPlay(false))));
+        press(&mut app, Button::Open);
+        assert!(app.viewers.trace().contains("playing=true"), "{}", app.viewers.trace());
+        assert!(app.take_actions().contains(&Action::View(Request::AudioPlay(true))));
+    }
+
+    #[test]
+    fn cross_on_an_ended_sound_asks_to_play() {
+        let mut app = playing_sound(false);
+        press(&mut app, Button::Open);
+        assert!(app.take_actions().contains(&Action::View(Request::AudioPlay(true))));
+    }
 }

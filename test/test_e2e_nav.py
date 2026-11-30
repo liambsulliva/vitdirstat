@@ -456,6 +456,15 @@ class ListingTests(unittest.TestCase):
         after.append(self.row("settings.toml"))
         self.assertEqual(ev.listing(after + ["vita: via lan"]), ev.listing(before))
 
+    def test_a_change_names_the_lines(self):
+        before = [self.row("settings.toml", 18), self.row("module")]
+        after = [self.row("settings.toml", 30), self.row("module"), self.row("staging")]
+        why = ev.listing_change(ev.listing(before), ev.listing(after))
+        self.assertIn("- " + self.row("settings.toml", 18), why)
+        self.assertIn("+ " + self.row("settings.toml", 30), why)
+        self.assertIn("+ " + self.row("staging"), why)
+        self.assertNotIn("module", why)
+
     def test_any_other_change_shows(self):
         before = [self.row("settings.toml")]
         self.assertNotEqual(ev.listing(before + [self.row("staging")]), ev.listing(before))

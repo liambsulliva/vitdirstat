@@ -408,6 +408,13 @@ def listing(lines=None):
     return sorted(l for l in lines if l.strip() and not l.startswith("vita:") and not OWN_FILES.match(l.split()[-1]))
 
 
+def listing_change(before, after):
+    """The lines that differ between two listings, as "- gone" and "+ new"."""
+    gone = [f"- {l}" for l in before if l not in after]
+    new = [f"+ {l}" for l in after if l not in before]
+    return "; ".join(gone + new) or "the same lines in another order"
+
+
 def first_file(folder, pattern):
     """The first file under `folder` (one level of subfolders) whose name
     matches `pattern`, or None."""
@@ -725,7 +732,8 @@ def _section(s, h, log):
     s.check("no viewer failed to open", not any("viewer: " in l and " failed: " in l for l in lines),
             "; ".join(l for l in lines if " failed: " in l))
     s.check("nothing panicked", not any("panic" in l for l in lines), "a panic is in the log")
-    s.check("the card's data folder is unchanged", listing() == before, "the listing changed")
+    after = listing()
+    s.check("the card's data folder is unchanged", after == before, listing_change(before, after))
     to_root(s, h, log)
 
 
