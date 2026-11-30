@@ -465,6 +465,23 @@ class ListingTests(unittest.TestCase):
         self.assertIn("+ " + self.row("staging"), why)
         self.assertNotIn("module", why)
 
+    def test_a_junk_read_is_not_a_listing(self):
+        # Run 12: the listing before the section came back as the one line
+        # "1", so two old, unchanged files read as new.
+        rows = [self.row("settings.toml", 18, "Nov 29 08:04"), self.row("module", 0, "Nov 29 16:39")]
+        self.assertEqual(ev.listing(["1"] + rows), ev.listing(rows))
+        self.assertEqual(ev.listing(["1", "", "vita: via lan", "total 3"]), [])
+
+    def test_the_read_fails_loudly(self):
+        calls = []
+        saved = ev.vita
+        ev.vita = lambda *a, **k: calls.append(k) or self.row("settings.toml")
+        try:
+            self.assertEqual(ev.listing(), [self.row("settings.toml")])
+        finally:
+            ev.vita = saved
+        self.assertNotIn(False, [k.get("check", True) for k in calls], "the read is checked")
+
     def test_any_other_change_shows(self):
         before = [self.row("settings.toml")]
         self.assertNotEqual(ev.listing(before + [self.row("staging")]), ev.listing(before))

@@ -400,12 +400,19 @@ def reach(s, h, log, cards, pattern, skip=ENCRYPTED, min_size=1):
 OWN_FILES = re.compile(r"^(log(\.1)?\.txt|cache-\w+\.bin|reports|trace)$")
 
 
+# An FTP LIST entry: permissions, then the rest, ending in the name.
+LS_ENTRY = re.compile(r"^[-dl][-rwxsStT]{9}\s+\S.*\s(\S+)$")
+
+
 def listing(lines=None):
     """The app's data folder without the files it rewrites itself, to show
-    nothing else changed."""
+    nothing else changed. A failed read stops the run (e2e.vita retries
+    reads for a few minutes first), and anything that isn't an entry,
+    such as a stray status line, is left out rather than compared."""
     if lines is None:
-        lines = vita("ls", DATA, check=False).splitlines()
-    return sorted(l for l in lines if l.strip() and not l.startswith("vita:") and not OWN_FILES.match(l.split()[-1]))
+        lines = vita("ls", DATA).splitlines()
+    entries = (LS_ENTRY.match(l.rstrip()) for l in lines)
+    return sorted(m.group(0) for m in entries if m and not OWN_FILES.match(m.group(1)))
 
 
 def listing_change(before, after):
