@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sdl2::controller::Button as Pad;
 use sdl2::event::Event;
-use vitasdk_sys::{SceCtrlData, sceCtrlPeekBufferPositive2};
+use vitasdk_sys::{SceCtrlData, sceCtrlPeekBufferPositive2, sceKernelChangeThreadPriority, sceKernelGetThreadCurrentPriority};
 
 use crate::input::{Edge, Sampler};
 use crate::log::log;
@@ -21,6 +21,10 @@ const BUSY_EVERY: Duration = Duration::from_millis(4);
 /// sleep between them.
 const IDLE_EVERY: Duration = Duration::from_millis(16);
 const QUIET_AFTER: Duration = Duration::from_secs(2);
+/// How far above its starting priority the pad thread runs (a lower number
+/// is a higher priority; 64 is the highest a user thread may have).
+const PRIORITY_LIFT: i32 = 32;
+const HIGHEST_USER_PRIORITY: i32 = 64;
 
 pub struct PadReader {
     edges: Arc<Mutex<Vec<Edge>>>,
@@ -31,6 +35,7 @@ impl PadReader {
         let edges = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::clone(&edges);
         let spawned = thread::Builder::new().name("pad".into()).stack_size(16 * 1024).spawn(move || {
+            raise_priority();
             let mut sampler = Sampler::default();
             let mut found = Vec::new();
             let mut last_change = std::time::Instant::now();
@@ -66,6 +71,24 @@ impl PadReader {
         let edges = std::mem::take(&mut *self.edges.lock().unwrap_or_else(|e| e.into_inner()));
         edges.into_iter().filter_map(to_event).collect()
     }
+}
+
+/// The Vita doesn't share a core between threads of equal priority: one
+/// runs until it blocks. While the main thread rasterizes a large glyph
+/// or lays out a slow frame, a pad thread at its priority waits, and a
+/// short press can begin and end in that wait. Above the main thread it
+/// always gets its sample; it needs only microseconds of each 4 ms.
+fn raise_priority() {
+    // SAFETY: plain calls on the current thread (id 0).
+    let before = unsafe { sceKernelGetThreadCurrentPriority() };
+    if before < 0 {
+        log!("pad thread priority unknown ({:#010x})", before as u32);
+        return;
+    }
+    let wanted = (before - PRIORITY_LIFT).max(HIGHEST_USER_PRIORITY);
+    // SAFETY: as above.
+    let r = unsafe { sceKernelChangeThreadPriority(0, wanted) };
+    log!("pad thread priority {before} -> {wanted} ({:#010x})", r as u32);
 }
 
 fn to_event(e: Edge) -> Option<Event> {
