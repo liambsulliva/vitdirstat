@@ -204,15 +204,39 @@ def press_to_row(h, log, item, limit=20):
     return False
 
 
+def start_app():
+    """Quits the app if it runs and starts it. Without the pause, a launch that
+    follows a quit can leave the app running behind the home screen."""
+    vita("cmd", f"quit {TITLE}", check=False)
+    time.sleep(3)
+    vita("launch", TITLE)
+
+
+def bring_to_front(h, log):
+    """Presses ↑ until the app logs it, launching it again when it doesn't,
+    since an app behind the home screen gets no presses. ↑ is harmless on the
+    map's top-left tile and on the home screen."""
+    for _ in range(3):
+        h.press("up")
+        try:
+            state = log.next_state(1, timeout=6)
+            h.sent = int(state.get("inputs", "0"))
+            return
+        except AssertionError:
+            vita("launch", TITLE)
+            time.sleep(3)
+    raise SystemExit("VitDirStat never came to the front; check the Vita's screen")
+
+
 def relaunch(h, log):
     """Quits and starts the app again; inputs count from zero after."""
-    vita("cmd", f"quit {TITLE}", check=False)
-    vita("launch", TITLE)
+    start_app()
     log.seen = 0
     h.sent = 0
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come back after a relaunch")
     time.sleep(2)
+    bring_to_front(h, log)
 
 
 def data_listing():
@@ -303,12 +327,15 @@ def crash_section(s, h, log, seed):
         h.press("cross")
         time.sleep(rng.uniform(0.2, 6.0))
         vita("cmd", f"quit {TITLE}", check=False)
+        time.sleep(3)
         vita("launch", TITLE)
         log.seen = 0
         h.sent = 0
         if not log.wait_for(r"frontend up", 60):
             s.fail(f"round {round_ + 1}: the app comes back after the kill", "no frontend up")
             return
+        log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600)
+        bring_to_front(h, log)
         listing = vita("ls", REPORTS, check=False)
         stray = [l for l in listing.splitlines() if l.rstrip().endswith((".tmp", ".bak"))]
         s.check(f"round {round_ + 1}: nothing half-written is left", not stray, "; ".join(stray))
@@ -456,7 +483,7 @@ def main():
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
-    vita("launch", TITLE)
+    start_app()
     log = Log()
     if not log.wait_for(r"frontend up", 60):
         raise SystemExit("the app didn't come up; see " + LOG)
@@ -465,6 +492,7 @@ def main():
     time.sleep(2)
 
     h = Human(args.seed)
+    bring_to_front(h, log)
     s = Suite(h, log, args.out)
     is_ux0_child = lambda v: v.startswith("ux0:") and v.count("/") == 0 and v != "ux0:"
 

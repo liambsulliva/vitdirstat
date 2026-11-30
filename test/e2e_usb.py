@@ -24,7 +24,7 @@ import re
 import time
 
 import traceflag
-from e2e import LOG, TITLE, Human, Log, Suite, press_to_row, relaunch, vita
+from e2e import LOG, TITLE, Human, Log, Suite, bring_to_front, press_to_row, relaunch, start_app, vita
 
 CONNECTED = "USB connected!"
 CONNECTING = "USB connecting…"
@@ -201,7 +201,7 @@ def main(args):
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
-    vita("launch", TITLE)
+    start_app()
     log = Log()
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come up; see " + LOG)
@@ -209,6 +209,7 @@ def main(args):
         raise SystemExit("this build hides USB mode or isn't a usb-stub build; check the log's 'usb:' line")
     time.sleep(2)
     h = Human(args.seed)
+    bring_to_front(h, log)
     s = Suite(h, log, args.out)
     run(s, h, log)
     print(f"\nlongest input lag {s.max_lag} ms")
