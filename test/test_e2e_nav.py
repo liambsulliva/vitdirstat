@@ -68,6 +68,10 @@ class FakeLog:
         self.seen = len(self.app.lines)
         return dict(self.app.lines[-1])
 
+    def lines(self):
+        # No log lines: no scan running, nothing in the trace.
+        return []
+
 
 class FakeSuite:
     def __init__(self):
@@ -372,6 +376,73 @@ class ReachTests(unittest.TestCase):
         self.assertEqual(s.failed, [])
         ev.skip_or_fail(s, False, "FLAC file")
         self.assertEqual(len(s.failed), 1)
+
+
+class LiveStateTests(unittest.TestCase):
+    """The run-9 failures: a page round trip that doesn't come back to 0,
+    and a walk planned from a cache that a rescan had outgrown."""
+
+    def setUp(self):
+        self.saved = ev.vita
+
+    def tearDown(self):
+        ev.vita = self.saved
+
+    def test_viewer_fields(self):
+        v = "Text:a.log top=1 rows=6806 search="
+        self.assertEqual(ev.viewer_field(v, "top"), "1")
+        self.assertEqual(ev.viewer_field(v, "rows"), "6806")
+        self.assertIsNone(ev.viewer_field(v, "zoom"))
+        self.assertIsNone(ev.viewer_field(None, "top"))
+        self.assertEqual(ev.viewer_field("Audio:x.ogg playing=false at=3", "playing"), "false")
+
+    def test_a_short_sound_is_passed_over(self):
+        cards = {"ux0": card([("ux0:sfx/beep.ogg", 4 << 10), ("ux0:music/song.ogg", 3 << 20)])}
+        dev, p, target, _ = ev.plan(cards, ev.AUDIO, min_size=256 << 10)
+        self.assertEqual(p.card.path(target), "ux0:music/song.ogg")
+
+    def test_the_walk_finds_its_file_when_a_rescan_moved_the_rows(self):
+        # The cache the planner reads is older than the app's tree: the app
+        # has since gained big files that push every row down.
+        stale = {"ux0": card(UX0)}
+        grown = UX0 + [(f"ux0:data/newgame/part{i}.dat", 500 + i) for i in range(12)]
+        live = {"ux0": card(grown)}
+        app = CardApp(live)
+        h, log, s = CardHuman(app), CardLog(app), FakeSuite()
+        s.state = app.state()
+        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        path = ev.reach(s, h, log, stale, r"theme\.ogg$")
+        self.assertEqual(path, "ux0:data/port/theme.ogg")
+        self.assertEqual(s.state["selected"], path)
+
+    def test_a_miss_says_where_the_walk_stopped(self):
+        import contextlib
+        import io
+        cards = {"ux0": card(UX0)}
+        # The app's tree lacks the file the cache has: the walk can't end on it.
+        app = CardApp({"ux0": card([p for p in UX0 if "theme" not in p[0]])})
+        h, log, s = CardHuman(app), CardLog(app), FakeSuite()
+        s.state = app.state()
+        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(ev.reach(s, h, log, cards, r"theme\.ogg$"))
+        text = out.getvalue()
+        self.assertIn("walk  to ux0:data/port/theme.ogg on ux0", text)
+        self.assertIn("walk  stopped at tab=ux0", text)
+
+    def test_wait_for_scans_reads_the_log(self):
+        class Lines:
+            def __init__(self, rounds):
+                self.rounds = rounds
+            def lines(self):
+                return self.rounds.pop(0) if len(self.rounds) > 1 else self.rounds[0]
+        idle = Lines([["[ 1.0] loaded ux0:data/VitDirStat/cache-ux0.bin in 9 ms"]])
+        self.assertTrue(ev.wait_for_scans(idle, timeout=5))
+        done = Lines([["[ 1.0] rescan ux0", "[ 9.0] rescanned ux0:app in 8000 ms: 9 nodes"]])
+        self.assertTrue(ev.wait_for_scans(done, timeout=5))
+        busy = Lines([["[ 1.0] rescan ux0"]])
+        self.assertFalse(ev.wait_for_scans(busy, timeout=1.5))
 
 
 class ArchiveSectionTests(unittest.TestCase):

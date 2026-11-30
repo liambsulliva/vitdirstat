@@ -83,6 +83,12 @@ class Card:
         # The app's default metric: space on disk.
         return self.nodes[i][1]
 
+    def sizes(self):
+        """Every node's measure by path, built once."""
+        if not hasattr(self, "_sizes"):
+            self._sizes = {self.path(i): self.measure(i) for i in range(len(self.nodes))}
+        return self._sizes
+
     def path(self, i):
         """As the app's trace prints it: `ux0:`, `ux0:app`, `ux0:app/X`."""
         if i in self._paths:
@@ -187,11 +193,12 @@ class Planner:
             view, at = node, k
         return steps
 
-    def best(self, pattern, skip=ENCRYPTED):
-        """The reachable file matching `pattern` with the fewest presses."""
+    def best(self, pattern, skip=ENCRYPTED, min_size=1):
+        """The reachable file matching `pattern`, at least `min_size` bytes
+        on disk, with the fewest presses."""
         found = None
         for i in range(len(self.card)):
-            if self.card.is_dir(i) or self.card.measure(i) == 0 or not re.search(pattern, self.card.name(i), re.I):
+            if self.card.is_dir(i) or self.card.measure(i) < min_size or not re.search(pattern, self.card.name(i), re.I):
                 continue
             if skip and skip.search(self.card.path(i)):
                 continue
@@ -204,13 +211,13 @@ class Planner:
         return found
 
 
-def plan(cards, pattern, skip=ENCRYPTED):
+def plan(cards, pattern, skip=ENCRYPTED, min_size=1):
     """(device, Planner, target, steps) for the cheapest reachable file on
     any device, or None when no device has one."""
     best = None
     for dev, card in cards.items():
         p = Planner(card)
-        found = p.best(pattern, skip)
+        found = p.best(pattern, skip, min_size)
         if found and (best is None or found[0] < best[0]):
             best = (found[0], dev, p, found[1], found[2])
     return best and best[1:]
@@ -225,13 +232,15 @@ def burst(s, h, log, button, n):
     """`n` presses of `button` in quick runs, the way a person taps
     through a list, then their state lines read with one log pull a
     second."""
+    seen = []
     while n > 0:
         k = min(n, 20)
         chain = ";".join(f"press {button};wait {h.rng.randint(45, 70)}ms;release {button};wait {h.rng.randint(70, 110)}ms" for _ in range(k))
         vita("cmd", chain)
         h.sent += k
         n -= k
-        wait_lines(s, log, k)
+        seen += wait_lines(s, log, k)
+    return seen
 
 
 def wait_lines(s, log, n, timeout=30):
@@ -248,6 +257,13 @@ def wait_lines(s, log, n, timeout=30):
     if new:
         s.state = new[-1]
     return new
+
+
+def viewer_field(viewer, key):
+    """`top`, `zoom`, `playing` and the like from the trace's viewer value,
+    such as "Text:a.log top=1 rows=6806"; None if absent."""
+    m = re.search(rf"\b{key}=(\S+)", viewer or "")
+    return m.group(1) if m else None
 
 
 def skip_or_fail(s, path, what):
@@ -271,28 +287,58 @@ def to_tab(s, h, log, dev):
     return s.state.get("tab") == dev
 
 
+def seek(s, h, log, card, target, presses=60):
+    """Finds `target` in the open Largest list from where the app really
+    is. The list is biggest first, so the cached size of the row on screen
+    says which way to go; rows the cache doesn't know, such as files a
+    rescan just added, count as bigger. Reads the rows passed from the
+    trace, a few presses at a time."""
+    sizes = card.sizes()
+    want = sizes.get(target, 0)
+    used, flipped, direction = 0, False, None
+    while used < presses:
+        here = s.state.get("selected")
+        if here == target:
+            return True
+        size = sizes.get(here)
+        guess = "down" if size is None or size >= want else "up"
+        if direction is None or not flipped:
+            direction = guess
+        passed = [f.get("selected") for f in burst(s, h, log, direction, 5)]
+        used += 5
+        if target in passed:
+            for _ in range(6):
+                if s.state.get("selected") == target:
+                    return True
+                h.press("up" if direction == "down" else "down")
+                state(s, h, log)
+            return s.state.get("selected") == target
+        if len(set(passed)) <= 1 and passed and passed[-1] == here:
+            # The end of the list: the target is the other way.
+            if flipped:
+                return False
+            direction = "up" if direction == "down" else "down"
+            flipped = True
+    return False
+
+
 def follow(s, h, log, card, planner, steps):
     """Drives the app along a planned route: △ into Largest, ↓ or ↑ to the
-    row, × into a folder; the last step leaves the file selected."""
+    row, × into a folder; the last step leaves the file selected. The
+    planned row is a first guess; where the app really is decides the
+    rest (see `seek`)."""
     view = planner.root
     for k, (node, rank) in enumerate(steps):
         if s.state.get("mode") != "Largest":
             h.press("triangle")
             state(s, h, log)
-        rows, index = planner.rows(view)
+        rows, _ = planner.rows(view)
         here = next((r for r, n in enumerate(rows) if card.path(n) == s.state.get("selected")), 0)
         delta = rank - here
         if delta:
             burst(s, h, log, "down" if delta > 0 else "up", abs(delta))
         target = card.path(node)
-        for _ in range(6):
-            if s.state.get("selected") == target:
-                break
-            # The model was off by a row or two: step and look.
-            here = next((r for r, n in enumerate(rows) if card.path(n) == s.state.get("selected")), here)
-            h.press("down" if rank > here else "up")
-            state(s, h, log)
-        if s.state.get("selected") != target:
+        if s.state.get("selected") != target and not seek(s, h, log, card, target):
             return False
         if k < len(steps) - 1:
             h.press("cross")
@@ -302,18 +348,38 @@ def follow(s, h, log, card, planner, steps):
     return True
 
 
-def reach(s, h, log, cards, pattern, skip=ENCRYPTED):
+def wait_for_scans(log, timeout=300):
+    """Waits, reading the log once a second, until no scan or rescan is
+    running, so the caches match the tree the app shows."""
+    start = re.compile(r"\] (rescan \S+$|rescan .* after a file operation|\S+ is still scanning)")
+    end = re.compile(r"\] (rescanned |\S+ scan done|\S+ changed during the rescan|\S+ scan stopped)")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lines = log.lines()
+        last_start = max((i for i, l in enumerate(lines) if start.search(l)), default=-1)
+        last_end = max((i for i, l in enumerate(lines) if end.search(l)), default=-1)
+        if last_start <= last_end:
+            return True
+        time.sleep(1)
+    return False
+
+
+def reach(s, h, log, cards, pattern, skip=ENCRYPTED, min_size=1):
     """Selects a reachable file matching `pattern` in a Largest list.
     Returns its path, None when the card has no such file, or False when
-    one exists but the app couldn't be driven to it."""
-    found = plan(cards, pattern, skip)
+    one exists but the app couldn't be driven to it. Prints the target and,
+    on a miss, where the walk stopped."""
+    found = plan(cards, pattern, skip, min_size)
     if not found:
         return None if not has_file(cards, pattern) else False
     dev, planner, target, steps = found
-    if not home(s, h, log) or not to_tab(s, h, log, dev):
-        return False
-    return planner.card.path(target) if follow(s, h, log, planner.card, planner, steps) else False
-
+    path = planner.card.path(target)
+    print(f"  walk  to {path} on {dev}: " + ", ".join(f"{planner.card.path(n)} at row {r}" for n, r in steps))
+    if home(s, h, log) and to_tab(s, h, log, dev) and follow(s, h, log, planner.card, planner, steps):
+        return path
+    st = s.state
+    print(f"  walk  stopped at tab={st.get('tab')} view={st.get('view')!r} mode={st.get('mode')} selected={st.get('selected')!r}")
+    return False
 
 
 def listing():
@@ -573,6 +639,8 @@ def _section(s, h, log):
 
     # Text, a picture and a sound: found in the app's own scan cache, then
     # reached through the device tabs and Largest lists.
+    if not wait_for_scans(log):
+        print("  note  a scan was still running after 5 minutes; the caches may lag the app")
     cards = fetch_cards()
 
     path = reach(s, h, log, cards, TEXT)
@@ -581,8 +649,11 @@ def _section(s, h, log):
         open_from_menu(s, h, "a text file", "Text")
         s.shot("viewer-text")
         s.step("↓ scrolls a line", lambda: h.press("down"), viewer=lambda v: (v or "").startswith("Text:"))
+        # A page down then a page up comes back to the same line; it doesn't
+        # snap to the top (app/viewer.rs press, ← and →).
+        before = viewer_field(s.state.get("viewer"), "top")
         s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: (v or "").startswith("Text:"))
-        s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: "top=0" in (v or ""))
+        s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: viewer_field(v, "top") == before)
         s.step("a double tap on the lower half pages twice", lambda: [h.tap(480, 420), h.tap(480, 420)],
                viewer=lambda v: (v or "").startswith("Text:"))
         s.step("L and R don't switch tabs under the viewer", lambda: [h.press("r"), h.press("l")], tab=tab,
@@ -598,23 +669,31 @@ def _section(s, h, log):
         open_from_menu(s, h, "a picture", "")
         if s.state.get("viewer", "").startswith("Image:"):
             s.shot("viewer-image-fit")
-            s.step("△ zooms to 100%", lambda: h.press("triangle"), viewer=lambda v: "zoom=1" in (v or ""))
-            s.step("→ ↓ move the picture", lambda: [h.press("right"), h.press("down")], viewer=lambda v: "zoom=1" in (v or ""))
+            # △ steps Fit (0), 100% (1), 200% (2) and round again, whatever
+            # the picture's size.
+            s.step("△ zooms to 100%", lambda: h.press("triangle"), viewer=lambda v: viewer_field(v, "zoom") == "1")
+            s.step("→ ↓ move the picture", lambda: [h.press("right"), h.press("down")],
+                   viewer=lambda v: viewer_field(v, "zoom") == "1")
             s.shot("viewer-image-zoom")
             s.step("△ △ goes to 200% and back to Fit", lambda: [h.press("triangle"), h.press("triangle")],
-                   viewer=lambda v: "zoom=0" in (v or ""))
+                   viewer=lambda v: viewer_field(v, "zoom") == "0")
         else:
             print(f"  note  the picture's bytes aren't an image, so it opened as {s.state.get('viewer', '').split(':')[0]}")
         s.step("○ closes it", lambda: h.press("circle"), viewer=None)
     else:
         skip_or_fail(s, path, "picture")
 
-    path = reach(s, h, log, cards, AUDIO)
+    # At least 256 KiB, a few seconds of sound, so it doesn't end before ×.
+    path = reach(s, h, log, cards, AUDIO, min_size=256 << 10)
     if path:
         open_from_menu(s, h, "a sound", "Audio")
         s.shot("viewer-audio")
-        s.step("× pauses", lambda: h.press("cross"), viewer=lambda v: "playing=false" in (v or ""))
-        s.step("× plays again", lambda: h.press("cross"), viewer=lambda v: "playing=true" in (v or ""))
+        # × flips playing; a sound that already ended starts again, so the
+        # check is against the state before each press.
+        was = viewer_field(s.state.get("viewer"), "playing")
+        s.step("× pauses", lambda: h.press("cross"), viewer=lambda v: viewer_field(v, "playing") not in (None, was))
+        was = viewer_field(s.state.get("viewer"), "playing")
+        s.step("× plays again", lambda: h.press("cross"), viewer=lambda v: viewer_field(v, "playing") not in (None, was))
         s.step("○ stops and closes", lambda: h.press("circle"), viewer=None)
     else:
         skip_or_fail(s, path, "sound")

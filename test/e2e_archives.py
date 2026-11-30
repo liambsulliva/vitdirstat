@@ -68,6 +68,8 @@ def folder_of(path):
 
 
 def _section(s, h, log):
+    if not ev.wait_for_scans(log):
+        print("  note  a scan was still running after 5 minutes; the caches may lag the app")
     cards = ev.fetch_cards()
     watched = [STAGING]
     before = {f: ls(f) for f in watched}
