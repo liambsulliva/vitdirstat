@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use vitasdk_sys::*;
 use vitdirstat_core::text::{Measure, Style};
 
-use crate::font::{Font, Glyph};
+use crate::font::{Font, Glyph, GlyphCache};
 use crate::log::log;
 
 unsafe extern "C" {
@@ -38,6 +40,58 @@ struct Face {
     size: u8,
 }
 
+/// What every font instance has worked out, shared between the frame
+/// thread's font and the warm-up thread's.
+static SHARED: OnceLock<Mutex<GlyphCache>> = OnceLock::new();
+
+fn shared() -> MutexGuard<'static, GlyphCache> {
+    SHARED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Renders `list` into the shared cache on a thread of its own, from
+/// launch on, so the first frame and the first menu find their glyphs
+/// ready instead of rasterizing on the frame thread. The thread runs
+/// below the frame thread's priority and yields after every glyph, so it
+/// only takes time the interface doesn't need.
+pub fn start_warmer(list: Vec<(Option<char>, Style)>) {
+    let spawned = std::thread::Builder::new().name("font-warm".into()).stack_size(64 * 1024).spawn(move || {
+        lower_priority();
+        let started = Instant::now();
+        let mut font = match Pvf::open() {
+            Ok(f) => f,
+            Err(e) => {
+                log!("font warm-up can't open the font: {e}");
+                return;
+            }
+        };
+        for (c, style) in list {
+            match c {
+                None => {
+                    font.metrics(style);
+                }
+                Some(c) => {
+                    font.advance(c, style);
+                    let _ = font.glyph(c, style);
+                }
+            }
+            std::thread::yield_now();
+        }
+        log!("glyphs ready in {} ms", started.elapsed().as_millis());
+    });
+    if let Err(e) = spawned {
+        log!("can't start the font warm-up: {e}");
+    }
+}
+
+fn lower_priority() {
+    // SAFETY: plain calls on the current thread (id 0).
+    let now = unsafe { sceKernelGetThreadCurrentPriority() };
+    if now >= 0 {
+        // SAFETY: as above. 191 is the lowest a user thread may have.
+        unsafe { sceKernelChangeThreadPriority(0, (now + 16).min(191)) };
+    }
+}
+
 pub struct Pvf {
     faces: [Face; 2],
     glyphs: HashMap<(char, Style), Option<Glyph>>,
@@ -45,8 +99,9 @@ pub struct Pvf {
     metrics: HashMap<Style, (i32, i32)>,
 }
 
-// SAFETY: the font is used from the frontend thread only; the raw handles
-// just make the type !Send by default.
+// SAFETY: each instance stays on the thread that opened it (the frame
+// thread or the warm-up thread); the raw handles just make the type !Send
+// by default.
 unsafe impl Send for Pvf {}
 
 impl Pvf {
@@ -145,7 +200,15 @@ impl Measure for Pvf {
         if let Some(&a) = self.advances.get(&(c, style)) {
             return a;
         }
-        let a = self.info(c, style).map_or(0, |i| i.glyphMetrics.horizontalAdvance64);
+        let known = shared().advances.get(&(c, style)).copied();
+        let a = match known {
+            Some(a) => a,
+            None => {
+                let a = self.info(c, style).map_or(0, |i| i.glyphMetrics.horizontalAdvance64);
+                shared().advances.insert((c, style), a);
+                a
+            }
+        };
         self.advances.insert((c, style), a);
         a
     }
@@ -164,6 +227,11 @@ impl Pvf {
         if let Some(&m) = self.metrics.get(&style) {
             return m;
         }
+        let known = shared().metrics.get(&style).copied();
+        if let Some(m) = known {
+            self.metrics.insert(style, m);
+            return m;
+        }
         // The font-wide metrics don't follow the character size, so measure
         // the face's height on H and its depth on g.
         let ascent = self.info('H', style).map_or(style.size as i32 * 3 / 4, |i| (i.glyphMetrics.horizontalBearingY64 + 32) >> 6);
@@ -174,6 +242,7 @@ impl Pvf {
         let m = (ascent, descent);
         log!("font metrics at {}{}: ascent {} descent {}", style.size, if style.bold { " bold" } else { "" }, m.0, m.1);
         self.metrics.insert(style, m);
+        shared().metrics.insert(style, m);
         m
     }
 }
@@ -181,7 +250,15 @@ impl Pvf {
 impl Font for Pvf {
     fn glyph(&mut self, c: char, style: Style) -> Option<&Glyph> {
         if !self.glyphs.contains_key(&(c, style)) {
-            let g = self.render(c, style);
+            let known = shared().glyphs.get(&(c, style)).cloned();
+            let g = match known {
+                Some(g) => g,
+                None => {
+                    let g = self.render(c, style);
+                    shared().glyphs.insert((c, style), g.clone());
+                    g
+                }
+            };
             self.glyphs.insert((c, style), g);
         }
         self.glyphs.get(&(c, style))?.as_ref()

@@ -6,12 +6,24 @@ use vitdirstat_core::text::{Measure, Span, Style};
 
 /// One rendered character: coverage from 0 to 255, `w` × `h`, placed
 /// `left` px right of the pen and `top` px above the baseline.
+#[derive(Clone)]
 pub struct Glyph {
     pub left: i32,
     pub top: i32,
     pub w: usize,
     pub h: usize,
     pub alpha: Vec<u8>,
+}
+
+/// Glyphs, advances and metrics one font thread has worked out, for
+/// another to take instead of rendering again. The Vita's warm-up thread
+/// fills it while the app loads its caches.
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+#[derive(Default)]
+pub struct GlyphCache {
+    pub glyphs: std::collections::HashMap<(char, Style), Option<Glyph>>,
+    pub advances: std::collections::HashMap<(char, Style), i32>,
+    pub metrics: std::collections::HashMap<Style, (i32, i32)>,
 }
 
 pub trait Font: Measure {

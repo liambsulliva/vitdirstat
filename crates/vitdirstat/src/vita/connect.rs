@@ -26,8 +26,6 @@ use crate::{settings, store, tailnet};
 
 /// How often the watch thread checks Wi-Fi, the daemon and the forward.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
-/// Time each frame may spend filling the font cache.
-const WARM_BUDGET: Duration = Duration::from_millis(12);
 /// The network library's working memory.
 const NET_MEMORY: usize = 1024 * 1024;
 
@@ -89,7 +87,6 @@ fn watch(watched: Arc<Mutex<Watched>>, net_ready: bool) {
 impl Connections {
     pub fn new(app: &mut App, devices: Vec<String>) -> Connections {
         settings::load(&mut store::Disk, settings::PATH, &mut app.settings);
-        ui::warm_glyphs(app);
         let net_ready = init_net();
         Connections {
             server: None,
@@ -117,7 +114,6 @@ impl Connections {
     /// Takes what the watch thread saw, without any call of its own.
     /// Returns true when the menu needs a redraw.
     pub fn tick(&mut self, app: &mut App) -> bool {
-        ui::warm_step(app, WARM_BUDGET);
         if self.finish_start(app) {
             return true;
         }
