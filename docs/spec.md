@@ -368,7 +368,10 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 - Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
 - The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name) and the line "Only devices on your tailnet can reach this address." The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
 - The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.
-- While the session runs, the thread checks `GET /forward` and adds the forward again when a daemon restart dropped it. Stopping sends `DELETE /forward?port=2121`.
+- One watch thread does every network and daemon call: Wi-Fi state, `/node`, and keeping the forward. Starting runs on its own thread and stopping sends its `DELETE` from another, so the frame never waits on the daemon.
+- While the session runs, the watch thread checks `GET /forward` and posts the forward again when it's missing or listed as `failed`, as after a daemon restart. If the session stopped while that post was in flight, it removes the forward again.
+- A `POST` gets 4 s to answer, since the daemon answers once the port is bound; other requests get 2 s. After a failed `POST` (anything but 400 or 409), the app sends `DELETE` for the port, since the forward may exist anyway.
+- Quitting the app stops the server and removes the forward. The forwarded port is also noted in `ux0:data/VitDirStat/tailnet-forward`, so a forward left by a quit from the home screen is removed at the next launch, before it can fill one of the daemon's two places.
 - Tailnet and USB can't run at once: the daemon writes to the memory card.
 
 ### USB
