@@ -335,6 +335,63 @@ fn a_tar_cut_short_is_an_error() {
     assert!(extract(Format::Tar, Cursor::new(bytes), &mut sink, PLENTY, &Progress::default()).is_err());
 }
 
+/// A header whose size, in base-256, is `size`, the way GNU tar writes
+/// sizes octal can't hold.
+fn tar_header_base256(name: &str, size: u64, kind: u8) -> [u8; 512] {
+    let mut h = tar_header(name, 0, kind);
+    h[124] = 0x80;
+    h[125..128].fill(0);
+    h[128..136].copy_from_slice(&size.to_be_bytes());
+    h[148..156].copy_from_slice(b"        ");
+    let sum: u32 = h.iter().map(|&b| b as u32).sum();
+    h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    h
+}
+
+/// Runs `f` on a thread and fails the test if it doesn't finish in time,
+/// so a regression into an endless loop fails instead of hanging.
+fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10)).expect("it never returned")
+}
+
+#[test]
+fn a_tar_size_near_u64_max_fails_instead_of_looping() {
+    // 0xFFFF_FFFF_FFFF_FE00 as a signed seek is -512, straight back onto
+    // the same header (review finding: archive::list never returned).
+    for kind in [b'0', b'K', b'x'] {
+        let mut bytes = tar_header_base256("loop", 0xFFFF_FFFF_FFFF_FE00, kind).to_vec();
+        bytes.extend_from_slice(&[0u8; 1024]);
+        let r = within(move || list(Format::Tar, Cursor::new(bytes)).map(|l| l.entries.len()));
+        assert!(r.is_err(), "kind {}: {r:?}", kind as char);
+    }
+    let mut bytes = tar_header_base256("huge", u64::MAX, b'0').to_vec();
+    bytes.extend_from_slice(&[0u8; 1024]);
+    let r = within(move || {
+        let mut sink = MemSink::default();
+        extract(Format::Tar, Cursor::new(bytes), &mut sink, PLENTY, &Progress::default()).map(|d| d.files)
+    });
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn listing_a_compressed_tar_stops_when_asked() {
+    let mut tar = Vec::new();
+    tar_push(&mut tar, "big.bin", &vec![7u8; 4 << 20], b'0');
+    tar.extend_from_slice(&[0u8; 1024]);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&tar).unwrap();
+    let gz = gz.finish().unwrap();
+    let progress = Progress::default();
+    progress.cancel();
+    let err = list_with(Format::TarGz, Cursor::new(gz.clone()), &progress).unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    assert_eq!(list(Format::TarGz, Cursor::new(gz)).unwrap().file_count(), 1);
+}
+
 #[test]
 fn tar_sizes_in_base_256_parse() {
     let mut field = [0u8; 12];

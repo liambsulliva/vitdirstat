@@ -158,6 +158,18 @@ fn bad_images_are_errors() {
 }
 
 #[test]
+fn a_bmp_pixel_offset_near_4_gib_is_corrupt_not_a_crash() {
+    // On the Vita's 32-bit usize, 0xFFFF_FFFC + 4 wrapped to 0 and passed
+    // the length check, then the row slice panicked (review finding).
+    let mut bmp = bmp_bytes(1, 1, &[1, 2, 3, 0]);
+    bmp[10..14].copy_from_slice(&0xFFFF_FFFCu32.to_le_bytes());
+    assert!(matches!(image::decode(&bmp), Err(image::Error::Corrupt(_))));
+    assert!(!image::bmp_fits_for_test(bmp.len() as u64, 0xFFFF_FFFC, 4, 1));
+    assert!(image::bmp_fits_for_test(58, 54, 4, 1));
+    assert!(!image::bmp_fits_for_test(u64::MAX, 1, u64::MAX, 2));
+}
+
+#[test]
 fn fit_downscale_and_render() {
     assert_eq!(image::fit(4000, 3000, 960, 544), (725, 544));
     assert_eq!(image::fit(100, 50, 960, 544), (100, 50));

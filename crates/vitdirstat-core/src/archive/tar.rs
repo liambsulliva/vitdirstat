@@ -42,19 +42,35 @@ impl<R: Read + Seek> Input<R> {
         })
     }
 
-    fn skip(&mut self, n: u64) -> io::Result<()> {
+    /// Skips `n` bytes. A compressed stream decodes them, a chunk at a
+    /// time, so `progress`'s Stop ends a long skip.
+    fn skip(&mut self, n: u64, progress: &Progress) -> io::Result<()> {
         match self {
             Input::Plain(r, len) => {
-                let at = r.seek(SeekFrom::Current(n as i64))?;
-                if at > *len {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
+                // Forward only, and never past the end: a size near u64::MAX
+                // would otherwise seek backwards onto the same header for ever.
+                let at = r.stream_position()?;
+                match at.checked_add(n) {
+                    Some(to) if to <= *len => {
+                        r.seek(SeekFrom::Start(to))?;
+                        Ok(())
+                    }
+                    _ => Err(io::ErrorKind::UnexpectedEof.into()),
                 }
-                Ok(())
             }
             _ => {
-                let copied = io::copy(&mut self.by_ref().take(n), &mut io::sink())?;
-                if copied < n {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
+                let mut left = n;
+                let mut buf = vec![0u8; 64 << 10];
+                while left > 0 {
+                    if progress.is_cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, super::CANCELLED));
+                    }
+                    let want = left.min(buf.len() as u64) as usize;
+                    let got = self.read(&mut buf[..want])?;
+                    if got == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    left -= got as u64;
                 }
                 Ok(())
             }
@@ -90,6 +106,7 @@ struct Header {
 /// into the header they belong to.
 struct Reader<R: Read + Seek> {
     input: Input<R>,
+    progress: Progress,
 }
 
 impl<R: Read + Seek> Reader<R> {
@@ -110,18 +127,21 @@ impl<R: Read + Seek> Reader<R> {
                 return Err(Error::Corrupt("tar header checksum".into()));
             }
             let size = parse_size(&block[124..136])?;
-            let padded = size.div_ceil(BLOCK as u64) * BLOCK as u64;
+            let padded = size
+                .div_ceil(BLOCK as u64)
+                .checked_mul(BLOCK as u64)
+                .ok_or_else(|| Error::Corrupt("tar size".into()))?;
             match block[156] {
                 b'L' => {
-                    long_name = Some(read_string(&mut self.input, size, padded)?);
+                    long_name = Some(read_string(&mut self.input, size, padded, &self.progress)?);
                     continue;
                 }
                 b'K' => {
-                    self.input.skip(padded)?;
+                    self.input.skip(padded, &self.progress)?;
                     continue;
                 }
                 b'x' => {
-                    let text = read_string(&mut self.input, size, padded)?;
+                    let text = read_string(&mut self.input, size, padded, &self.progress)?;
                     for (key, value) in pax_records(&text) {
                         match key {
                             "path" => pax_path = Some(value.to_string()),
@@ -132,7 +152,7 @@ impl<R: Read + Seek> Reader<R> {
                     continue;
                 }
                 b'g' => {
-                    self.input.skip(padded)?;
+                    self.input.skip(padded, &self.progress)?;
                     continue;
                 }
                 _ => {}
@@ -151,7 +171,8 @@ impl<R: Read + Seek> Reader<R> {
 
     /// Skips the data of a header that `next` returned.
     fn skip_data(&mut self, header: &Header) -> io::Result<()> {
-        self.input.skip(padding(header.size) + header.size)
+        let n = header.size.checked_add(padding(header.size)).ok_or(io::ErrorKind::UnexpectedEof)?;
+        self.input.skip(n, &self.progress)
     }
 }
 
@@ -175,13 +196,13 @@ fn read_block(r: &mut impl Read, block: &mut [u8; BLOCK]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn read_string(r: &mut Input<impl Read + Seek>, size: u64, padded: u64) -> Result<String, Error> {
+fn read_string(r: &mut Input<impl Read + Seek>, size: u64, padded: u64, progress: &Progress) -> Result<String, Error> {
     if size > 1 << 20 {
         return Err(Error::Corrupt("tar name record too long".into()));
     }
     let mut bytes = vec![0u8; size as usize];
     r.read_exact(&mut bytes)?;
-    r.skip(padded - size)?;
+    r.skip(padded - size, progress)?;
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
@@ -247,11 +268,13 @@ fn checksum_ok(block: &[u8; BLOCK]) -> bool {
     sum == stored
 }
 
-pub(super) fn list<R: Read + Seek>(format: Format, reader: R) -> Result<Listing, Error> {
-    let mut tar = Reader { input: Input::new(format, reader)? };
+pub(super) fn list<R: Read + Seek>(format: Format, reader: R, progress: &Progress) -> Result<Listing, Error> {
+    let mut tar = Reader { input: Input::new(format, reader)?, progress: progress.clone() };
     let mut entries = Vec::new();
     let mut skipped = 0;
     while let Some(header) = tar.next()? {
+        // A compressed tar decodes all of its data to reach the last header.
+        progress.check()?;
         tar.skip_data(&header)?;
         match (header.kind, super::safe_path(&header.name)) {
             (Kind::Other, _) | (_, None) => skipped += 1,
@@ -279,7 +302,7 @@ pub(super) fn extract<R: Read + Seek>(
     progress: &Progress,
 ) -> Result<Extracted, Error> {
     super::refuse_if_too_big(&memory(format), free)?;
-    let mut tar = Reader { input: Input::new(format, reader)? };
+    let mut tar = Reader { input: Input::new(format, reader)?, progress: progress.clone() };
     let mut done = Extracted::default();
     let mut made = HashSet::new();
     while let Some(header) = tar.next()? {
@@ -304,7 +327,7 @@ pub(super) fn extract<R: Read + Seek>(
         if copied < header.size {
             return Err(Error::Corrupt("tar file cut short".into()));
         }
-        tar.input.skip(padding(header.size))?;
+        tar.input.skip(padding(header.size), progress)?;
         done.files += 1;
         done.bytes += header.size;
     }
