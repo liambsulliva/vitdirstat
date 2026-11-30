@@ -634,3 +634,108 @@ fn text_draws_the_button_shapes_the_font_lacks() {
     assert_eq!(at(&app, x + 5, y - 5), vitdirstat_core::palette::BG, "hollow inside");
     assert_eq!(end, x + 13);
 }
+
+// T2's review of the modal port.
+
+#[test]
+fn a_ring_at_the_screen_edge_is_clipped() {
+    // #5: ○ within 11 px of the top indexed past the buffer and panicked.
+    let (_card, _tree, mut app) = setup("edge");
+    let meta = vitdirstat_core::text::META;
+    app.text(10, 3, "○ top", meta, vitdirstat_core::palette::FG);
+    app.text(super::SCREEN_W as i32 - 4, 300, "○", meta, vitdirstat_core::palette::FG);
+    app.text(-6, 300, "△ □", meta, vitdirstat_core::palette::FG);
+    app.text(10, super::SCREEN_H as i32 + 4, "○", meta, vitdirstat_core::palette::FG);
+}
+
+#[test]
+fn shapes_measure_at_the_width_they_draw() {
+    // #4: width, truncate and wrap measured ○ △ □ at the font's advance.
+    let (_card, _tree, mut app) = setup("measure");
+    let meta = vitdirstat_core::text::META;
+    let line = "Mark something with □ first.";
+    let w = app.width(line, meta);
+    let drawn = app.text(0, 300, line, meta, vitdirstat_core::palette::FG);
+    assert_eq!(w, drawn, "measured and drawn widths differ");
+    assert_eq!(app.width("□", meta), 13);
+    assert_eq!(app.truncate(line, meta, w), line, "it fits its own width");
+    assert!(app.truncate(line, meta, w - 1).ends_with('…'));
+}
+
+#[test]
+fn a_modal_job_stopped_on_its_last_item_still_says_so() {
+    // #3: Stop during the last item that then finished read as not stopped.
+    let (_card, tree, mut app) = setup("laststop");
+    app.viewers.confirm = Some(super::files::Confirm::Install { src: "ux0:dl/pack.vpk".into(), info: None, free: 1 << 30 });
+    let mut job = Job::new(4, Op::Install, None, &["ux0:dl/pack.vpk".to_string()], 0);
+    app.start_modal_job(job.clone());
+    let _ = app.take_requests();
+    job.items[0].phase = vitdirstat_core::fileop::Phase::Done;
+    job.stopped = true;
+    let summary = job.summary();
+    assert!(summary.stopped && !summary.sections.iter().any(|s| s.heading == "Not done"));
+    app.job_done(job.op, summary);
+    assert!(app.trace(&tree).contains(" failed:Stopped"), "{}", app.trace(&tree));
+}
+
+#[test]
+fn summary_scroll_counts_only_the_rows_it_draws() {
+    // #6: ↓ counted Done rows and headings the summary never draws.
+    let (_card, tree, mut app) = setup("scroll");
+    let row = |n: &str| vitdirstat_core::fileop::Row { name: n.into(), detail: "x".into(), bytes: 1 };
+    let summary = vitdirstat_core::fileop::Summary {
+        title: "Copied 6 of 8 items".into(),
+        lead: String::new(),
+        counts: String::new(),
+        sections: vec![
+            vitdirstat_core::fileop::Section { heading: "Done".into(), rows: (0..6).map(|i| row(&format!("d{i}"))).collect() },
+            vitdirstat_core::fileop::Section { heading: "Failed".into(), rows: vec![row("f1"), row("f2")] },
+        ],
+        keeps_open: true,
+        stopped: false,
+        toast: String::new(),
+    };
+    app.job_done(Op::Copy, summary);
+    press(&mut app, &tree, &[Button::Down, Button::Down, Button::Down]);
+    match app.ops.screens.last() {
+        Some(super::ops::Screen::Summary { scroll, .. }) => assert_eq!(*scroll, 0, "two rows fit without scrolling"),
+        _ => panic!("no summary"),
+    }
+}
+
+#[test]
+fn new_folder_holds_the_usb_lock() {
+    // #8: the folder was made without the lock USB mode takes.
+    let (card, tree, mut app) = setup("usbfolder");
+    app.open_new_folder("ux0:data");
+    let claim = crate::usb::lock::claim("ux0").unwrap();
+    press(&mut app, &tree, &[Button::Down, Button::Open]);
+    assert!(!card.dir.join("ux0/data/New folder").exists(), "made a folder on a device USB mode has");
+    assert!(!field(&app.trace(&tree), "toast").is_empty());
+    drop(claim);
+}
+
+#[test]
+fn a_toast_shows_over_an_open_modal() {
+    // #9: the toast was drawn under the modal and dimmed with the map.
+    let (_card, tree, mut app) = setup("toastover");
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Copy");
+    press(&mut app, &tree, &[Button::Open]);
+    app.toast = Some("ux0 doesn't have room for it.".into());
+    app.relayout(&tree, status());
+    let w = super::SCREEN_W as usize;
+    // The toast card's left border, 24 px in and 52 px up from the bottom.
+    let (x, y) = (24, super::SCREEN_H as usize - 52 - 20);
+    assert_eq!(app.pixels[y * w + x], vitdirstat_core::palette::BORDER);
+    assert_eq!(app.pixels[y * w + x + 5], vitdirstat_core::palette::CARD);
+    // A press redraws only the modal, and the toast stays on top.
+    press(&mut app, &tree, &[Button::Down]);
+    assert_eq!(app.pixels[y * w + x + 5], vitdirstat_core::palette::CARD);
+    // The modal dims the screen around it, but not the toast.
+    let mut out = vec![0u8; w * super::SCREEN_H as usize * 4];
+    app.expand(&mut out, w * 4);
+    let i = (y * w + x + 5) * 4;
+    let rgb = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], 0]);
+    assert_eq!(rgb, app.palette[vitdirstat_core::palette::CARD as usize] & 0xffffff, "the toast was dimmed");
+}

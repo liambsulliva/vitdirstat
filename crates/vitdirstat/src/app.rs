@@ -227,6 +227,9 @@ pub struct App {
     details_of: Option<NodeId>,
     /// Where the open overlay was drawn; everything else dims.
     pub(super) panel: Option<Rect>,
+    /// Where the toast card was drawn, which stays bright over a modal's
+    /// dimmed backdrop.
+    toast_card: Option<Rect>,
     /// Paths marked for deletion. Paths, not node ids, so marks hold
     /// across device tabs, All and rescans.
     marks: std::collections::BTreeSet<String>,
@@ -300,6 +303,7 @@ impl App {
             ops: ops::Ops::new(),
             details_of: None,
             panel: None,
+            toast_card: None,
             marks: Default::default(),
             actions: Vec::new(),
             status: Status::default(),
@@ -900,7 +904,7 @@ impl App {
             .iter()
             .map(|(_, v)| {
                 let spans = [Span { text: v.clone(), style: META }];
-                text::wrap(self.font.as_mut(), &spans, value_w).into_iter().map(|l| l.into_iter().map(|s| s.text).collect()).collect()
+                text::wrap(&mut Shapes(self.font.as_mut()), &spans, value_w).into_iter().map(|l| l.into_iter().map(|s| s.text).collect()).collect()
             })
             .collect();
         let lines: i32 = wrapped.iter().map(|w| w.len().max(1) as i32).sum();
@@ -1156,7 +1160,6 @@ impl App {
         self.timing("details", t);
         self.draw_legend();
         self.draw_footer(status);
-        self.draw_toast();
         self.panel = None;
         self.draw_menu(tree);
         self.draw_details_panel(tree);
@@ -1166,6 +1169,8 @@ impl App {
         self.draw_ops(tree);
         viewer::draw(self);
         self.draw_usb_panel();
+        // Last, so a refusal raised while a modal is open shows over it.
+        self.draw_toast();
         let (text_ms, classify_ms) = (self.text_ms, self.classify_ms);
         self.record("text drawing", text_ms);
         self.record("rule lookups", classify_ms);
@@ -1175,6 +1180,7 @@ impl App {
     /// The toast as the mockup's `Screen.svelte` draws it: a bordered card
     /// 24 px from the left and 52 px from the bottom.
     fn draw_toast(&mut self) {
+        self.toast_card = None;
         let Some(message) = self.toast.clone() else { return };
         let message = self.truncate(&message, META, 640 - 34);
         let w = self.width(&message, META) + 34;
@@ -1182,6 +1188,7 @@ impl App {
         let card = Rect::new(MARGIN, SCREEN_H as i32 - 52 - h, w, h);
         self.fill(card, palette::BORDER);
         self.fill(Rect::new(card.x + 1, card.y + 1, w - 2, h - 2), palette::CARD);
+        self.toast_card = Some(card);
         let y = self.baseline(card.y + 1 + 12, 22.5, META);
         self.text_on(card.x + 17, y, &message, META, palette::FG, palette::CARD);
     }
@@ -1209,7 +1216,8 @@ impl App {
         end
     }
 
-    /// ○, △ or □ the size of a capital, standing on the baseline at `y`,
+    /// ○, △ or □ the size of a capital, [`SHAPE_W`] wide with its space,
+    /// standing on the baseline at `y`,
     /// with a space's room either side. Returns the x after it.
     fn button_shape(&mut self, x: i32, y: i32, ch: char, colour: u8, ground: u8) -> i32 {
         let x0 = x + 1;
@@ -1222,7 +1230,7 @@ impl App {
                 }
             }
         }
-        x0 + 12
+        x + SHAPE_W
     }
 
     fn classify(&mut self, path: &str, is_dir: bool) -> Classification {
@@ -1233,11 +1241,11 @@ impl App {
     }
 
     fn width(&mut self, s: &str, style: Style) -> i32 {
-        text::width(self.font.as_mut(), s, style)
+        text::width(&mut Shapes(self.font.as_mut()), s, style)
     }
 
     fn truncate(&mut self, s: &str, style: Style, max: i32) -> String {
-        text::truncate(self.font.as_mut(), s, style, max)
+        text::truncate(&mut Shapes(self.font.as_mut()), s, style, max)
     }
 
     fn baseline(&mut self, top: i32, line_height: f32, style: Style) -> i32 {
@@ -1326,7 +1334,7 @@ impl App {
         top += 23 + 4;
         if let Some((lead, rest)) = d.note {
             let spans = [Span { text: lead.to_string(), style: SMALL.bold() }, Span { text: rest, style: SMALL }];
-            let lines = text::wrap(self.font.as_mut(), &spans, w);
+            let lines = text::wrap(&mut Shapes(self.font.as_mut()), &spans, w);
             for (i, line) in lines.iter().enumerate() {
                 let y = self.baseline(top + (i as f32 * 17.875) as i32, 17.875, SMALL);
                 let coloured: Vec<(Span, u8)> = line
@@ -1416,7 +1424,7 @@ impl App {
                 self.text(MARGIN, y, "Nothing marked.", BODY, palette::FG);
                 let help = "Press □ on a tile or a row to mark it for deletion.";
                 let spans = [Span { text: help.into(), style: META }];
-                let lines = text::wrap(self.font.as_mut(), &spans, 520);
+                let lines = text::wrap(&mut Shapes(self.font.as_mut()), &spans, 520);
                 for (i, line) in lines.iter().enumerate() {
                     let y = self.baseline(LIST_TOP + 24 + 25 + 8 + i as i32 * 23, 22.5, META);
                     let line: String = line.iter().map(|s| s.text.as_str()).collect();
@@ -1560,14 +1568,21 @@ impl App {
         self.ring_on(cx, cy, r, palette::FG, palette::BG);
     }
 
+    /// One pixel, left out when it falls off the screen: a ○ in a line of
+    /// text can sit at any edge.
+    fn plot(&mut self, x: i32, y: i32, index: u8) {
+        if (0..SCREEN_W as i32).contains(&x) && (0..SCREEN_H as i32).contains(&y) {
+            self.pixels[y as usize * SCREEN_W + x as usize] = index;
+        }
+    }
+
     fn ring_on(&mut self, cx: i32, cy: i32, r: i32, colour: u8, ground: u8) {
         for dy in -r..=r {
             for dx in -r..=r {
                 let d = ((dx * dx + dy * dy) as f32).sqrt();
                 let a = (1.0 - (d - r as f32 + 0.5).abs()).clamp(0.0, 1.0);
                 if a > 0.0 {
-                    let (px, py) = ((cx + dx) as usize, (cy + dy) as usize);
-                    self.pixels[py * SCREEN_W + px] = palette::text(colour, (a * 255.0) as u8, ground);
+                    self.plot(cx + dx, cy + dy, palette::text(colour, (a * 255.0) as u8, ground));
                 }
             }
         }
@@ -1590,7 +1605,7 @@ impl App {
                 let d = edges.iter().map(|&(a, b)| font::distance(p, a, b)).fold(f32::MAX, f32::min);
                 let a = (1.0 - d).clamp(0.0, 1.0);
                 if a > 0.0 {
-                    self.pixels[py as usize * SCREEN_W + px as usize] = palette::text(colour, (a * 255.0) as u8, ground);
+                    self.plot(px, py, palette::text(colour, (a * 255.0) as u8, ground));
                 }
             }
         }
@@ -1624,7 +1639,8 @@ impl App {
             let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
             for (x, (px, &p)) in line.chunks_exact_mut(4).zip(row).enumerate() {
                 let (x, y) = (x as i32, y as i32);
-                let colours = if dimmed.contains(x, y) && !keep.contains(x, y) { &dim } else { &self.palette };
+                let bright = keep.contains(x, y) || self.toast_card.is_some_and(|t| t.contains(x, y));
+                let colours = if dimmed.contains(x, y) && !bright { &dim } else { &self.palette };
                 px.copy_from_slice(&(0xff00_0000 | colours[p as usize]).to_le_bytes());
             }
         }
@@ -1706,4 +1722,24 @@ fn tree_key(tree: &Tree) -> u64 {
     let root = tree.node(tree.root());
     (tree.len(), root.size, root.allocated, root.files, tree.name(tree.root())).hash(&mut h);
     h.finish()
+}
+
+/// How wide `App::button_shape` draws ○, △ or □, with a pixel either side.
+const SHAPE_W: i32 = 13;
+
+/// The font as the screen measures it: ○, △ and □ take the width the app
+/// draws them at, not the advance of the font's missing-glyph box, so
+/// width, truncate and wrap agree with what `text_on` draws.
+struct Shapes<'a>(&'a mut dyn Font);
+
+impl text::Measure for Shapes<'_> {
+    fn advance(&mut self, c: char, style: Style) -> i32 {
+        if matches!(c, '○' | '△' | '□') { SHAPE_W << 6 } else { self.0.advance(c, style) }
+    }
+    fn ascent(&mut self, style: Style) -> i32 {
+        self.0.ascent(style)
+    }
+    fn descent(&mut self, style: Style) -> i32 {
+        self.0.descent(style)
+    }
 }
