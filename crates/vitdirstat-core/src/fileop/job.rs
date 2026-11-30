@@ -341,7 +341,9 @@ impl Job {
         if same_name(&dst, &self.items[i].src) {
             return Some("It is the same item.".into());
         }
-        if self.op == Op::Move && is_inside(&self.items[i].src, &dst) {
+        // Replace removes what is there first, so a source inside it would
+        // go too: a copy or an extract as surely as a move.
+        if is_inside(&self.items[i].src, &dst) {
             return Some("It is inside the item there.".into());
         }
         let is_dir = fs.stat(&dst).is_ok_and(|m| m.is_dir);
@@ -445,15 +447,20 @@ impl Job {
 
     /// The first thing inside `path` that can't change, if any.
     fn blocked_inside(&self, fs: &mut dyn Fs, access: &Access, path: &str) -> Option<Denied> {
-        let mut blocked = None;
-        let _ = walk(fs, path, &mut |p, e| {
-            if blocked.is_none() {
-                if let Err(d) = access.change(p, e.is_dir) {
-                    blocked = Some(Denied::Holds(p.to_string(), Box::new(d)));
-                }
+        blocked_within(fs, access, path)
+    }
+
+    /// Every device the job reads or writes, lower case, ux0 always among
+    /// them: the journal and the staging live there whatever the items are.
+    pub fn devices(&self) -> Vec<String> {
+        let mut out = vec![device(STAGING).to_ascii_lowercase()];
+        for path in self.items.iter().map(|i| i.src.as_str()).chain(self.dest.as_deref()) {
+            let d = device(path).to_ascii_lowercase();
+            if !d.is_empty() && !out.contains(&d) {
+                out.push(d);
             }
-        });
-        blocked
+        }
+        out
     }
 
     fn save(&mut self, hooks: &mut dyn Hooks) -> Result<(), String> {
@@ -970,6 +977,12 @@ impl Job {
             // What is at the destination now is what Finish or Stop may
             // remove: what a Replace clears, or the partial copy.
             let dst = self.dest_of(i);
+            // These phases remove what is at the destination, which must not
+            // hold the source. A Pending item still settles its conflict.
+            let removes_dst = matches!(item.phase, Phase::Clearing | Phase::Copying | Phase::Placing | Phase::Copied);
+            if removes_dst && is_inside(&item.src, &dst) {
+                return refuse(&dst, "It holds the item being copied.".into());
+            }
             if let Ok(m) = fs.stat(&dst) {
                 if let Err(d) = access.change(&dst, m.is_dir) {
                     return refuse(&dst, d.sentence());
@@ -1214,6 +1227,21 @@ fn plain_path(path: &str) -> bool {
         && dev.chars().all(|c| c.is_ascii_alphanumeric())
         && !path.chars().any(|c| c.is_control() || c == '\\')
         && (rest.is_empty() || rest.split('/').all(|n| !n.is_empty() && n != "." && n != ".."))
+}
+
+/// The first thing in `path`, itself included, that the rules won't let
+/// change, as a "holds" refusal. Rename, Move and Delete use it, since
+/// changing a folder changes everything inside it.
+pub fn blocked_within(fs: &mut dyn Fs, access: &Access, path: &str) -> Option<Denied> {
+    let mut blocked = None;
+    let _ = walk(fs, path, &mut |p, e| {
+        if blocked.is_none() {
+            if let Err(d) = access.change(p, e.is_dir) {
+                blocked = Some(if p == path { d } else { Denied::Holds(p.to_string(), Box::new(d)) });
+            }
+        }
+    });
+    blocked
 }
 
 /// Every name in `folder`, for Keep both.

@@ -783,3 +783,46 @@ fn removal_refuses_a_path_without_a_device() {
     }
     assert!(fs.exists("pack"));
 }
+
+#[test]
+fn replace_never_removes_the_source_it_holds() {
+    // Copy uma0:p/x/x into uma0:p, where uma0:p/x is in the way.
+    let mut fs = MemFs::new(DEVICES);
+    fs.file("uma0:p/x/x", 40);
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    for op in [Op::Copy, Op::Move] {
+        let mut fs = fs.clone();
+        let mut job = Job::new(70, op, Some("uma0:p".into()), &sources(&["uma0:p/x/x"]), 0);
+        let mut hooks = TestHooks::default();
+        assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Conflict(0), "{op:?}");
+        assert_eq!(job.replace_block(&mut fs, &access, 0).as_deref(), Some("It is inside the item there."), "{op:?}");
+        // Replace for all can't apply here; it keeps both.
+        job.resolve(0, Choice::Replace, true);
+        assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Finished);
+        assert!(fs.exists("uma0:p/x") && fs.exists("uma0:p/x (2)"), "{op:?}: {:?}", fs.paths());
+        if op == Op::Copy {
+            assert_eq!(fs.get("uma0:p/x/x"), Some(&Node::File(content("uma0:p/x/x", 40))));
+        }
+    }
+
+    // An archive inside the folder its extract would replace.
+    let mut fs = MemFs::new(DEVICES);
+    fs.file("ux0:data/pack/pack.zip", 20);
+    let mut job = Job::new(71, Op::Extract, Some("ux0:data".into()), &sources(&["ux0:data/pack/pack.zip"]), 0);
+    assert_eq!(job.items[0].name, "pack");
+    let mut hooks = TestHooks::default();
+    assert_eq!(job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false })), Run::Conflict(0));
+    assert!(job.replace_block(&mut fs, &access, 0).is_some());
+    job.resolve(0, Choice::Replace, false);
+    job.run(&mut fs, &access, &mut hooks, Some(&mut FakeUnpacker { fail: false }));
+    assert!(fs.exists("ux0:data/pack/pack.zip"), "the archive went: {:?}", fs.paths());
+}
+
+#[test]
+fn a_job_always_holds_ux0_for_its_journal() {
+    let job = Job::new(72, Op::Copy, Some("uma0:b".into()), &sources(&["uma0:a", "UMA0:c"]), 0);
+    assert_eq!(job.devices(), ["ux0", "uma0"]);
+    let job = Job::new(73, Op::Delete, None, &sources(&["imc0:x"]), 0);
+    assert_eq!(job.devices(), ["ux0", "imc0"]);
+}
