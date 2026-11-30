@@ -154,6 +154,25 @@ class Gate(unittest.TestCase):
         self.assertEqual([s for s in r.STAGES if getattr(args, s)], ["probe", "suspend", "quit"])
 
 
+class Buttons(unittest.TestCase):
+    def test_every_button_is_let_go_in_one_command_ps_first(self):
+        import e2e
+
+        sent = []
+        real = e2e.vita
+        e2e.vita = lambda *a, **k: sent.append(a)
+        try:
+            r.release_buttons()
+        finally:
+            e2e.vita = real
+        self.assertEqual(len(sent), 1)
+        op, line = sent[0]
+        self.assertEqual(op, "cmd")
+        self.assertTrue(line.startswith("release ps; release start"), line)
+        for b in ["cross", "circle", "triangle", "square", "up", "down", "left", "right", "l", "r", "select"]:
+            self.assertIn(f"release {b}", line)
+
+
 class Checks(unittest.TestCase):
     def test_lines_must_come_in_order(self):
         lines = stamp(setup() + undo())

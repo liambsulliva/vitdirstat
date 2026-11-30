@@ -299,10 +299,12 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
         Step::LoadModule
     };
     shared.set(Some(starting(first)));
-    backend.lock_shell();
+    // The unlock is owed from before the lock call, so even a lock that
+    // panics halfway is undone.
     let mut done = vec![Done::Shell];
     // A panic in any step still undoes the steps before it.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        backend.lock_shell();
         match start(&device, scanning, backend, shared, &claim, &mut done, &starting) {
             Ok(()) => {
                 shared.set(Some(View { device: device.clone(), phase: Phase::Connected }));
@@ -314,13 +316,18 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
     .unwrap_or(Stop::Failed(Failure::Crashed));
     let mut mounted = true;
     for step in done.iter().rev() {
-        match step {
+        // Each on its own: an undo step that panics can't keep the ones
+        // after it from running, the shell unlock last of all.
+        let undone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match step {
             Done::Exposed => backend.unexpose(),
             Done::Unmounted => mounted = remount(backend, &device),
             Done::Spool => {}
             Done::Mtp => backend.start_mtp(),
             Done::Module => backend.unload_module(),
             Done::Shell => backend.unlock_shell(),
+        }));
+        if undone.is_err() && *step == Done::Unmounted {
+            mounted = false;
         }
     }
     if !mounted {
@@ -581,6 +588,9 @@ pub(crate) mod tests {
         }
         fn lock_shell(&mut self) {
             self.shell.push("lock");
+            if self.panic_on == Some("lock_shell") {
+                panic!("lock_shell panicked on purpose");
+            }
         }
         fn unlock_shell(&mut self) {
             self.shell.push("unlock");
@@ -966,6 +976,7 @@ pub(crate) mod tests {
         let mut fake = Fake { connect_after: Some(0), shared: Some(Arc::clone(&shared)), ..Default::default() };
         probe("ux0:", &mut fake, &shared);
         assert_eq!(fake.calls, ["load_module", "find_card", "unload_module"]);
+        assert!(fake.shell.is_empty(), "the probe never locks the PS button");
         assert_eq!(shared.view().unwrap().line(), "Probe only: card found. See the log.");
         assert!(!shared.view().unwrap().is_on());
         assert!(lock::check("ux0:x").is_ok(), "the probe never claims the device");
@@ -1121,5 +1132,56 @@ pub(crate) mod tests {
         let (fake, shared) = session(Fake { sleep_after: Some(0), fail: Some(("unmount", Failure::FileOpen)), ..Default::default() });
         assert_eq!(shared.view().unwrap().line(), Failure::FileOpen.reason());
         assert!(!fake.calls.contains(&"expose".to_string()));
+    }
+
+    /// Every way a session can end, each with exactly one lock and one
+    /// unlock of the PS button and menus, the unlock after everything else.
+    #[test]
+    fn every_ending_unlocks_the_shell_exactly_once() {
+        let _s = serial();
+        let base = || Fake { connect_after: Some(1), stop_after: Some(3), ..Default::default() };
+        let mut cases: Vec<(String, Fake)> = vec![
+            ("stopped".into(), base()),
+            ("unplugged".into(), Fake { connect_after: Some(1), unplug_after: Some(3), ..Default::default() }),
+            ("slept".into(), Fake { connect_after: Some(1), sleep_after: Some(3), ..Default::default() }),
+            ("no computer".into(), Fake::default()),
+            ("scan stuck".into(), Fake { scan_polls: 10_000, ..Default::default() }),
+            ("tailnet stuck".into(), Fake { tailnet_polls: Some(10_000), ..Default::default() }),
+            ("stranded".into(), Fake { fail: Some(("mount", Failure::Remount)), ..base() }),
+            ("lock panics".into(), Fake { panic_on: Some("lock_shell"), ..base() }),
+        ];
+        for (call, failure) in [
+            ("close_tailnet", Failure::TailnetStuck),
+            ("load_module", Failure::ModuleRefused),
+            ("find_card", Failure::UnknownCard),
+            ("stop_mtp", Failure::Mtp),
+            ("unmount", Failure::FileOpen),
+            ("card_free", Failure::CardShared),
+            ("expose", Failure::Driver),
+        ] {
+            cases.push((format!("{call} fails"), Fake { fail: Some((call, failure)), tailnet_polls: Some(1), ..base() }));
+            cases.push((format!("{call} panics"), Fake { panic_on: Some(call), tailnet_polls: Some(1), ..base() }));
+        }
+        for call in ["unexpose", "mount", "start_mtp", "unload_module"] {
+            cases.push((format!("undo {call} panics"), Fake { panic_on: Some(call), ..base() }));
+        }
+        for (name, fake) in cases {
+            let (fake, shared) = session(fake);
+            assert_eq!(fake.shell, ["lock", "unlock"], "{name}");
+            assert!(shared.view().is_none_or(|v| !v.is_on()), "{name}: the session is over");
+            lock::unstrand();
+            spool::release();
+            assert!(lock::check("ux0:x").is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_start_refused_before_its_first_step_never_locks() {
+        let _s = serial();
+        let held = lock::claim("ux0").unwrap();
+        let (fake, shared) = session(Fake::default());
+        drop(held);
+        assert!(fake.shell.is_empty());
+        assert_eq!(shared.view().unwrap().line(), Failure::Running.reason());
     }
 }

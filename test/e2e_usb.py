@@ -19,12 +19,14 @@ handled within 250 ms, with no ghost or lost inputs.
 Usage: python3 test/e2e.py --usb [--seed N] [--skip-install] [--vpk PATH]
 """
 
+import atexit
 import os
 import re
 import time
 
 import traceflag
 from e2e import LOG, TITLE, Human, Log, Suite, bring_to_front, press_to_row, relaunch, start_app, vita
+from e2e_usb_real import release_buttons
 
 CONNECTED = "USB connected!"
 CONNECTING = "USB connecting…"
@@ -197,6 +199,9 @@ def main(args):
     # "dry", as in the main suite; the flag goes back to how it was found
     # when the run ends, however it ends.
     traceflag.protect()
+    # protect() turns SIGTERM into an exit, so this runs on a stop too: a
+    # suite cut off mid-press or mid-screenshot leaves no button held.
+    atexit.register(release_buttons)
     traceflag.set_to("dry\n")
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
