@@ -135,7 +135,8 @@ class Log:
                 self.seen = len(ui)
                 fields = dict(FIELD.findall(ui[-1].split("] ui: ", 1)[1]))
                 return {k: v[1:-1].replace('\\"', '"') if v.startswith('"') else v for k, v in fields.items()}
-            time.sleep(0.5)
+            # Each poll is a new FTP session to VitaCompanion; keep them to one a second.
+            time.sleep(1)
         raise AssertionError("the app logged no interface state after the input")
 
 
