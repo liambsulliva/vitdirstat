@@ -60,13 +60,30 @@ pub fn markdown(devices: &[DeviceScan], date: &str, metric: Metric) -> String {
 /// Every file on every device: path, size in bytes, category, subtype and
 /// owner, which `owner` names for a path (empty when nobody owns it).
 pub fn csv(devices: &[DeviceScan], metric: Metric, owner: &dyn Fn(&str) -> String) -> String {
-    let mut out = String::from("path,size,category,subtype,owner\n");
+    csv_paced(devices, metric, &mut |p| owner(p), &mut || {})
+}
+
+/// How many rows [`csv_paced`] writes between calls to its `pace`.
+pub const PACE_ROWS: usize = 1024;
+
+/// [`csv`] with an owner lookup that may keep state, such as a cache, and
+/// `pace` called every [`PACE_ROWS`] rows, so a frontend can give the CPU
+/// back while a large card's report is built.
+pub fn csv_paced(devices: &[DeviceScan], metric: Metric, owner: &mut dyn FnMut(&str) -> String, pace: &mut dyn FnMut()) -> String {
+    let files: usize = devices.iter().map(|d| d.tree.node(d.tree.root()).files as usize).sum();
+    let mut out = String::with_capacity(32 + files * 96);
+    out.push_str("path,size,category,subtype,owner\n");
+    let mut rows = 0usize;
     for d in devices {
         let tree = d.tree;
         for id in 0..tree.len() as NodeId {
             let n = tree.node(id);
             if n.kind != NodeKind::File {
                 continue;
+            }
+            rows += 1;
+            if rows % PACE_ROWS == 0 {
+                pace();
             }
             let (cat, sub) = Classification::unpack(n.class);
             let subtype = sub.map_or("", |s| cat.subtype_name(s));
@@ -158,5 +175,27 @@ mod tests {
         assert!(csv.contains("\"ux0:data/odd, \"\"name\"\".bin\",1000,"), "{csv}");
         assert!(csv.contains("ux0:music/a.mp3,3000000,Media,Music,\n"));
         assert!(csv.contains("ux0:app/PCSE00001/eboot.bin,5000000,") && csv.contains(",Some Game\n"));
+    }
+
+    /// The CSV asks for owners through the cache, so a card of 126,000
+    /// files in 300 folders asks a few hundred times, and `pace` runs every
+    /// PACE_ROWS rows.
+    #[test]
+    fn a_large_csv_paces_itself_and_asks_each_folder_once() {
+        let (tree, titles) = crate::ownership::tests::big_card();
+        let rules = crate::rules::Rules::builtin();
+        let asked = std::cell::Cell::new(0usize);
+        let mut owner = crate::ownership::cached_owner(|p: &str| {
+            asked.set(asked.get() + 1);
+            crate::ownership::owner_name(p, &titles, &rules)
+        });
+        let mut paced = 0usize;
+        let list = [DeviceScan { tree: &tree, total: 1 << 36, free: 1 << 35 }];
+        let csv = csv_paced(&list, Metric::Allocated, &mut owner, &mut || paced += 1);
+        let rows = csv.lines().count() - 1;
+        assert_eq!(rows, 126_000);
+        assert_eq!(paced, rows / PACE_ROWS);
+        assert!(asked.get() < 1000, "asked {} times", asked.get());
+        assert!(csv.lines().any(|l| l.starts_with("ux0:data/") && !l.ends_with(',')), "data folders still get owners");
     }
 }

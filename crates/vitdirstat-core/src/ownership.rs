@@ -196,6 +196,52 @@ pub fn reclassify(tree: &Tree, rules: &Rules, titles: &TitleTable, metric: Metri
     out
 }
 
+/// The part of `path` that decides its owner: the device and as many names
+/// as [`crate::owner::attribute`] reads for that kind of folder, such as
+/// `ux0:data/<folder>`. Two paths with the same key always have the same
+/// owner, so the CSV looks each key up once.
+pub fn owner_key(path: &str) -> &str {
+    let Some(colon) = path.find(':') else { return path };
+    let (device, rest) = (&path[..colon], &path[colon + 1..]);
+    let first = rest.split('/').find(|s| !s.is_empty()).unwrap_or("").to_ascii_lowercase();
+    let names = if device.eq_ignore_ascii_case("grw0") {
+        1
+    } else {
+        match first.as_str() {
+            "app" | "psm" | "patch" | "addcont" | "appmeta" | "repatch" | "readdcont" | "cache" | "data" => 2,
+            "license" => 3,
+            "nonpdrm" | "user" | "pspemu" => 4,
+            _ => 1,
+        }
+    };
+    let mut seen = 0;
+    for (i, c) in rest.char_indices() {
+        if c == '/' {
+            seen += 1;
+            if seen == names {
+                return &path[..colon + 1 + i];
+            }
+        }
+    }
+    path
+}
+
+/// `owner` with each [`owner_key`] looked up once. A card holds a hundred
+/// thousand files in a few hundred folders, and a `ux0:data` folder's
+/// owner is a fuzzy match against every title, so the CSV asks this.
+pub fn cached_owner<'a>(owner: impl Fn(&str) -> String + 'a) -> impl FnMut(&str) -> String + 'a {
+    let mut cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    move |path: &str| {
+        let key = owner_key(path);
+        if let Some(hit) = cache.get(key) {
+            return hit.clone();
+        }
+        let name = owner(path);
+        cache.insert(key.to_string(), name.clone());
+        name
+    }
+}
+
 /// The owner as the CSV's owner column shows it: the title's name, a
 /// data-table owner, or an ISO's file name; empty when nobody owns it.
 pub fn owner_name(path: &str, titles: &TitleTable, rules: &Rules) -> String {
@@ -249,7 +295,7 @@ fn lookup(tree: &Tree, base: NodeId, rel: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::source::{MemSource, Walker};
     use crate::sfo::{Value, build};
@@ -404,5 +450,81 @@ mod tests {
         let titles = read_titles(&tree, &mut |p| p.ends_with("param.sfo").then(|| b"not an sfo".to_vec()));
         assert_eq!(titles.get("PCSE99901").map(|t| t.kind), Some(OwnerKind::Retail), "the title ID and sce_pfs still say retail");
         assert_eq!(titles.get("VITASHELL").map(|t| t.name.as_str()), Some("VITASHELL"));
+    }
+
+    /// A made-up card shaped like a real one: many titles, and folders
+    /// under ux0:data that each hold many files.
+    pub(crate) fn big_card() -> (Tree, TitleTable) {
+        let mut titles = TitleTable::default();
+        for t in 0..300 {
+            titles.insert(Title {
+                id: format!("ABCD{t:05}"),
+                name: format!("Made Up Game Number {t}"),
+                kind: crate::owner::OwnerKind::Homebrew,
+                sfo_category: None,
+                save_dirs: vec![format!("ABCD{t:05}")],
+            });
+        }
+        let mut tree = Tree::new("ux0:", 32768);
+        let root = tree.root();
+        let data = tree.add_dir(root, "data");
+        let app = tree.add_dir(root, "app");
+        for d in 0..200 {
+            let folder = tree.add_dir(data, &format!("madeupgamenumber{d}"));
+            let sub = tree.add_dir(folder, "assets");
+            for f in 0..600 {
+                tree.add_file(if f % 2 == 0 { folder } else { sub }, &format!("f{f}.bin"), f as u64);
+            }
+        }
+        for t in 0..100 {
+            let a = tree.add_dir(app, &format!("ABCD{t:05}"));
+            for f in 0..60 {
+                tree.add_file(a, &format!("e{f}.bin"), f as u64);
+            }
+        }
+        (tree, titles)
+    }
+
+    #[test]
+    fn owner_keys_cover_what_attribution_reads() {
+        assert_eq!(owner_key("ux0:data/game/a/b/c.bin"), "ux0:data/game");
+        assert_eq!(owner_key("ux0:data/game/c.bin"), "ux0:data/game");
+        assert_eq!(owner_key("ux0:app/ABCD00001/eboot.bin"), "ux0:app/ABCD00001");
+        assert_eq!(owner_key("ux0:license/app/ABCD00001/x.rif"), "ux0:license/app/ABCD00001");
+        assert_eq!(owner_key("grw0:ABCD00001/x"), "grw0:ABCD00001");
+        assert_eq!(owner_key("ux0:music/a/b.mp3"), "ux0:music");
+        assert_eq!(owner_key("ux0:user/00/savedata/ABCD00001"), "ux0:user/00/savedata/ABCD00001");
+        assert_eq!(owner_key("ux0:user/00/savedata/ABCD00001/x.bin"), "ux0:user/00/savedata/ABCD00001");
+        assert_eq!(owner_key("ux0:pspemu/ISO/game.iso"), "ux0:pspemu/ISO/game.iso");
+        assert_eq!(owner_key("ux0:x"), "ux0:x");
+        assert_eq!(owner_key("nodevice"), "nodevice");
+    }
+
+    /// The cache gives every path the same owner as asking each time, and
+    /// asks once per key.
+    #[test]
+    fn cached_owners_match_and_ask_once_per_folder() {
+        let (tree, titles) = big_card();
+        let rules = Rules::builtin();
+        let asked = std::cell::Cell::new(0usize);
+        let mut cached = cached_owner(|p: &str| {
+            asked.set(asked.get() + 1);
+            owner_name(p, &titles, &rules)
+        });
+        let mut keys = std::collections::HashSet::new();
+        for id in 0..tree.len() as NodeId {
+            if tree.node(id).kind != NodeKind::File {
+                continue;
+            }
+            let path = tree.path(id);
+            if id % 97 == 0 {
+                assert_eq!(cached(&path), owner_name(&path, &titles, &rules), "{path}");
+            } else {
+                cached(&path);
+            }
+            keys.insert(owner_key(&path).to_string());
+        }
+        assert!(asked.get() <= keys.len(), "asked {} times for {} keys", asked.get(), keys.len());
+        assert!(keys.len() < 1000, "{} keys for a 126k-file card", keys.len());
     }
 }

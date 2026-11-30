@@ -903,10 +903,14 @@ fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
     let rules = Rules::builtin();
     let titles: Vec<_> = copies.iter().map(|(t, _)| ownership::read_titles(t, &mut read_unless_on_usb)).collect();
     log!("export: titles read at {} ms", started.elapsed().as_millis());
-    let owner = |path: &str| {
+    // One owner lookup per folder, not per file: a data folder's owner is
+    // a fuzzy match against every title, which took the CSV 135 s.
+    let mut owner = ownership::cached_owner(|path: &str| {
         titles.iter().map(|t| ownership::owner_name(path, t, &rules)).find(|n| !n.is_empty()).unwrap_or_default()
-    };
-    let csv = report::csv(&list, Metric::Allocated, &owner);
+    });
+    // A short sleep every PACE_ROWS rows hands the CPU to the system's own
+    // threads, such as the network, however long the report takes.
+    let csv = report::csv_paced(&list, Metric::Allocated, &mut owner, &mut || thread::sleep(Duration::from_millis(1)));
     log!("export: {} bytes of CSV at {} ms", csv.len(), started.elapsed().as_millis());
     let base = format!("{REPORTS_DIR}/{date}");
     let written = std::fs::create_dir_all(REPORTS_DIR)

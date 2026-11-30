@@ -431,4 +431,38 @@ mod tests {
         assert!(valid(&read(&mut Disk, &path, &valid).unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A report of 16 MB goes to the card as one write of the whole file,
+    /// plus the renames: never a write per row.
+    #[test]
+    fn a_large_file_is_one_write() {
+        #[derive(Default)]
+        struct Counting {
+            card: Card,
+            writes: usize,
+        }
+        impl Fs for Counting {
+            fn write_synced(&mut self, path: &str, bytes: &[u8]) -> io::Result<()> {
+                self.writes += 1;
+                self.card.write_synced(path, bytes)
+            }
+            fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
+                self.card.read(path)
+            }
+            fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+                self.card.rename(from, to)
+            }
+            fn remove(&mut self, path: &str) -> io::Result<()> {
+                self.card.remove(path)
+            }
+            fn exists(&mut self, path: &str) -> bool {
+                self.card.exists(path)
+            }
+        }
+        let mut fs = Counting::default();
+        let csv = vec![b'x'; 16 << 20];
+        write(&mut fs, "ux0:data/VitDirStat/reports/2026-11-30.csv", &csv).unwrap();
+        write(&mut fs, "ux0:data/VitDirStat/reports/2026-11-30.csv", &csv).unwrap();
+        assert_eq!(fs.writes, 2, "one write per report save");
+    }
 }
