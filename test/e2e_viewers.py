@@ -228,22 +228,34 @@ def has_file(cards, pattern):
     return any(re.search(pattern, c.name(i), re.I) and not c.is_dir(i) for c in cards.values() for i in range(len(c)))
 
 
+# VitaCompanion runs at most 32 commands per line and rejects a longer
+# chain whole, answering "Error: Too many chained commands." with a zero
+# exit. A press is four commands, so a chain holds eight.
+CHAIN_PRESSES = 32 // 4
+LINE_TIMEOUT = 30
+
+
 def burst(s, h, log, button, n):
     """`n` presses of `button` in quick runs, the way a person taps
     through a list, then their state lines read with one log pull a
     second."""
     seen = []
     while n > 0:
-        k = min(n, 20)
+        k = min(n, CHAIN_PRESSES)
         chain = ";".join(f"press {button};wait {h.rng.randint(45, 70)}ms;release {button};wait {h.rng.randint(70, 110)}ms" for _ in range(k))
-        vita("cmd", chain)
+        reply = vita("cmd", chain)
+        if "Error" in (reply or ""):
+            raise SystemExit(f"VitaCompanion refused {k} presses of {button}: {reply.strip()}")
         h.sent += k
         n -= k
-        seen += wait_lines(s, log, k)
+        got = wait_lines(s, log, k, LINE_TIMEOUT)
+        if len(got) < k:
+            print(f"  note  the app answered {len(got)} of {k} presses of {button} within {LINE_TIMEOUT} s")
+        seen += got
     return seen
 
 
-def wait_lines(s, log, n, timeout=30):
+def wait_lines(s, log, n, timeout=LINE_TIMEOUT):
     """Reads `n` new state lines, polling the log once a second."""
     deadline = time.monotonic() + timeout
     lines = []
@@ -272,7 +284,8 @@ def skip_or_fail(s, path, what):
     if path is None:
         print(f"  skip  the card has no {what}")
     else:
-        s.fail(f"reach a {what}", "the card has one, but the walk didn't get to it")
+        article = "an" if what[:1].lower() in "aeiou" else "a"
+        s.fail(f"reach {article} {what}","the card has one, but the walk didn't get to it")
 
 
 def to_tab(s, h, log, dev):

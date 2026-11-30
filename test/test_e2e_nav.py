@@ -327,6 +327,26 @@ class CardLog:
         return ev.fields(self.app.lines[-1])
 
 
+def companion(app, sent=None):
+    """VitaCompanion's command port: a line of more than 32 commands is
+    refused whole, with an error reply and a zero exit."""
+
+    def vita(*args, check=True):
+        if args[0] != "cmd":
+            return ""
+        parts = [p for p in args[1].split(";") if p.strip()]
+        if sent is not None:
+            sent.append(len(parts))
+        if len(parts) > 32:
+            return "Error: Too many chained commands."
+        for part in parts:
+            if part.startswith("press "):
+                app.press(part.split()[1])
+        return "Input pressed."
+
+    return vita
+
+
 class ReachTests(unittest.TestCase):
     def setUp(self):
         self.saved = ev.vita
@@ -339,15 +359,7 @@ class ReachTests(unittest.TestCase):
         h, log, s = CardHuman(app), CardLog(app), FakeSuite()
         s.state = app.state()
 
-        def vita(*args, check=True):
-            # A burst of presses sent as one command.
-            if args[0] == "cmd":
-                for part in args[1].split(";"):
-                    if part.startswith("press "):
-                        app.press(part.split()[1])
-            return ""
-
-        ev.vita = vita
+        ev.vita = companion(app)
         return app, s, h, log
 
     def test_reach_drives_to_a_deep_file_through_largest_lists(self):
@@ -366,6 +378,60 @@ class ReachTests(unittest.TestCase):
         self.assertEqual(app.tab, "ur0")
         self.assertTrue(ev.home(s, h, log), "and home goes back to ux0")
         self.assertEqual(app.tab, "ux0")
+
+    def test_a_long_run_goes_in_chains_the_companion_takes(self):
+        # Run 9: follow's first run down a Largest list went as one chain of
+        # up to 20 presses, which VitaCompanion refused whole while the suite
+        # counted every press.
+        cards = {"ux0": card([(f"ux0:data/f{i:02}.bin", 1000 - i) for i in range(30)])}
+        app, s, h, log = self.rig(cards)
+        lengths = []
+        ev.vita = companion(app, lengths)
+        h.press("triangle")
+        log.next_state()
+        ev.burst(s, h, log, "down", 20)
+        self.assertTrue(lengths and max(lengths) <= 32, lengths)
+        self.assertEqual(h.sent, len(app.lines), "every press counted reached the app")
+        self.assertEqual(s.state["selected"], app.card.path(app.rows[20]))
+
+    def test_reach_far_down_a_list(self):
+        files = [(f"ux0:data/f{i:02}.bin", 1000 - i) for i in range(30)] + [("ux0:data/z.zip", 900)]
+        cards = {"ux0": card(files)}
+        app, s, h, log = self.rig(cards)
+        self.assertEqual(ev.reach(s, h, log, cards, r"\.zip$"), "ux0:data/z.zip")
+        self.assertEqual(h.sent, len(app.lines))
+
+    def test_a_refused_chain_stops_the_run(self):
+        cards = {"ux0": card(UX0)}
+        app, s, h, log = self.rig(cards)
+        ev.vita = lambda *a, check=True: "Error: Too many chained commands."
+        with self.assertRaises(SystemExit):
+            ev.burst(s, h, log, "down", 3)
+        self.assertEqual(h.sent, 0, "nothing counted for presses that never ran")
+
+    def test_a_short_answer_is_noted(self):
+        import contextlib
+        import io
+        cards = {"ux0": card(UX0)}
+        app, s, h, log = self.rig(cards)
+        # The app sees only the first press of each chain.
+        ev.vita = lambda *a, check=True: app.press("down") or "Input pressed."
+        saved, ev.LINE_TIMEOUT = ev.LINE_TIMEOUT, 1
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                got = ev.burst(s, h, log, "down", 3)
+        finally:
+            ev.LINE_TIMEOUT = saved
+        self.assertEqual(len(got), 1)
+        self.assertIn("the app answered 1 of 3 presses of down", out.getvalue())
+
+    def test_reach_an_archive_reads_right(self):
+        s = FakeSuite()
+        ev.skip_or_fail(s, False, "archive")
+        ev.skip_or_fail(s, False, "VPK")
+        self.assertIn("reach an archive", str(s.failed[0]))
+        self.assertIn("reach a VPK", str(s.failed[1]))
 
     def test_no_such_file_is_none_and_skips(self):
         cards = {"ux0": card(UX0)}
@@ -410,7 +476,7 @@ class LiveStateTests(unittest.TestCase):
         app = CardApp(live)
         h, log, s = CardHuman(app), CardLog(app), FakeSuite()
         s.state = app.state()
-        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        ev.vita = companion(app)
         path = ev.reach(s, h, log, stale, r"theme\.ogg$")
         self.assertEqual(path, "ux0:data/port/theme.ogg")
         self.assertEqual(s.state["selected"], path)
@@ -423,7 +489,7 @@ class LiveStateTests(unittest.TestCase):
         app = CardApp({"ux0": card([p for p in UX0 if "theme" not in p[0]])})
         h, log, s = CardHuman(app), CardLog(app), FakeSuite()
         s.state = app.state()
-        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        ev.vita = companion(app)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertFalse(ev.reach(s, h, log, cards, r"theme\.ogg$"))
@@ -473,7 +539,7 @@ class ArchiveSectionTests(unittest.TestCase):
         app = CardApp(cards)
         h, log, s = CardHuman(app), CardLog(app), FakeSuite()
         s.state = app.state()
-        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        ev.vita = companion(app)
         path = ev.reach(s, h, log, cards, ea.VPK, skip=None)
         self.assertEqual(path, "ux0:vpk/tool.vpk")
 
