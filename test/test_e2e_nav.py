@@ -114,26 +114,277 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(h.sent, 0)
 
 
-class ArchiveSectionTests(unittest.TestCase):
+# A made-up card, written in the scan cache's own format.
+
+import struct  # noqa: E402
+
+FILE, DIR, UNSCANNED = 1, 0, 2
+
+
+def cache_bytes(entries):
+    """A version 2 scan cache for `entries`: (path, size) pairs, where a
+    path ending in "/" is a folder. Folders get the sum of what's below."""
+    names = ""
+    nodes = []  # [size, parent, first_child, next_sibling, name_off, name_len, kind]
+    index = {}
+
+    def add(path, parent, name, kind, size):
+        nonlocal names
+        i = len(nodes)
+        nodes.append([size, parent, ev.NO_NODE, ev.NO_NODE, len(names), len(name.encode()), kind])
+        names += name
+        if parent != ev.NO_NODE:
+            # Append as the last child, keeping scan order.
+            c = nodes[parent][2]
+            if c == ev.NO_NODE:
+                nodes[parent][2] = i
+            else:
+                while nodes[c][3] != ev.NO_NODE:
+                    c = nodes[c][3]
+                nodes[c][3] = i
+        index[path] = i
+        return i
+
+    root_name = entries[0][0].split(":")[0] + ":"
+    add(root_name, ev.NO_NODE, root_name, DIR, 0)
+    for path, size in entries:
+        is_dir = path.endswith("/")
+        rest = path.rstrip("/").split(":", 1)[1]
+        parts = rest.split("/")
+        parent = index[root_name]
+        built = root_name
+        for k, part in enumerate(parts):
+            built = built + part if built.endswith(":") else f"{built}/{part}"
+            last = k == len(parts) - 1
+            if built not in index:
+                add(built, parent, part, DIR if (is_dir or not last) else FILE, 0 if (is_dir or not last) else size)
+            parent = index[built]
+    # Folder sizes: the sum below them, as the app keeps them.
+    for i in reversed(range(len(nodes))):
+        if nodes[i][1] != ev.NO_NODE:
+            nodes[nodes[i][1]][0] += nodes[i][0]
+    out = b"VDSC" + struct.pack("<H", 2) + struct.pack("<QQQQ", 1 << 30, 1 << 29, 0, 32768)
+    out += struct.pack("<III", ev.NO_NODE, len(nodes), len(names.encode())) + names.encode()
+    for size, parent, first, nxt, off, nlen, kind in nodes:
+        out += struct.pack("<QQIIIIIHBBB", size, size, parent, first, nxt, 0, off, nlen, kind, 0, 0)
+    return out + b"\0" * 8
+
+
+def card(entries):
+    return ev.parse_cache(cache_bytes(entries))
+
+
+UX0 = [
+    ("ux0:app/BIGG00001/game.dat", 900),
+    ("ux0:app/BIGG00001/more.dat", 800),
+    ("ux0:app/PCSE00001/sce_sys/notes.txt", 5),
+    ("ux0:data/port/assets.pak", 700),
+    ("ux0:data/port/readme.txt", 3),
+    ("ux0:data/port/theme.ogg", 40),
+    ("ux0:music/tiny.mp3", 2),
+    ("ux0:vpk/tool.vpk", 60),
+    ("ux0:empty.txt", 0),
+]
+
+
+class CacheTests(unittest.TestCase):
+    def test_parse_reads_paths_sizes_and_kinds(self):
+        c = card(UX0)
+        paths = {c.path(i): i for i in range(len(c))}
+        self.assertIn("ux0:app/BIGG00001/game.dat", paths)
+        self.assertEqual(c.measure(paths["ux0:data/port/readme.txt"]), 3)
+        self.assertTrue(c.is_dir(paths["ux0:data"]))
+        self.assertEqual(c.measure(0), sum(size for _, size in UX0))
+        self.assertEqual(c.path(0), "ux0:")
+        self.assertIsNone(ev.parse_cache(b"VDSC\x01\x00" + b"\0" * 60), "another version is refused")
+        self.assertIsNone(ev.parse_cache(b"junk"))
+
+    def test_largest_matches_the_app_order(self):
+        c = card(UX0)
+        rows = [c.path(i) for i in ev.largest(c, 0)]
+        self.assertEqual(rows[:4], ["ux0:app", "ux0:app/BIGG00001", "ux0:app/BIGG00001/game.dat", "ux0:app/BIGG00001/more.dat"])
+        self.assertNotIn("ux0:empty.txt", rows, "size 0 is left out")
+        self.assertEqual(len(ev.largest(c, 0, limit=3)), 3)
+        sizes = [c.measure(i) for i in ev.largest(c, 0)]
+        self.assertEqual(sizes, sorted(sizes, reverse=True))
+
+
+class PlannerTests(unittest.TestCase):
+    def test_a_route_jumps_to_the_deepest_node_a_list_shows(self):
+        c = card(UX0)
+        p = ev.Planner(c)
+        target = next(i for i in range(len(c)) if c.path(i) == "ux0:data/port/readme.txt")
+        steps = p.route(target)
+        # The whole card fits in one list, so the file is one jump away.
+        self.assertEqual([c.path(n) for n, _ in steps], ["ux0:data/port/readme.txt"])
+
+    def test_a_short_list_takes_folders_one_at_a_time(self):
+        c = card(UX0)
+        # ux0:'s top five end at ux0:data; the file is only in ux0:data's own list.
+        p = ev.Planner(c, limit=5)
+        target = next(i for i in range(len(c)) if c.path(i) == "ux0:data/port/readme.txt")
+        steps = p.route(target)
+        self.assertEqual([c.path(n) for n, _ in steps], ["ux0:data", "ux0:data/port/readme.txt"])
+        for node, rank in steps:
+            self.assertLess(rank, 5)
+
+    def test_a_file_past_every_list_has_no_route(self):
+        c = card(UX0)
+        p = ev.Planner(c, limit=1)
+        target = next(i for i in range(len(c)) if c.path(i) == "ux0:music/tiny.mp3")
+        self.assertIsNone(p.route(target))
+
+    def test_plan_skips_encrypted_retail_files_and_picks_the_cheapest(self):
+        cards = {"ux0": card(UX0)}
+        dev, p, target, steps = ev.plan(cards, ev.TEXT)
+        self.assertEqual(p.card.path(target), "ux0:data/port/readme.txt", "PCSE00001's file is encrypted")
+        self.assertIsNone(ev.plan(cards, r"\.flac$"))
+        self.assertFalse(ev.has_file(cards, r"\.flac$"))
+        self.assertTrue(ev.has_file(cards, ev.AUDIO))
+
+    def test_plan_looks_at_every_device(self):
+        cards = {"ux0": card(UX0), "ur0": card([("ur0:tai/config.txt", 1), ("ur0:temp/x.bin", 9)])}
+        found = ev.plan({"ux0": card(UX0[:2]), "ur0": cards["ur0"]}, ev.TEXT)
+        self.assertEqual(found[0], "ur0")
+
+
+class CardApp:
+    """A fake VitDirStat over made-up cards: tabs, the map, Largest lists
+    and × into folders, with the trace lines the real app writes."""
+
+    def __init__(self, cards):
+        self.cards = cards
+        self.tabs = [d for d in ev.TABS if d in cards]
+        self.tab = self.tabs[0]
+        self.view = 0
+        self.mode = "Map"
+        self.selected = None
+        self.row = 0
+        self.rows = []
+        self.lines = []
+
+    @property
+    def card(self):
+        return self.cards[self.tab]
+
+    def state(self):
+        c = self.card
+        sel = self.rows[self.row] if self.mode == "Largest" and self.rows else self.selected
+        return {
+            "tab": self.tab, "view": c.path(self.view), "mode": self.mode,
+            "selected": c.path(sel) if sel is not None else "", "menu": "closed", "focus": "Main", "ops": "none",
+        }
+
+    def press(self, b):
+        c = self.card
+        if b in ("r", "l") and self.mode == "Map":
+            k = self.tabs.index(self.tab) + (1 if b == "r" else -1)
+            self.tab = self.tabs[max(0, min(len(self.tabs) - 1, k))]
+            self.view, self.selected = 0, None
+        elif b == "triangle":
+            if self.mode == "Map":
+                self.mode = "Largest"
+                self.rows = ev.largest(c, self.view)
+                keep = self.selected
+                self.row = self.rows.index(keep) if keep in self.rows else 0
+            else:
+                self.mode = "Map"
+        elif self.mode == "Largest" and b in ("down", "up"):
+            self.row = max(0, min(len(self.rows) - 1, self.row + (1 if b == "down" else -1)))
+        elif self.mode == "Largest" and b == "cross":
+            n = self.rows[self.row]
+            if c.is_dir(n):
+                self.view, self.mode, self.selected = n, "Map", None
+        elif b == "circle" and self.mode == "Map" and self.view != 0:
+            self.selected, self.view = self.view, c.parent(self.view)
+        st = self.state()
+        self.lines.append("[ 0.000] ui: " + " ".join(f'{k}="{v}"' for k, v in st.items()))
+
+
+class CardHuman:
+    def __init__(self, app):
+        import random
+        self.app, self.sent, self.rng = app, 0, random.Random(7)
+
+    def press(self, b):
+        self.app.press(b)
+        self.sent += 1
+
+
+class CardLog:
+    def __init__(self, app):
+        self.app, self.seen = app, 0
+
+    def lines(self):
+        return list(self.app.lines)
+
+    def next_state(self, n=1):
+        self.seen = len(self.app.lines)
+        return ev.fields(self.app.lines[-1])
+
+
+class ReachTests(unittest.TestCase):
     def setUp(self):
-        self.saved = (ea.find, ea.ls, ev.goto)
+        self.saved = ev.vita
 
     def tearDown(self):
-        ea.find, ea.ls, ev.goto = self.saved
+        ev.vita = self.saved
 
-    def test_an_unreachable_vpk_is_a_skip_and_the_app_ends_on_the_map(self):
+    def rig(self, cards):
+        app = CardApp(cards)
+        h, log, s = CardHuman(app), CardLog(app), FakeSuite()
+        s.state = app.state()
+
+        def vita(*args, check=True):
+            # A burst of presses sent as one command.
+            if args[0] == "cmd":
+                for part in args[1].split(";"):
+                    if part.startswith("press "):
+                        app.press(part.split()[1])
+            return ""
+
+        ev.vita = vita
+        return app, s, h, log
+
+    def test_reach_drives_to_a_deep_file_through_largest_lists(self):
+        cards = {"ux0": card(UX0)}
+        app, s, h, log = self.rig(cards)
+        path = ev.reach(s, h, log, cards, ev.AUDIO)
+        self.assertEqual(path, s.state["selected"])
+        self.assertRegex(path, r"\.(ogg|mp3)$")
+        self.assertEqual(app.mode, "Largest")
+
+    def test_reach_switches_device_tabs(self):
+        cards = {"ux0": card(UX0[:2]), "ur0": card([("ur0:tai/config.txt", 1), ("ur0:temp/x.bin", 9)])}
+        app, s, h, log = self.rig(cards)
+        path = ev.reach(s, h, log, cards, ev.TEXT)
+        self.assertEqual(path, "ur0:tai/config.txt")
+        self.assertEqual(app.tab, "ur0")
+        self.assertTrue(ev.home(s, h, log), "and home goes back to ux0")
+        self.assertEqual(app.tab, "ux0")
+
+    def test_no_such_file_is_none_and_skips(self):
+        cards = {"ux0": card(UX0)}
+        app, s, h, log = self.rig(cards)
+        self.assertIsNone(ev.reach(s, h, log, cards, r"\.flac$"))
+        self.assertEqual(h.sent, 0, "nothing pressed for a file the card lacks")
+        ev.skip_or_fail(s, None, "FLAC file")
+        self.assertEqual(s.failed, [])
+        ev.skip_or_fail(s, False, "FLAC file")
+        self.assertEqual(len(s.failed), 1)
+
+
+class ArchiveSectionTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ev.fetch_cards, ea.ls, ev.vita)
+
+    def tearDown(self):
+        ev.fetch_cards, ea.ls, ev.vita = self.saved
+
+    def test_a_card_without_archives_skips_and_ends_on_the_map(self):
         app, s, h, log = rig()
-        ea.find = lambda pattern: "ux0:vpk/made-up.vpk" if "vpk" in pattern else None
-        ea.ls = lambda folder: ["-rw-r--r-- 1 vita vita 10 Nov 29 09:00 made-up.vpk"]
-
-        def lost(s2, h2, log2, path):
-            # The walk gave up deep in a list, the way the combined run did.
-            for b in ("triangle",):
-                h2.press(b)
-            s2.state = log2.next_state()
-            return False
-
-        ev.goto = lost
+        ev.fetch_cards = lambda: {"ux0": card([("ux0:data/a.bin", 5)])}
+        ea.ls = lambda folder: []
         log.lines = lambda: []
         ea.section(s, h, log)
         self.assertEqual(s.failed, [])
@@ -141,17 +392,19 @@ class ArchiveSectionTests(unittest.TestCase):
 
     def test_the_app_ends_on_the_map_even_when_the_section_raises(self):
         app, s, h, log = rig(mode="Largest")
-        ea.find = lambda pattern: (_ for _ in ()).throw(RuntimeError("the card went away"))
+        ev.fetch_cards = lambda: (_ for _ in ()).throw(RuntimeError("the card went away"))
         with self.assertRaises(RuntimeError):
             ea.section(s, h, log)
         self.assertEqual((app.st["view"], app.st["mode"]), ("ux0:", "Map"))
 
-    def test_nothing_to_test_is_a_skip(self):
-        app, s, h, log = rig()
-        ea.find = lambda pattern: None
-        ea.section(s, h, log)
-        self.assertEqual(s.failed, [])
-        self.assertEqual(h.sent, 0)
+    def test_a_vpk_is_reached_and_its_install_confirm_opens(self):
+        cards = {"ux0": card(UX0)}
+        app = CardApp(cards)
+        h, log, s = CardHuman(app), CardLog(app), FakeSuite()
+        s.state = app.state()
+        ev.vita = lambda *a, check=True: "" if a[0] != "cmd" else [app.press(p.split()[1]) for p in a[1].split(";") if p.startswith("press ")] and ""
+        path = ev.reach(s, h, log, cards, ea.VPK, skip=None)
+        self.assertEqual(path, "ux0:vpk/tool.vpk")
 
 
 if __name__ == "__main__":

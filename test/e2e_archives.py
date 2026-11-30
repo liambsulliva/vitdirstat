@@ -8,8 +8,10 @@ real effects are proven by host tests in a temporary folder
 folder and the app's staging folder before and after to show nothing
 changed.
 
-The archives and the VPK are files already on the card, found at run time
-in a few usual folders. Their names are never written into the repo.
+The archive and the VPK are files already on the card, found in the app's
+own scan cache (read once over FTP) and reached through the device tabs
+and Largest lists. A kind the card has none of is skipped. Their names are
+never written into the repo.
 
 Runs on its own (python3 test/e2e_archives.py) or as a section of
 test/e2e.py.
@@ -27,27 +29,10 @@ import e2e_viewers as ev  # noqa: E402
 from e2e import vita  # noqa: E402
 
 STAGING = "ux0:data/VitDirStat/staging"
-PLACES = ["ux0:vpk", "ux0:downloads", "ux0:data", "ux0:"]
 
 
 def ls(folder):
     return [l for l in vita("ls", folder, check=False).splitlines() if l.strip() and not l.startswith("vita:")]
-
-
-def find(pattern):
-    """The largest file in the usual folders whose name matches `pattern`:
-    a bigger file sits in a bigger tile, which the map walk reaches."""
-    best = None
-    for folder in PLACES:
-        for line in ls(folder):
-            parts = line.split()
-            if line.startswith("d") or len(parts) < 5 or not re.search(pattern, parts[-1], re.I):
-                continue
-            size = int(parts[4]) if parts[4].isdigit() else 0
-            path = f"{folder}{parts[-1]}" if folder.endswith(":") else f"{folder}/{parts[-1]}"
-            if best is None or size > best[0]:
-                best = (size, path)
-    return best[1] if best else None
 
 
 def to_row(s, h, log, row):
@@ -74,16 +59,23 @@ def section(s, h, log):
             s.fail("the app is back on the map at ux0:", f"view={s.state.get('view')} mode={s.state.get('mode')}")
 
 
-def _section(s, h, log):
-    archive = find(r"\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2)$")
-    vpk = find(r"\.vpk$")
-    if not archive and not vpk:
-        print("  skip  no archive or VPK in the usual folders")
-        return
-    watched = sorted({p.rsplit("/", 1)[0] if "/" in p else p.split(":")[0] + ":" for p in (archive, vpk) if p})
-    before = {f: ls(f) for f in watched + [STAGING]}
+ARCHIVE = r"\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2)$"
+VPK = r"\.vpk$"
 
-    if archive and ev.goto(s, h, log, archive):
+
+def folder_of(path):
+    return path.rsplit("/", 1)[0] if "/" in path else path.split(":")[0] + ":"
+
+
+def _section(s, h, log):
+    cards = ev.fetch_cards()
+    watched = [STAGING]
+    before = {f: ls(f) for f in watched}
+
+    archive = ev.reach(s, h, log, cards, ARCHIVE, skip=None)
+    if archive:
+        watched.append(folder_of(archive))
+        before[folder_of(archive)] = ls(folder_of(archive))
         s.step("START then ○ changes its mind", lambda: [h.press("start"), h.press("circle")], menu="closed", confirm=None)
         if to_row(s, h, log, "ExtractHere"):
             s.step("× opens the Extract here confirm", lambda: h.press("cross"), menu="closed",
@@ -100,11 +92,13 @@ def _section(s, h, log):
             s.step("○ backs out", lambda: h.press("circle"), ops="none")
         else:
             s.fail("the menu offers Extract to", s.state.get("menu"))
-    elif archive:
-        print("  skip  skipped: no archive in Largest or on the map")
-        ev.home(s, h, log)
+    else:
+        ev.skip_or_fail(s, archive, "archive")
 
-    if vpk and ev.goto(s, h, log, vpk):
+    vpk = ev.reach(s, h, log, cards, VPK, skip=None)
+    if vpk:
+        watched.append(folder_of(vpk))
+        before.setdefault(folder_of(vpk), ls(folder_of(vpk)))
         if to_row(s, h, log, "Install"):
             s.step("× opens the Install confirm", lambda: h.press("cross"), menu="closed",
                    confirm=lambda v: (v or "").startswith("Install:"))
@@ -112,10 +106,10 @@ def _section(s, h, log):
             s.step("a tap outside the panel cancels it", lambda: h.tap(20, 20), confirm=None)
         else:
             s.fail("the menu offers Install", s.state.get("menu"))
-    elif vpk:
-        print("  skip  skipped: no VPK in Largest or on the map")
+    else:
+        ev.skip_or_fail(s, vpk, "VPK")
 
-    after = {f: ls(f) for f in watched + [STAGING]}
+    after = {f: ls(f) for f in before}
     s.check("nothing on the card changed", after == before, "a listing changed")
     lines = log.lines()
     s.check("no job started", not any(re.search(r"(Extract|Install) job \d+ ended", l) for l in lines), "a job ran")

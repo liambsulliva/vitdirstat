@@ -7,10 +7,12 @@ scrolling, paging, zooming, pausing, backing out of the menu and changing
 its mind. The viewers only read, so nothing on the card changes; the
 suite lists the app's data folder before and after to show it.
 
-The files it opens are VitDirStat's own log and cache, the param.sfo of
-the first installed app, and, when the card has them, the first
-screenshot under ux0:picture and the first track under ux0:music. Their
-names are looked up at run time and never written into the repo.
+It opens the largest app's param.sfo and a binary file in it, then a text
+file, a picture and a sound found in the app's own scan cache (read once
+over FTP) and reached the way a person would: the device tabs, Largest
+lists and × into folders. A kind the card has none of is skipped. File
+names are looked up at run time and never written into the repo. The log
+is read at most once a second.
 
 Runs on its own (python3 test/e2e_viewers.py) or as a section of
 test/e2e.py.
@@ -18,9 +20,13 @@ test/e2e.py.
 Usage: python3 test/e2e_viewers.py [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
 """
 
+import heapq
 import os
 import re
+import struct
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
@@ -28,6 +34,286 @@ from e2e import vita  # noqa: E402
 
 DATA = "ux0:data/VitDirStat"
 MAX_ROWS = 48
+# The app's Largest list keeps this many rows (app.rs LARGEST_ROWS).
+LARGEST_ROWS = 300
+# Devices in tab order, as the header lists them.
+TABS = ["ux0", "uma0", "imc0", "xmc0", "grw0", "ur0"]
+# Retail apps keep their files encrypted on the card, so a picture or text
+# file there opens in hex, not in its own viewer.
+ENCRYPTED = re.compile(r"^\w+:(app|patch|addcont)/(PCS[A-H]\d{5}|V[CL](JS|JM|AS)\d{5})(/|$)")
+TEXT = r"\.(txt|xml|ini|cfg|json|lua|md|log|csv|yml|yaml)$"
+IMAGE = r"\.(png|jpe?g|bmp)$"
+AUDIO = r"\.(mp3|ogg|flac|wav|m4a)$"
+
+
+# The card as the app scanned it: its own cache, read once over FTP.
+
+
+class Card:
+    """A scan cache (crates/vitdirstat-core/src/snapshot.rs, version 2):
+    the same tree, ids and sizes the app shows."""
+
+    def __init__(self, names, nodes):
+        self.names = names
+        # Per node: (size, allocated, parent, first_child, next_sibling, name_offset, name_len, kind).
+        self.nodes = nodes
+        self._paths = {}
+
+    def __len__(self):
+        return len(self.nodes)
+
+    def name(self, i):
+        n = self.nodes[i]
+        return self.names[n[5]:n[5] + n[6]]
+
+    def parent(self, i):
+        p = self.nodes[i][2]
+        return None if p == NO_NODE else p
+
+    def children(self, i):
+        c = self.nodes[i][3]
+        while c != NO_NODE:
+            yield c
+            c = self.nodes[c][4]
+
+    def is_dir(self, i):
+        return self.nodes[i][7] == 0
+
+    def measure(self, i):
+        # The app's default metric: space on disk.
+        return self.nodes[i][1]
+
+    def path(self, i):
+        """As the app's trace prints it: `ux0:`, `ux0:app`, `ux0:app/X`."""
+        if i in self._paths:
+            return self._paths[i]
+        p = self.parent(i)
+        if p is None:
+            out = self.name(i)
+        else:
+            base = self.path(p)
+            out = base + self.name(i) if base.endswith(":") else f"{base}/{self.name(i)}"
+        self._paths[i] = out
+        return out
+
+
+NO_NODE = 0xFFFFFFFF
+
+
+def parse_cache(data):
+    """A Card from a cache file's bytes, or None if it isn't one."""
+    if len(data) < 50 or data[:4] != b"VDSC" or struct.unpack_from("<H", data, 4)[0] != 2:
+        return None
+    at = 6 + 8 * 4
+    _unscanned, count, names_len = struct.unpack_from("<III", data, at)
+    at += 12
+    names = data[at:at + names_len].decode("utf-8", "replace")
+    at += names_len
+    record = struct.Struct("<QQIIIIIHBBB")
+    if at + count * record.size > len(data):
+        return None
+    nodes = []
+    for _ in range(count):
+        size, alloc, parent, first, nxt, _files, off, nlen, kind, _flags, _cls = record.unpack_from(data, at)
+        nodes.append((size, alloc, parent, first, nxt, off, nlen, kind))
+        at += record.size
+    return Card(names, nodes)
+
+
+def fetch_cards():
+    """Each device's cache, one FTP get per file, read-only."""
+    cards = {}
+    folder = tempfile.mkdtemp(prefix="vitdirstat-cards-")
+    for dev in TABS:
+        local = os.path.join(folder, f"{dev}.bin")
+        if vita("get", f"{DATA}/cache-{dev}.bin", local, check=False) is None or not os.path.exists(local):
+            continue
+        with open(local, "rb") as f:
+            card = parse_cache(f.read())
+        if card:
+            cards[dev] = card
+    return cards
+
+
+def largest(card, view, limit=LARGEST_ROWS):
+    """The app's Largest rows for `view`: every node below it, biggest
+    first, ties to the lower id, nothing of size 0 (app.rs largest)."""
+    sizes = []
+    stack = list(card.children(view))
+    while stack:
+        i = stack.pop()
+        size = card.measure(i)
+        if card.nodes[i][7] == 2 or size == 0:
+            continue
+        sizes.append((-size, i))
+        stack.extend(card.children(i))
+    return [i for _, i in heapq.nsmallest(limit, sizes)]
+
+
+class Planner:
+    """Finds files the app can reach from a device's root with Largest
+    lists alone: at each step, the deepest folder on the way (or the file
+    itself) that a view's list shows, then × into it."""
+
+    def __init__(self, card, limit=LARGEST_ROWS):
+        self.card, self.limit = card, limit
+        # The device's root folder is the tree's first node.
+        self.root = 0
+        self._rows = {}
+
+    def rows(self, view):
+        if view not in self._rows:
+            ranks = largest(self.card, view, self.limit)
+            self._rows[view] = (ranks, {n: r for r, n in enumerate(ranks)})
+        return self._rows[view]
+
+    def route(self, target):
+        """[(node, rank in its view's list), ...] ending at `target`, or
+        None when some step is past the list's last row."""
+        chain = []
+        i = target
+        while i is not None:
+            chain.append(i)
+            i = self.card.parent(i)
+        chain.reverse()
+        view, steps, at = chain[0], [], 0
+        while view != target:
+            _, rank = self.rows(view)
+            ahead = [(k, n) for k, n in enumerate(chain) if k > at and n in rank]
+            if not ahead:
+                return None
+            k, node = ahead[-1]
+            steps.append((node, rank[node]))
+            view, at = node, k
+        return steps
+
+    def best(self, pattern, skip=ENCRYPTED):
+        """The reachable file matching `pattern` with the fewest presses."""
+        found = None
+        for i in range(len(self.card)):
+            if self.card.is_dir(i) or self.card.measure(i) == 0 or not re.search(pattern, self.card.name(i), re.I):
+                continue
+            if skip and skip.search(self.card.path(i)):
+                continue
+            steps = self.route(i)
+            if steps is None:
+                continue
+            cost = sum(r for _, r in steps) + 4 * len(steps)
+            if found is None or cost < found[0]:
+                found = (cost, i, steps)
+        return found
+
+
+def plan(cards, pattern, skip=ENCRYPTED):
+    """(device, Planner, target, steps) for the cheapest reachable file on
+    any device, or None when no device has one."""
+    best = None
+    for dev, card in cards.items():
+        p = Planner(card)
+        found = p.best(pattern, skip)
+        if found and (best is None or found[0] < best[0]):
+            best = (found[0], dev, p, found[1], found[2])
+    return best and best[1:]
+
+
+def has_file(cards, pattern):
+    """Whether any device has a file matching `pattern` at all."""
+    return any(re.search(pattern, c.name(i), re.I) and not c.is_dir(i) for c in cards.values() for i in range(len(c)))
+
+
+def burst(s, h, log, button, n):
+    """`n` presses of `button` in quick runs, the way a person taps
+    through a list, then their state lines read with one log pull a
+    second."""
+    while n > 0:
+        k = min(n, 20)
+        chain = ";".join(f"press {button};wait {h.rng.randint(45, 70)}ms;release {button};wait {h.rng.randint(70, 110)}ms" for _ in range(k))
+        vita("cmd", chain)
+        h.sent += k
+        n -= k
+        wait_lines(s, log, k)
+
+
+def wait_lines(s, log, n, timeout=30):
+    """Reads `n` new state lines, polling the log once a second."""
+    deadline = time.monotonic() + timeout
+    lines = []
+    while time.monotonic() < deadline:
+        lines = ui_lines(log)
+        if len(lines) >= log.seen + n:
+            break
+        time.sleep(1)
+    new = [fields(l) for l in lines[log.seen:log.seen + n]]
+    log.seen += len(new)
+    if new:
+        s.state = new[-1]
+    return new
+
+
+def skip_or_fail(s, path, what):
+    """A skip when the card has no such file; a failure when it has one
+    the walk didn't reach."""
+    if path is None:
+        print(f"  skip  the card has no {what}")
+    else:
+        s.fail(f"reach a {what}", "the card has one, but the walk didn't get to it")
+
+
+def to_tab(s, h, log, dev):
+    """R or L until the header's device tab is `dev`."""
+    for _ in range(len(TABS) + 2):
+        tab = s.state.get("tab")
+        if tab == dev:
+            return True
+        here = TABS.index(tab) if tab in TABS else 0
+        h.press("r" if TABS.index(dev) > here else "l")
+        state(s, h, log)
+    return s.state.get("tab") == dev
+
+
+def follow(s, h, log, card, planner, steps):
+    """Drives the app along a planned route: △ into Largest, ↓ or ↑ to the
+    row, × into a folder; the last step leaves the file selected."""
+    view = planner.root
+    for k, (node, rank) in enumerate(steps):
+        if s.state.get("mode") != "Largest":
+            h.press("triangle")
+            state(s, h, log)
+        rows, index = planner.rows(view)
+        here = next((r for r, n in enumerate(rows) if card.path(n) == s.state.get("selected")), 0)
+        delta = rank - here
+        if delta:
+            burst(s, h, log, "down" if delta > 0 else "up", abs(delta))
+        target = card.path(node)
+        for _ in range(6):
+            if s.state.get("selected") == target:
+                break
+            # The model was off by a row or two: step and look.
+            here = next((r for r, n in enumerate(rows) if card.path(n) == s.state.get("selected")), here)
+            h.press("down" if rank > here else "up")
+            state(s, h, log)
+        if s.state.get("selected") != target:
+            return False
+        if k < len(steps) - 1:
+            h.press("cross")
+            if state(s, h, log).get("view") != target:
+                return False
+        view = node
+    return True
+
+
+def reach(s, h, log, cards, pattern, skip=ENCRYPTED):
+    """Selects a reachable file matching `pattern` in a Largest list.
+    Returns its path, None when the card has no such file, or False when
+    one exists but the app couldn't be driven to it."""
+    found = plan(cards, pattern, skip)
+    if not found:
+        return None if not has_file(cards, pattern) else False
+    dev, planner, target, steps = found
+    if not home(s, h, log) or not to_tab(s, h, log, dev):
+        return False
+    return planner.card.path(target) if follow(s, h, log, planner.card, planner, steps) else False
+
 
 
 def listing():
@@ -68,6 +354,10 @@ def home(s, h, log, tries=16):
             h.press("select")
         elif st.get("mode", "Map") != "Map":
             h.press("triangle")
+        elif st.get("view", "").count(":") and not st.get("view", "").endswith(":"):
+            h.press("circle")
+        elif st.get("tab", "ux0") != "ux0":
+            h.press("l")
         elif st.get("view") != "ux0:":
             h.press("circle")
         else:
@@ -105,16 +395,7 @@ def select_in_largest(s, h, log, target, run=8):
     for _ in range(MAX_ROWS // run):
         for _ in range(run):
             h.press("down")
-        lines = []
-        for _ in range(20):
-            lines = ui_lines(log)
-            if len(lines) >= log.seen + run:
-                break
-        new = [fields(l) for l in lines[log.seen:log.seen + run]]
-        log.seen += len(new)
-        if new:
-            s.state = new[-1]
-        seen = [f.get("selected") for f in new]
+        seen = [f.get("selected") for f in wait_lines(s, log, run)]
         if target in seen:
             for _ in range(len(seen) - 1 - seen.index(target)):
                 h.press("up")
@@ -133,16 +414,7 @@ def run_and_read(s, h, log, moves):
     with one log pull."""
     for m in moves:
         h.press(m)
-    lines = []
-    for _ in range(20):
-        lines = ui_lines(log)
-        if len(lines) >= log.seen + len(moves):
-            break
-    new = [fields(l) for l in lines[log.seen:log.seen + len(moves)]]
-    log.seen += len(new)
-    if new:
-        s.state = new[-1]
-    return [f.get("selected") for f in new]
+    return [f.get("selected") for f in wait_lines(s, log, len(moves))]
 
 
 def sweep_map(s, h, log, target, width=10, rows=10):
@@ -219,9 +491,6 @@ def open_from_menu(s, h, name, viewer_kind, row="Open"):
            viewer=lambda v: (v or "").startswith(f"{viewer_kind}:" if viewer_kind else "") and "loading" not in (v or ""))
 
 
-TEXT = r"\.(txt|xml|ini|cfg|json|lua|md|log|csv|yml|yaml)$"
-IMAGE = r"\.(png|jpe?g|bmp)$"
-AUDIO = r"\.(mp3|ogg|flac|wav|m4a)$"
 
 
 def find_in_largest(s, h, log, pattern, run=8):
@@ -290,8 +559,25 @@ def _section(s, h, log):
 
     s.step("× opens the app folder", lambda: h.press("cross"), view=app)
 
-    path = find_in_largest(s, h, log, TEXT)
+    # Hex: the biggest file that isn't text, a picture or a sound.
+    path = find_in_largest(s, h, log, r"[^/]\.(bin|dat|self|suprx|cpk|psarc|pak|arc|obb)$")
     if path:
+        open_from_menu(s, h, "a binary file", "Hex")
+        s.shot("viewer-hex")
+        s.step("↓ moves the cursor", lambda: h.press("down"), viewer=lambda v: "cursor=1" in (v or ""))
+        s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: re.search(r"cursor=\d{2}", v or "") is not None)
+        s.step("← and ↑ come back", lambda: [h.press("left"), h.press("up")], viewer=lambda v: "cursor=0" in (v or ""))
+        s.step("○ closes it", lambda: h.press("circle"), viewer=None)
+    else:
+        print("  skip  no binary file in the app's Largest rows")
+
+    # Text, a picture and a sound: found in the app's own scan cache, then
+    # reached through the device tabs and Largest lists.
+    cards = fetch_cards()
+
+    path = reach(s, h, log, cards, TEXT)
+    if path:
+        tab = s.state.get("tab")
         open_from_menu(s, h, "a text file", "Text")
         s.shot("viewer-text")
         s.step("↓ scrolls a line", lambda: h.press("down"), viewer=lambda v: (v or "").startswith("Text:"))
@@ -299,17 +585,16 @@ def _section(s, h, log):
         s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: "top=0" in (v or ""))
         s.step("a double tap on the lower half pages twice", lambda: [h.tap(480, 420), h.tap(480, 420)],
                viewer=lambda v: (v or "").startswith("Text:"))
-        s.step("L and R don't switch tabs under the viewer", lambda: [h.press("r"), h.press("l")], tab="ux0",
+        s.step("L and R don't switch tabs under the viewer", lambda: [h.press("r"), h.press("l")], tab=tab,
                viewer=lambda v: (v or "").startswith("Text:"))
         s.step("○ closes the viewer", lambda: h.press("circle"), viewer=None)
     else:
-        print("  skip  no text file in the app's Largest rows")
+        skip_or_fail(s, path, "text file")
 
-    to_top(s, h, log)
-    path = find_in_largest(s, h, log, IMAGE)
+    path = reach(s, h, log, cards, IMAGE)
     if path:
-        # The bytes pick the viewer: a picture a retail app keeps encrypted
-        # on the card opens in hex, which is right.
+        # The bytes pick the viewer, so a picture that isn't really one
+        # opens in hex, which is right.
         open_from_menu(s, h, "a picture", "")
         if s.state.get("viewer", "").startswith("Image:"):
             s.shot("viewer-image-fit")
@@ -322,10 +607,9 @@ def _section(s, h, log):
             print(f"  note  the picture's bytes aren't an image, so it opened as {s.state.get('viewer', '').split(':')[0]}")
         s.step("○ closes it", lambda: h.press("circle"), viewer=None)
     else:
-        print("  skip  no picture in the app's Largest rows")
+        skip_or_fail(s, path, "picture")
 
-    to_top(s, h, log)
-    path = find_in_largest(s, h, log, AUDIO)
+    path = reach(s, h, log, cards, AUDIO)
     if path:
         open_from_menu(s, h, "a sound", "Audio")
         s.shot("viewer-audio")
@@ -333,20 +617,7 @@ def _section(s, h, log):
         s.step("× plays again", lambda: h.press("cross"), viewer=lambda v: "playing=true" in (v or ""))
         s.step("○ stops and closes", lambda: h.press("circle"), viewer=None)
     else:
-        print("  skip  no sound in the app's Largest rows")
-
-    # Hex: the biggest file that isn't text, a picture or a sound.
-    to_top(s, h, log)
-    path = find_in_largest(s, h, log, r"[^/]\.(bin|dat|self|suprx|cpk|psarc|pak|arc|obb)$")
-    if path:
-        open_from_menu(s, h, "a binary file", "Hex")
-        s.shot("viewer-hex")
-        s.step("↓ moves the cursor", lambda: h.press("down"), viewer=lambda v: "cursor=1" in (v or ""))
-        s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: re.search(r"cursor=\d{2}", v or "") is not None)
-        s.step("← and ↑ come back", lambda: [h.press("left"), h.press("up")], viewer=lambda v: "cursor=0" in (v or ""))
-        s.step("○ closes it", lambda: h.press("circle"), viewer=None)
-    else:
-        print("  skip  no binary file in the app's Largest rows")
+        skip_or_fail(s, path, "sound")
 
     lines = log.lines()
     s.check("no viewer failed to open", not any("viewer: " in l and " failed: " in l for l in lines),
