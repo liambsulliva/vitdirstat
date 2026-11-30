@@ -888,6 +888,30 @@ mod tests {
     }
 
     #[test]
+    fn the_modals_fixed_lines_are_one_sentence_on_one_line() {
+        use vitdirstat_core::text::{self, META};
+        // Inside the 520 px panel and its 24 px padding.
+        const LINE_W: i32 = 520 - 2 - 2 * 24;
+        for line in [
+            "Stopped and removed the part already written.",
+            "Stopped before anything was installed.",
+            "The promoter refused it with error 0x80870004.",
+            "Replaces version 01.00 and keeps its saves.",
+            "ux0 doesn't have room for it.",
+            "uma0 doesn't have room for it.",
+            "ux0:user/00/savedata/PCSE00120, likely match, 62%",
+            "Closing the app…",
+            "Removing its files…",
+            "Updating LiveArea…",
+        ] {
+            let inner = line.trim_end_matches('.');
+            assert!(!inner.contains(". "), "{line:?} is more than one sentence");
+            let w = text::width(&mut crate::font::NoFont, line, META);
+            assert!(w <= LINE_W, "{line:?} is {w} px, over {LINE_W}");
+        }
+    }
+
+    #[test]
     fn every_state_draws_in_one_520_px_modal() {
         let mut states = vec![
             with(extract(None, 100, false)),
