@@ -477,6 +477,30 @@ impl App {
     // Input
 
     pub(super) fn press_ops(&mut self, button: Button, tree: &Tree) -> bool {
+        let changed = self.press_ops_on(button, tree);
+        self.attach_scans(tree);
+        changed
+    }
+
+    /// Hands every job about to start the scan's copy of its sources, so the
+    /// worker checks them in memory instead of reading each folder on the
+    /// card (see `Job::prepare`). Extract and install measure their archive
+    /// instead.
+    fn attach_scans(&mut self, tree: &Tree) {
+        for r in &mut self.ops.requests {
+            let Request::Start(job) = r else { continue };
+            if matches!(job.op, Op::Extract | Op::Install) {
+                continue;
+            }
+            for it in &mut job.items {
+                if it.scanned.is_none() {
+                    it.scanned = super::find_path(tree, &it.src).map(|id| tree.subtree(id));
+                }
+            }
+        }
+    }
+
+    fn press_ops_on(&mut self, button: Button, tree: &Tree) -> bool {
         let Some(screen) = self.ops.screens.last_mut() else { return false };
         match screen {
             Screen::Dest(d) => {
@@ -628,6 +652,7 @@ impl App {
         if self.hold_share() >= 1.0 {
             self.ops.hold = None;
             self.confirm_held(tree);
+            self.attach_scans(tree);
             return true;
         }
         self.draw_ops(tree);
@@ -672,6 +697,12 @@ impl App {
     /// A tap on a file operation screen: rows select and act, the hold bar
     /// holds while the finger stays down.
     pub(super) fn tap_ops(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        let changed = self.tap_ops_on(x, y, tree);
+        self.attach_scans(tree);
+        changed
+    }
+
+    fn tap_ops_on(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
         let Some(&(_, hit)) = self.ops.hits.iter().find(|(r, _)| r.contains(x, y)) else { return false };
         match hit {
             Hit::Hold => {

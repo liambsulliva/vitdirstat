@@ -32,7 +32,7 @@ pub mod flags {
     pub const SCANNED: u8 = 1 << 1;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     /// Logical bytes of this file, or of everything below this directory.
     pub size: u64,
@@ -64,7 +64,7 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tree {
     pub(crate) nodes: Vec<Node>,
     pub(crate) names: String,
@@ -360,6 +360,44 @@ impl Tree {
         all.nodes[0].first_child = offsets.first().copied().unwrap_or(NO_NODE);
         all.nodes[0].flags = flags::SCANNED;
         (all, offsets)
+    }
+
+    /// A copy of `id` and everything below it, its root named by `id`'s
+    /// full path, so every path in the copy is the path on the card. Sizes,
+    /// counts, flags and classes are copied as they are; children keep
+    /// their order.
+    pub fn subtree(&self, id: NodeId) -> Tree {
+        let mut out = Tree { nodes: Vec::new(), names: String::new(), cluster: self.cluster, unscanned: NO_NODE };
+        // (old id, new parent), children pushed in reverse so the copy
+        // links them in the same order.
+        let mut stack = vec![(id, NO_NODE)];
+        while let Some((old, parent)) = stack.pop() {
+            let n = &self.nodes[old as usize];
+            let name = if parent == NO_NODE { self.path(old) } else { self.name(old).to_string() };
+            let new = out.push(parent, &name, n.kind, n.flags);
+            let copy = &mut out.nodes[new as usize];
+            (copy.size, copy.allocated, copy.files, copy.class) = (n.size, n.allocated, n.files, n.class);
+            let start = stack.len();
+            stack.extend(self.children(old).map(|c| (c, new)));
+            stack[start..].reverse();
+        }
+        // `push` links each new child first; put them back in order.
+        for i in 0..out.nodes.len() {
+            let mut kids = Vec::new();
+            let mut c = out.nodes[i].first_child;
+            while c != NO_NODE {
+                kids.push(c);
+                c = out.nodes[c as usize].next_sibling;
+            }
+            kids.reverse();
+            let mut next = NO_NODE;
+            for &k in kids.iter().rev() {
+                out.nodes[k as usize].next_sibling = next;
+                next = k;
+            }
+            out.nodes[i].first_child = next;
+        }
+        out
     }
 
     fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, flags: u8) -> NodeId {

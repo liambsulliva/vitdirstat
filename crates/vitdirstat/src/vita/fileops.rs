@@ -295,19 +295,29 @@ fn work(job: &mut Job, recover: Option<bool>, shared: &Arc<(Mutex<Shared>, Condv
 /// A dry run: measures and checks the job on the card, logs what it
 /// would do and ends it as stopped, writing nothing.
 fn rehearse(job: &mut Job, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
-    struct Dry;
-    impl Hooks for Dry {
+    // Passes the check's progress on, so a big job shows how far its
+    // check has got as a real one does.
+    struct Dry<'a>(&'a Arc<(Mutex<Shared>, Condvar)>);
+    impl Hooks for Dry<'_> {
         fn save(&mut self, _: Option<&[u8]>) -> Result<(), vitdirstat_core::fileop::FsError> {
             Ok(())
         }
-        fn progress(&mut self, _: &Progress) {}
+        fn progress(&mut self, p: &Progress) {
+            let mut s = lock(&self.0.0);
+            if let Some(v) = s.view.as_mut() {
+                v.progress = p.clone();
+                s.version += 1;
+            }
+        }
         fn keep_going(&mut self) -> bool {
             true
         }
     }
     let rules = Rules::builtin();
     let access = job_access(&rules, job.expert);
-    job.prepare(&mut DryCard, &access, &mut Dry);
+    let started = Instant::now();
+    job.prepare(&mut DryCard, &access, &mut Dry(shared));
+    log!("dry run: checked in {} ms", started.elapsed().as_millis());
     {
         let mut s = lock(&shared.0);
         if let Some(v) = s.view.as_mut() {
@@ -320,7 +330,7 @@ fn rehearse(job: &mut Job, shared: &Arc<(Mutex<Shared>, Condvar)>) -> Summary {
     }
     // Long enough for the progress screen to be seen and captured.
     thread::sleep(Duration::from_millis(1500));
-    job.stop(&mut DryCard, &access, &mut Dry);
+    job.stop(&mut DryCard, &access, &mut Dry(shared));
     job.summary()
 }
 

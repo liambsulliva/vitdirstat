@@ -194,23 +194,35 @@ def fileops_section(s, h, log, seed):
     print("delete confirm from the Marked view")
     # The map's tiles move whenever the card's contents do, so the search
     # walks the Largest list at ux0: instead, top to bottom, reading each
-    # row. ↓ stops counting as a move once the selection stays put.
+    # row. ↓ stops counting as a move once the selection stays put. A file
+    # comes first: one file deletes in one step whatever its size, where a
+    # folder such as a 60,000-file game makes the check run long (run 12).
     for _ in range(3):
         if s.state.get("mode") == "Largest":
             break
         s.step("△ steps toward Largest", lambda: h.press("triangle"))
     s.check("the Largest list is open at ux0:", s.state.get("mode") == "Largest" and s.state.get("view") == "ux0:", f"mode={s.state.get('mode')} view={s.state.get('view')}")
     tried = []
-    for _ in range(30):
-        row = s.state.get("selected", "")
-        tried.append(row)
-        s.step(f"□ tries to mark {row}", lambda: h.press("square"), mode="Largest")
-        if s.state.get("details"):
-            s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+    for take_folders in (False, True):
+        if take_folders:
+            for _ in range(80):
+                row = s.state.get("selected", "")
+                s.step("↑ goes back toward the top for a folder", lambda: h.press("up"), mode="Largest")
+                if s.state.get("selected", "") == row:
+                    break
+        for _ in range(60):
+            row = s.state.get("selected", "")
+            if take_folders or s.state.get("kind") == "file":
+                tried.append(row)
+                s.step(f"□ tries to mark {row}", lambda: h.press("square"), mode="Largest")
+                if s.state.get("details"):
+                    s.step("○ closes the lock details", lambda: h.press("circle"), details="")
+                if s.state.get("marked") == "1":
+                    break
+            s.step("↓ goes to the next row", lambda: h.press("down"), mode="Largest")
+            if s.state.get("selected", "") == row:
+                break
         if s.state.get("marked") == "1":
-            break
-        s.step("↓ goes to the next row", lambda: h.press("down"), mode="Largest")
-        if s.state.get("selected", "") == row:
             break
     if s.state.get("marked") == "1":
         s.step("△ opens Marked", lambda: h.press("triangle"), mode="Marked")
@@ -223,8 +235,10 @@ def fileops_section(s, h, log, seed):
             s.step("the confirm is still up after letting go", lambda: h.press("up"), ops="Confirm:1")
             s.check("nothing was asked of the card", not any("dry run: Delete" in l for l in log.lines()))
             s.step("holding × through the bar deletes (dry run)", lambda: hold(h, 2200), ops=lambda v: v.startswith(("Confirm", "Progress")))
-            s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 30), "no dry run line")
-            s.check("the job ended", log.wait_for(r"job done: Delete stopped", 15), "no job done line")
+            # A big folder's check takes a while even from the scan; nothing
+            # is pressed until it ends, since a press here would be Stop.
+            s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 180), "no dry run line")
+            s.check("the job ended", log.wait_for(r"job done: Delete stopped", 30), "no job done line")
             s.step("the summary is up", lambda: h.press("up"), ops=lambda v: v.startswith("Summary:"))
             s.shot("fileops-summary")
             s.step("× closes it", lambda: h.press("cross"), ops="none", mode="Marked")

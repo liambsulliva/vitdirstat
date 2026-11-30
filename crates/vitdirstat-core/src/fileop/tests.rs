@@ -924,3 +924,121 @@ fn deleting_a_folder_of_apps_fails_on_its_first_listing() {
     assert_eq!(job.progress.done_files, 0);
     assert!(fs.exists("ux0:app/ABCD00000/f000.bin"));
 }
+
+/// The scan's tree of `fs`'s device `dev`, as the scanner leaves it: every
+/// folder read, sizes and counts summed upward.
+fn scan_of(fs: &MemFs, dev: &str) -> crate::Tree {
+    let mut tree = crate::Tree::new(dev, 0);
+    let mut ids: BTreeMap<String, crate::NodeId> = BTreeMap::new();
+    for (rest, node) in fs.below(dev) {
+        let (folder, name) = match rest.rsplit_once('/') {
+            Some((f, n)) => (Some(f.to_string()), n.to_string()),
+            None => (None, rest.clone()),
+        };
+        let at = folder.map_or(tree.root(), |f| ids[&f.to_lowercase()]);
+        let id = match node {
+            Node::Dir => tree.add_dir(at, &name),
+            Node::File(b) => tree.add_file(at, &name, b.len() as u64),
+        };
+        ids.insert(rest.to_lowercase(), id);
+    }
+    for id in 0..tree.len() as crate::NodeId {
+        if tree.node(id).is_dir() {
+            tree.node_mut(id).flags |= crate::tree::flags::SCANNED;
+        }
+    }
+    tree
+}
+
+fn delete_with_scan(fs: &MemFs, src: &str) -> Job {
+    let mut job = Job::new(90, Op::Delete, None, &sources(&[src]), 0);
+    let tree = scan_of(fs, &format!("{}:", device(src)));
+    job.items[0].scanned = Some(tree.subtree(tree.find(src).unwrap()));
+    job
+}
+
+#[test]
+fn subtree_keeps_paths_sizes_and_order() {
+    let fs = card();
+    let tree = scan_of(&fs, "ux0:");
+    let id = tree.find("ux0:data/gamex").unwrap();
+    let sub = tree.subtree(id);
+    assert_eq!(sub.name(sub.root()), "ux0:data/gamex");
+    assert_eq!((sub.node(0).size, sub.node(0).files), (tree.node(id).size, tree.node(id).files));
+    let names = |t: &crate::Tree, at: crate::NodeId| t.children(at).map(|c| t.name(c).to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&sub, 0), names(&tree, id));
+    let level1 = sub.find("ux0:data/gamex/level1").unwrap();
+    assert_eq!(sub.path(sub.children(level1).next().unwrap()), tree.path(tree.children(tree.find("ux0:data/gamex/level1").unwrap()).next().unwrap()));
+    assert_eq!(sub.len(), fs.below("ux0:data/gamex").len() + 1);
+}
+
+#[test]
+fn a_big_delete_prepares_from_the_scan_without_reading_the_card() {
+    // Run 12: a 62,215-file folder sat at 0 for 50 s while the job's check
+    // read every folder on the card.
+    let mut fs = big_card();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut job = delete_with_scan(&fs, "ux0:data/bigfolder");
+    let (bytes, files, _) = measure(&mut fs, "ux0:data/bigfolder").unwrap();
+    assert!(files >= 60_000, "{files} files");
+    fs.lists = 0;
+    let started = std::time::Instant::now();
+    let mut hooks = TestHooks::default();
+    job.prepare(&mut fs, &access, &mut hooks);
+    let took = started.elapsed();
+    assert_eq!(fs.lists, 0, "the check listed {} folders on the card", fs.lists);
+    assert_eq!((job.items[0].bytes, job.items[0].files), (bytes, files));
+    assert_eq!((job.progress.total_bytes, job.progress.total_files), (bytes, files));
+    assert_eq!(job.items[0].phase, Phase::Pending);
+    assert!(job.items[0].scanned.is_none(), "the copy stays in memory after the check");
+    assert!(took < std::time::Duration::from_secs(3), "the check took {took:?}");
+    // It says how far it's got while it checks.
+    assert!(hooks.shares.len() >= 50, "{} progress reports", hooks.shares.len());
+}
+
+#[test]
+fn a_lock_deep_inside_is_found_in_the_scan() {
+    let mut fs = big_card();
+    fs.file("ux0:data/bigfolder/deep/exploit/bootstrap.self", 3);
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut job = delete_with_scan(&fs, "ux0:data/bigfolder");
+    fs.lists = 0;
+    assert_eq!(job.run(&mut fs, &access, &mut TestHooks::default(), None), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/bigfolder/deep/exploit/bootstrap.self"), "{:?}", job.items[0].failure);
+    assert_eq!(fs.lists, 0, "the check listed {} folders on the card", fs.lists);
+    assert!(fs.exists("ux0:data/bigfolder/deep/exploit/bootstrap.self"));
+}
+
+#[test]
+fn a_scan_with_an_unread_folder_falls_back_to_the_card() {
+    let mut fs = card();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut job = delete_with_scan(&fs, "ux0:data/gamex");
+    let sub = job.items[0].scanned.as_mut().unwrap();
+    let level0 = sub.find("ux0:data/gamex/level0").unwrap();
+    sub.node_mut(level0).flags |= crate::tree::flags::UNREADABLE;
+    fs.lists = 0;
+    let mut hooks = TestHooks::default();
+    job.prepare(&mut fs, &access, &mut hooks);
+    assert!(fs.lists > 0, "the card wasn't read");
+    assert_eq!(job.items[0].files, 13);
+    assert_eq!(job.items[0].phase, Phase::Pending);
+}
+
+#[test]
+fn the_card_walk_says_how_far_it_has_got() {
+    // Without a scan, the check reads the card and reports every 1,024
+    // files, so the progress modal never sits at 0 with no word.
+    let mut fs = big_card();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut job = Job::new(91, Op::Delete, None, &sources(&["ux0:data/bigfolder"]), 0);
+    let mut hooks = TestHooks::default();
+    job.prepare(&mut fs, &access, &mut hooks);
+    assert!(hooks.shares.len() >= 58, "{} progress reports for 60,000 files", hooks.shares.len());
+    assert!(hooks.last.current.is_empty() || hooks.last.current.starts_with("Checking"), "{:?}", hooks.last.current);
+}

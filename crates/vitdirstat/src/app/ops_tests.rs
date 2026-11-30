@@ -53,6 +53,12 @@ fn setup(name: &str) -> (Card, Tree, App) {
     }
     std::fs::create_dir_all(dir.join("uma0")).unwrap();
     tree.sort_children(vitdirstat_core::Metric::Allocated);
+    // Every folder read, as a finished scan leaves them.
+    for id in 0..tree.len() as vitdirstat_core::NodeId {
+        if tree.node(id).is_dir() {
+            tree.node_mut(id).flags |= vitdirstat_core::tree::flags::SCANNED;
+        }
+    }
     let mut app = App::new(&tree, Box::new(NoFont));
     app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
     app.set_card(Box::new(HostCard::new(&dir, &["ux0", "uma0"])));
@@ -407,4 +413,40 @@ fn rename_checks_what_a_folder_holds() {
         Some(super::ops::Screen::Name { caution, .. }) => assert!(caution.as_deref().is_some_and(|c| c.starts_with("Uninstall only.")), "{caution:?}"),
         _ => panic!("no name dialog"),
     }
+}
+
+#[test]
+fn jobs_carry_the_scan_of_their_sources() {
+    // Run 12: the worker read all 62,215 files of a folder before the bar
+    // moved. A job now takes the scan's copy of each source along.
+    let (card, tree, mut app) = setup("scanned");
+    app.ops.settings.hold_ms = 200;
+    select(&mut app, &tree, "ux0:data/gamex");
+    menu_to(&mut app, &tree, "Delete");
+    press(&mut app, &tree, &[Button::Open, Button::Open]);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(app.tick(&tree));
+    let requests = app.take_requests();
+    let job = requests.iter().find_map(|r| if let Request::Start(j) = r { Some(j) } else { None }).expect("no job requested");
+    let sub = job.items[0].scanned.as_ref().expect("no scan copy on the delete");
+    assert_eq!(sub.name(sub.root()), "ux0:data/gamex");
+    assert_eq!(sub.node(sub.root()).files, 3);
+    // The worker's check then needs nothing from the card but the source
+    // itself, and the delete still runs on the real files.
+    let mut job = job.clone();
+    let rules = Rules::builtin();
+    let access = Access::new(&rules, false);
+    let mut fs = HostCard::new(&card.dir, &["ux0", "uma0"]);
+    assert_eq!(job.run(&mut fs, &access, &mut Quiet, None), Run::Finished);
+    assert_eq!((job.items[0].files, job.items[0].bytes), (3, 5500));
+    assert!(!card.dir.join("ux0/data/gamex").exists());
+    app.job_done(job.op, job.summary());
+    press(&mut app, &tree, &[Button::Open]);
+
+    // A copy through the picker carries it too.
+    select(&mut app, &tree, "ux0:video/clip.mp4");
+    menu_to(&mut app, &tree, "Copy");
+    press(&mut app, &tree, &[Button::Open, Button::Right, Button::View]);
+    let job = app.take_requests().into_iter().find_map(|r| if let Request::Start(j) = r { Some(j) } else { None }).expect("no copy requested");
+    assert_eq!(job.items[0].scanned.as_ref().map(|t| t.node(0).size), Some(900));
 }

@@ -167,6 +167,10 @@ pub struct Item {
     pub failure: Option<Failure>,
     /// Stopped in the middle; not saved, since a stopped job ends.
     pub partial: bool,
+    /// The scan's copy of the source (see [`crate::Tree::subtree`]), so
+    /// preparing the job takes its size and checks its locks in memory
+    /// instead of reading every folder on the card. Not saved.
+    pub scanned: Option<crate::Tree>,
 }
 
 impl Item {
@@ -183,6 +187,7 @@ impl Item {
             replaced: false,
             failure: None,
             partial: false,
+            scanned: None,
         }
     }
 }
@@ -386,7 +391,7 @@ impl Job {
             if self.items[i].phase != Phase::Pending {
                 continue;
             }
-            if let Err(f) = self.check(fs, access, i, &seen) {
+            if let Err(f) = self.check(fs, access, hooks, i, &seen) {
                 let item = &mut self.items[i];
                 item.phase = Phase::Failed;
                 item.failure = Some(f);
@@ -398,7 +403,7 @@ impl Job {
         self.prepared = true;
     }
 
-    fn check(&mut self, fs: &mut dyn Fs, access: &Access, i: usize, seen: &[String]) -> Result<(), Failure> {
+    fn check(&mut self, fs: &mut dyn Fs, access: &Access, hooks: &mut dyn Hooks, i: usize, seen: &[String]) -> Result<(), Failure> {
         let src = self.items[i].src.clone();
         let fail = |reason: String| Failure::new(&src, &reason);
         if seen.iter().any(|s| is_inside(&src, s)) {
@@ -436,14 +441,34 @@ impl Job {
             }
             return Ok(());
         }
+        if let Some(sub) = self.items[i].scanned.take() {
+            if sub.node(sub.root()).is_dir() == meta.is_dir {
+                let progress = &mut self.progress;
+                let known = from_scan(&sub, access, changes_source, &mut |n| {
+                    progress.current = format!("Checking {n} of {} files", sub.node(sub.root()).files);
+                    hooks.progress(progress);
+                });
+                if let Some(known) = known {
+                    let (bytes, files) = known.map_err(|d| fail(d.sentence()))?;
+                    let item = &mut self.items[i];
+                    (item.bytes, item.files) = if meta.is_dir { (bytes, files) } else { (meta.size, 1) };
+                    return Ok(());
+                }
+            }
+        }
         let (mut bytes, mut files) = (0u64, 0u64);
         let mut blocked = None;
+        let progress = &mut self.progress;
         // Stops at the first locked item: the item fails, and its size no
         // longer matters.
         walk_until(fs, &src, usize::MAX, &mut |path, e| {
             if !e.is_dir {
                 bytes = bytes.saturating_add(e.size);
                 files += 1;
+                if files % CHECK_EVERY == 0 {
+                    progress.current = format!("Checking {files} files");
+                    hooks.progress(progress);
+                }
             }
             if changes_source {
                 if let Err(d) = access.change(path, e.is_dir) {
@@ -1157,6 +1182,7 @@ impl Job {
                     replaced: iflags & 4 != 0,
                     failure,
                     partial: false,
+                    scanned: None,
                 });
             }
             if !r.at_end() || items.is_empty() || flags > 7 {
@@ -1272,6 +1298,38 @@ fn walk_until(fs: &mut dyn Fs, root: &str, budget: usize, f: &mut dyn FnMut(&str
         }
     }
     Ok(Walked::All)
+}
+
+/// How many files the check reads between progress reports.
+const CHECK_EVERY: u64 = 1024;
+
+/// A source's logical bytes and files from the scan's copy of it, or the
+/// first thing inside that can't change. `None` when the copy can't stand
+/// in for the card: a folder in it couldn't be read, or wasn't reached.
+/// `report` hears how many entries were checked, every [`CHECK_EVERY`].
+fn from_scan(sub: &crate::Tree, access: &Access, changes_source: bool, report: &mut dyn FnMut(u64)) -> Option<Result<(u64, u64), Denied>> {
+    use crate::tree::{NodeKind, flags};
+    let root = sub.root();
+    let whole = (0..sub.len() as crate::NodeId).all(|id| {
+        let n = sub.node(id);
+        n.kind != NodeKind::Unscanned && (n.kind != NodeKind::Dir || (n.flags & flags::UNREADABLE == 0 && n.flags & flags::SCANNED != 0))
+    });
+    if !whole {
+        return None;
+    }
+    if changes_source {
+        for id in 1..sub.len() as crate::NodeId {
+            if id as u64 % CHECK_EVERY == 0 {
+                report(id as u64);
+            }
+            let path = sub.path(id);
+            if let Err(d) = access.change(&path, sub.node(id).is_dir()) {
+                return Some(Err(Denied::Holds(path, Box::new(d))));
+            }
+        }
+    }
+    let n = sub.node(root);
+    Some(Ok((n.size, n.files as u64)))
 }
 
 /// Logical bytes and files in `path`, and whether it's a folder, for the
