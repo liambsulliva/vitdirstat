@@ -209,8 +209,9 @@ def main(args):
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
-    start_app()
     log = Log()
+    log.expect_launch()
+    start_app()
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come up; see " + LOG)
     if not log.wait_for(r"usb: real firmware .*supported, stub backend", 5):

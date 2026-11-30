@@ -110,12 +110,34 @@ class Log:
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix="vitdirstat-e2e-")
         self.seen = 0
+        # Set by expect_launch: the log's launch count and length just before
+        # a launch, so the previous session isn't read as the new one.
+        self.before = None
 
-    def lines(self):
+    def _read(self):
         local = os.path.join(self.dir, "log.txt")
         vita("get", LOG, local)
         with open(local, encoding="utf-8", errors="replace") as f:
-            text = f.read().splitlines()
+            return f.read().splitlines()
+
+    def expect_launch(self):
+        """Call just before quitting and launching the app. Until the new
+        process writes its launch line, the newest session in the log is still
+        the old one, with its own "frontend up" and interface lines."""
+        text = self._read()
+        self.before = (sum(1 for l in text if LAUNCH.search(l)), len(text))
+        self.seen = 0
+
+    def lines(self):
+        text = self._read()
+        if self.before is not None:
+            launches = sum(1 for l in text if LAUNCH.search(l))
+            # More launch lines, or a shorter file because the app moved a big
+            # log to log.1.txt at launch, means the new session has begun.
+            if launches > self.before[0] or len(text) < self.before[1]:
+                self.before = None
+            else:
+                return []
         # Only the launch line itself; trace values such as "ftp=starting" must not count.
         start = max((i for i, l in enumerate(text) if LAUNCH.search(l)), default=0)
         return text[start:]
@@ -246,8 +268,8 @@ def bring_to_front(h, log):
 
 def relaunch(h, log):
     """Quits and starts the app again; inputs count from zero after."""
+    log.expect_launch()
     start_app()
-    log.seen = 0
     h.sent = 0
     if not log.wait_for(r"frontend up", 60) or not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
         raise SystemExit("the app didn't come back after a relaunch")
@@ -342,10 +364,10 @@ def crash_section(s, h, log, seed):
             return
         h.press("cross")
         time.sleep(rng.uniform(0.2, 6.0))
+        log.expect_launch()
         vita("cmd", f"quit {TITLE}", check=False)
         time.sleep(3)
         vita("launch", TITLE)
-        log.seen = 0
         h.sent = 0
         if not log.wait_for(r"frontend up", 60):
             s.fail(f"round {round_ + 1}: the app comes back after the kill", "no frontend up")
@@ -499,8 +521,9 @@ def main():
     vita("cmd", f"quit {TITLE}", check=False)
     if not args.skip_install:
         vita("install", args.vpk)
-    start_app()
     log = Log()
+    log.expect_launch()
+    start_app()
     if not log.wait_for(r"frontend up", 60):
         raise SystemExit("the app didn't come up; see " + LOG)
     if not log.wait_for(r"loaded .*cache-ux0|ux0: scan done", 600):
