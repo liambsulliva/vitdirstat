@@ -60,14 +60,29 @@ def restore(before):
         set_to(before)
 
 
+# Every button a suite or `vita screenshot --system` (PS + START) can hold.
+BUTTONS = ["ps", "start", "select", "cross", "circle", "triangle", "square",
+           "up", "down", "left", "right", "l", "r"]
+
+
+def release_buttons():
+    """Lets go of every button VitaCompanion may still hold. A run stopped in
+    the middle of a press chain can leave one held, and a held PS makes the
+    real PS button do nothing."""
+    _vita("cmd", ";".join(f"release {b}" for b in BUTTONS))
+
+
 def protect():
-    """Saves the flag and restores it however the run ends.
+    """Saves the flag and restores it however the run ends, after letting go
+    of any button the run may have left held.
 
     Python skips atexit handlers on SIGTERM and SIGHUP, which is how `timeout`
     and a closed terminal stop a run, so those become a normal exit first.
     """
     before = save()
     atexit.register(restore, before)
+    # Registered last, so it runs first.
+    atexit.register(release_buttons)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
     return before
