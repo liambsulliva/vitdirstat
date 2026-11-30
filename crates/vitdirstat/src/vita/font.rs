@@ -40,6 +40,16 @@ struct Face {
     size: u8,
 }
 
+/// Held around every call into libpvf. The frame thread and the warm-up
+/// thread each have their own instance, and libpvf isn't documented as
+/// safe to enter from two threads at once, so they take turns: the frame
+/// waits at most for the one glyph the warm-up is rendering.
+static PVF: Mutex<()> = Mutex::new(());
+
+fn pvf() -> MutexGuard<'static, ()> {
+    PVF.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What every font instance has worked out, shared between the frame
 /// thread's font and the warm-up thread's.
 static SHARED: OnceLock<Mutex<GlyphCache>> = OnceLock::new();
@@ -76,6 +86,9 @@ pub fn start_warmer(list: Vec<(Option<char>, Style)>) {
             }
             std::thread::yield_now();
         }
+        // The warm-up's own instance closes now rather than at process
+        // exit, so none of it is open if the app is killed later.
+        font.close();
         log!("glyphs ready in {} ms", started.elapsed().as_millis());
     });
     if let Err(e) = spawned {
@@ -93,6 +106,7 @@ fn lower_priority() {
 }
 
 pub struct Pvf {
+    lib: ScePvfLibId,
     faces: [Face; 2],
     glyphs: HashMap<(char, Style), Option<Glyph>>,
     advances: HashMap<(char, Style), i32>,
@@ -106,6 +120,7 @@ unsafe impl Send for Pvf {}
 
 impl Pvf {
     pub fn open() -> Result<Pvf, String> {
+        let _pvf = pvf();
         let mut params = ScePvfInitRec {
             userData: std::ptr::null_mut(),
             maxNumFonts: 2,
@@ -139,6 +154,7 @@ impl Pvf {
             }
         };
         Ok(Pvf {
+            lib,
             faces: [Face { id: regular, size: 0 }, Face { id: bold, size: 0 }],
             glyphs: HashMap::new(),
             advances: HashMap::new(),
@@ -157,8 +173,24 @@ impl Pvf {
         face.id
     }
 
+    /// Closes the faces and the library instance. Only the warm-up's
+    /// instance is closed; the frame's lives as long as the app.
+    fn close(self) {
+        let _pvf = pvf();
+        let [a, b] = &self.faces;
+        // SAFETY: live handles this instance opened and nothing else uses.
+        unsafe {
+            scePvfClose(a.id);
+            if b.id != a.id {
+                scePvfClose(b.id);
+            }
+            scePvfDoneLib(self.lib);
+        }
+    }
+
     fn info(&mut self, c: char, style: Style) -> Option<ScePvfCharInfo> {
         let code = u16::try_from(c as u32).ok()?;
+        let _pvf = pvf();
         let id = self.face(style);
         // SAFETY: plain data the call fills in.
         let mut info: ScePvfCharInfo = unsafe { std::mem::zeroed() };
@@ -268,6 +300,7 @@ impl Font for Pvf {
 impl Pvf {
     fn render(&mut self, c: char, style: Style) -> Option<Glyph> {
         let info = self.info(c, style)?;
+        let _pvf = pvf();
         let id = self.face(style);
         let mut rect = ScePvfIrect { width: 0, height: 0 };
         // SAFETY: `id` is live and `rect` is writable.
