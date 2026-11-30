@@ -486,6 +486,7 @@ impl App {
             Op::Delete => "delete",
             Op::Extract => "extract",
             Op::Install => "install",
+            Op::Rename => "rename",
         };
         let keep_on = format!(
             "Keep the Vita on. If it switches off, VitDirStat finds the unfinished {noun} in its journal at the next launch and offers to finish it."

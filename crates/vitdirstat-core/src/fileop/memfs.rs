@@ -62,6 +62,8 @@ pub struct MemFs {
     pub broken: BTreeSet<String>,
     /// Paths that refuse removal, as a file another app holds open.
     pub held: BTreeSet<String>,
+    /// Folders listed so far, for tests that bound how much a check reads.
+    pub lists: usize,
 }
 
 fn key(path: &str) -> String {
@@ -77,6 +79,7 @@ impl MemFs {
             capacity: None,
             broken: BTreeSet::new(),
             held: BTreeSet::new(),
+            lists: 0,
         };
         for d in devices {
             fs.nodes.insert(key(d), (d.to_string(), Node::Dir));
@@ -176,8 +179,11 @@ impl Fs for MemFs {
         if !self.is_dir(path) {
             return Err(FsError::NOT_FOUND);
         }
+        self.lists += 1;
         let k = key(path);
-        for (lk, (p, n)) in &self.nodes {
+        // Only the keys under the folder, which sort together after it.
+        let prefix = if k.ends_with(':') { k.clone() } else { format!("{k}/") };
+        for (lk, (p, n)) in self.nodes.range(prefix.clone()..).take_while(|(lk, _)| lk.starts_with(&prefix)) {
             if parent(lk).is_some_and(|q| q == k) {
                 let name = super::file_name(p).to_string();
                 let (is_dir, size) = match n {

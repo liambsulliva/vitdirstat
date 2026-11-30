@@ -131,6 +131,10 @@ pub(super) enum Screen {
     Expert { index: usize },
 }
 
+/// How many entries Rename looks at on the frame before leaving the rest
+/// of the check to the worker. Each costs a listing's share on the card.
+const RENAME_QUICK: usize = 256;
+
 /// Where a screen drew something a finger can press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
@@ -152,6 +156,9 @@ pub struct Ops {
     pub(super) conflict_for_all: bool,
     pub card: Option<Box<dyn Card>>,
     pub(super) hits: Vec<(Rect, Hit)>,
+    /// The rename running on the worker, from and to, for its marks and
+    /// its line when it ends.
+    pub(super) renaming: Option<(String, String)>,
 }
 
 impl Ops {
@@ -166,6 +173,7 @@ impl Ops {
             conflict_for_all: false,
             card: None,
             hits: Vec::new(),
+            renaming: None,
         }
     }
 }
@@ -309,11 +317,19 @@ impl App {
         if let Err(d) = access.change(path, is_dir) {
             return Some(d);
         }
+        if !is_dir {
+            return None;
+        }
         let mut card = self.ops.card.take()?;
         let access = if expert { self.access() } else { self.access_without_expert() };
-        let inside = if is_dir { vitdirstat_core::fileop::blocked_within(card.as_mut(), &access, path) } else { None };
+        // Bounded on the frame: a folder such as ux0:app is settled by its
+        // first listing, and a deeper lock is found by the job's own check.
+        let quick = vitdirstat_core::fileop::blocked_within_quick(card.as_mut(), &access, path, RENAME_QUICK);
         self.ops.card = Some(card);
-        inside
+        match quick {
+            vitdirstat_core::fileop::Quick::Blocked(d) => Some(d),
+            _ => None,
+        }
     }
 
     pub(super) fn open_rename(&mut self, path: &str, tree: &Tree) {
@@ -428,6 +444,18 @@ impl App {
         if matches!(op, Op::Copy | Op::Move | Op::Delete) {
             self.marks.clear();
         }
+        // A rename that worked needs no summary screen, only a line.
+        if let Some((from, to)) = self.ops.renaming.take().filter(|_| op == Op::Rename) {
+            let renamed = summary.sections.first().is_some_and(|s| s.heading == "Done");
+            if renamed {
+                if self.marks.remove(&from) {
+                    self.marks.insert(to.clone());
+                }
+                self.ops.screens.clear();
+                self.say(&format!("Renamed {} to {}.", file_name(&from), file_name(&to)));
+                return;
+            }
+        }
         self.ops.screens = vec![Screen::Summary { summary, scroll: 0 }];
     }
 
@@ -471,7 +499,7 @@ impl App {
                 Button::Up => *index = 0,
                 Button::Down => *index = 1,
                 Button::Open if *index == 0 => self.name_keyboard(),
-                Button::Open => self.name_finish(tree),
+                Button::Open => self.name_finish(),
                 Button::Back => {
                     self.ops.screens.pop();
                 }
@@ -844,7 +872,7 @@ impl App {
         self.request(Request::Keyboard { title, text });
     }
 
-    fn name_finish(&mut self, tree: &Tree) {
+    fn name_finish(&mut self) {
         if let Some(problem) = self.name_problem() {
             self.say(&problem);
             return;
@@ -859,7 +887,16 @@ impl App {
                     d.index = 1;
                 }
             }
-            NameMode::Rename(path) => self.rename(&path, &name, tree),
+            NameMode::Rename(path) => {
+                // The full check of what a folder holds runs on the worker,
+                // like a move's: on a big folder it lists every file.
+                let Some(folder) = parent(&path).map(str::to_string) else { return };
+                let mut job = Job::new(self.job_id(), Op::Rename, Some(folder.clone()), &[path.clone()], self.now());
+                job.items[0].name = name.clone();
+                job.expert = self.expert();
+                self.ops.renaming = Some((path, join(&folder, &name)));
+                self.start_job(job);
+            }
             NameMode::Folder(folder) => {
                 let path = join(&folder, &name);
                 let Some(card) = self.ops.card.as_mut() else { return };
@@ -871,36 +908,6 @@ impl App {
                     Err(e) => self.say(&format!("Couldn't make the folder. {}", e.describe())),
                 }
             }
-        }
-    }
-
-    /// Renames in place. A change of case alone goes through a temporary
-    /// name, since the card sees both spellings as one name.
-    fn rename(&mut self, path: &str, name: &str, tree: &Tree) {
-        let is_dir = find_path(tree, path).is_some_and(|id| tree.node(id).is_dir())
-            || self.ops.card.as_mut().is_some_and(|c| c.stat(path).is_ok_and(|m| m.is_dir));
-        if let Some(d) = self.rename_block(path, is_dir, self.expert()) {
-            self.say(&d.sentence());
-            return;
-        }
-        let Some(folder) = parent(path) else { return };
-        let to = join(folder, name);
-        let Some(card) = self.ops.card.as_mut() else { return };
-        let result = if same_name(path, &to) {
-            let step = format!("{to}{TEMP_SUFFIX}");
-            card.rename(path, &step).and_then(|()| card.rename(&step, &to).or_else(|e| card.rename(&step, path).and(Err(e))))
-        } else {
-            card.rename(path, &to)
-        };
-        match result {
-            Ok(()) => {
-                if self.marks.remove(path) {
-                    self.marks.insert(to);
-                }
-                self.say(&format!("Renamed {} to {name}.", file_name(path)));
-                self.request(Request::Rescan(vec![device(path).to_string()]));
-            }
-            Err(e) => self.say(&format!("Couldn't rename it. {}", e.describe())),
         }
     }
 
