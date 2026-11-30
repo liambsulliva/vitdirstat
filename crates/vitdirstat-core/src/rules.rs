@@ -84,6 +84,46 @@ pub enum Protection {
     Never,
 }
 
+/// What a protection level means for one item, as one sentence: a bold
+/// lead, then the rest after a space, such as "Locked" and "because
+/// HENkaku loads your plugins from here."
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub lead: &'static str,
+    pub text: String,
+}
+
+impl Note {
+    pub fn sentence(&self) -> String {
+        format!("{} {}", self.lead, self.text).trim_end().to_string()
+    }
+}
+
+const SYNC: &str = "so LiveArea stays in sync.";
+
+/// The note for an item at `protection`, from its rule's `explain`, a
+/// clause such as "HENkaku loads your plugins from here". `unlocked` is
+/// true when Expert mode lets a Locked or Uninstall only item change.
+/// Safe items have none.
+pub fn note(protection: Protection, explain: Option<&str>, unlocked: bool) -> Option<Note> {
+    let explain = explain.map(str::trim).filter(|e| !e.is_empty());
+    Some(match (protection, explain) {
+        (Protection::Safe, _) => return None,
+        (Protection::Managed | Protection::Never, Some(e)) if unlocked => {
+            Note { lead: "Expert mode", text: format!("unlocks this, but {e}.") }
+        }
+        (Protection::Managed | Protection::Never, None) if unlocked => {
+            Note { lead: "Expert mode", text: "unlocks this, but use Uninstall so LiveArea stays in sync.".into() }
+        }
+        (Protection::Caution, Some(e)) => Note { lead: "Deleting it is permanent,", text: format!("and {e}.") },
+        (Protection::Caution, None) => Note { lead: "Deleting it is permanent.", text: String::new() },
+        (Protection::Managed, Some(e)) => Note { lead: "Use Uninstall", text: format!("because {e}.") },
+        (Protection::Managed, None) => Note { lead: "Use Uninstall", text: SYNC.into() },
+        (Protection::Never, Some(e)) => Note { lead: "Locked", text: format!("because {e}.") },
+        (Protection::Never, None) => Note { lead: "Locked.", text: String::new() },
+    })
+}
+
 impl Protection {
     fn from_key(key: &str) -> Option<Protection> {
         match key.to_ascii_lowercase().as_str() {
@@ -281,7 +321,10 @@ impl Rules {
             Some(s) => format!("{} › {}", c.category.name(), c.category.subtype_name(s)),
             None => c.category.name().to_string(),
         };
-        Some(format!("Locked. {kind} (rule `{}`). {}", rule.id, rule.explain.as_deref().unwrap_or("")))
+        Some(match rule.explain.as_deref() {
+            Some(e) => format!("{kind} is locked by rule `{}` because {e}.", rule.id),
+            None => format!("{kind} is locked by rule `{}`.", rule.id),
+        })
     }
 
     /// The table row for `{dev}:data/<folder>/...`, matched without case.
@@ -537,7 +580,7 @@ mod tests {
             id = "lock"
             path = "{dev}:tai/**"
             protection = "never"
-            explain = "Plugins load from here."
+            explain = "plugins load from here"
             [[rule]]
             id = "managed"
             path = "**"
@@ -549,7 +592,7 @@ mod tests {
         assert_eq!(c.category, Category::Cruft);
         assert_eq!(c.protection, Protection::Never);
         assert_eq!(c.protection_rule, Some(1));
-        assert_eq!(rules.lock_reason(&c).unwrap(), "Locked. Cruft (rule `lock`). Plugins load from here.");
+        assert_eq!(rules.lock_reason(&c).unwrap(), "Cruft is locked by rule `lock` because plugins load from here.");
         assert_eq!(classify(&rules, "ux0:x").protection, Protection::Managed);
     }
 
@@ -629,6 +672,45 @@ mod tests {
             assert_eq!(c.protection, Protection::Never, "{path}");
             assert!(rules.lock_reason(&c).is_some_and(|r| r.len() > 40), "{path}");
         }
+    }
+
+    #[test]
+    fn every_explain_is_one_clause_that_follows_because() {
+        for rule in Rules::builtin().rules() {
+            let Some(e) = rule.explain.as_deref() else { continue };
+            assert!(!e.ends_with('.') && !e.contains(". "), "{}: {e:?} is more than one clause", rule.id);
+            // A clause starts lowercase unless its first word is a name.
+            let first = e.split(' ').next().unwrap();
+            let is_name = first.chars().filter(char::is_ascii_uppercase).count() > 1
+                || ["Adrenaline", "Content"].contains(&first)
+                || first.starts_with(|c: char| c.is_ascii_lowercase());
+            assert!(is_name, "{}: {e:?} starts like a sentence", rule.id);
+        }
+    }
+
+    #[test]
+    fn every_note_is_one_sentence() {
+        let all = [Protection::Safe, Protection::Caution, Protection::Managed, Protection::Never];
+        for p in all {
+            for explain in [None, Some("plugins load from here")] {
+                for unlocked in [false, true] {
+                    let Some(n) = note(p, explain, unlocked) else {
+                        assert_eq!(p, Protection::Safe);
+                        continue;
+                    };
+                    let s = n.sentence();
+                    assert!(s.ends_with('.') && !s.contains(". ") && !s.contains(" ."), "{p:?} {explain:?} {unlocked}: {s:?}");
+                }
+            }
+        }
+        let n = note(Protection::Never, Some("HENkaku loads your plugins from here"), false).unwrap();
+        assert_eq!((n.lead, n.sentence().as_str()), ("Locked", "Locked because HENkaku loads your plugins from here."));
+        assert_eq!(note(Protection::Caution, None, false).unwrap().sentence(), "Deleting it is permanent.");
+        assert_eq!(note(Protection::Managed, None, false).unwrap().sentence(), "Use Uninstall so LiveArea stays in sync.");
+        assert_eq!(
+            note(Protection::Never, Some("plugins load from here"), true).unwrap().sentence(),
+            "Expert mode unlocks this, but plugins load from here."
+        );
     }
 
     #[test]

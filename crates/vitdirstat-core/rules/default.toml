@@ -17,8 +17,9 @@
 #   dir           true for folders only, false for files only
 #   data_table    take the category from the [[data]] table below
 #
-# Every "never" rule needs an explain line. The app shows it when you try to
-# delete a match.
+# Every "never" rule needs an explain line: a clause with no full stop that
+# reads after "Locked because", such as "HENkaku loads your plugins from
+# here". The app shows it when you select or try to delete a match.
 
 # Locked
 
@@ -28,7 +29,7 @@ path = "{dev}:tai/**"
 category = "system"
 subtype = "plugins"
 protection = "never"
-explain = "HENkaku loads your plugins from here. Without it they fall back to ur0:tai and stop loading."
+explain = "HENkaku loads your plugins from here"
 
 [[rule]]
 id = "ur0-tai"
@@ -36,7 +37,7 @@ path = "ur0:tai/**"
 category = "system"
 subtype = "plugins"
 protection = "never"
-explain = "taiHEN reads plugins from here when ux0:tai is missing. Deleting it can stop them loading."
+explain = "taiHEN loads plugins from here without ux0:tai"
 
 [[rule]]
 id = "app-db"
@@ -44,7 +45,7 @@ path = "ur0:shell/db/app.db"
 category = "system"
 subtype = "database"
 protection = "never"
-explain = "The home screen lists installed apps from this database. Deleting it can leave it broken."
+explain = "the home screen lists your apps from this database"
 
 [[rule]]
 id = "ur0"
@@ -52,7 +53,7 @@ path = "ur0:**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The Vita's internal partition, with the app database and settings. VitDirStat never deletes here."
+explain = "ur0 holds the system's app database and settings"
 
 [[rule]]
 id = "licence"
@@ -60,7 +61,7 @@ path = "{dev}:license/**"
 category = "system"
 subtype = "licence"
 protection = "never"
-explain = "Licences let installed games and DLC run. A game or DLC without its licence won't start."
+explain = "games and DLC won't start without their licences"
 
 [[rule]]
 id = "nonpdrm"
@@ -68,7 +69,7 @@ path = "{dev}:nonpdrm/**"
 category = "system"
 subtype = "licence"
 protection = "never"
-explain = "NoNpDrm keeps the licences it made here. Without them the games they unlock won't start."
+explain = "NoNpDrm keeps the licences for its games here"
 
 [[rule]]
 id = "id-dat"
@@ -76,7 +77,7 @@ path = "{dev}:id.dat"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "This ties the card to the console and its account. Without it the card's content can stop loading."
+explain = "it ties the card to this console and its account"
 
 [[rule]]
 id = "iconlayout"
@@ -84,7 +85,7 @@ path = "{dev}:iconlayout.ini"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The home screen keeps its icon layout in this file. Deleting it resets the order of your icons."
+explain = "the home screen keeps the order of your icons here"
 
 [[rule]]
 id = "mtp"
@@ -92,7 +93,7 @@ path = "{dev}:mtp/**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "Content Manager uses this folder. Deleting it can break copying to and from a computer."
+explain = "Content Manager needs it to copy to a computer"
 
 [[rule]]
 id = "mms"
@@ -100,7 +101,7 @@ path = "{dev}:mms/**"
 category = "system"
 subtype = "database"
 protection = "never"
-explain = "The Music, Video and Photos apps keep their database here. Deleting it can lose playlists."
+explain = "the media apps keep their database here"
 
 [[rule]]
 id = "sceiotrash"
@@ -108,19 +109,19 @@ path = "{dev}:SceIoTrash/**"
 category = "system"
 subtype = "files"
 protection = "never"
-explain = "The system empties this folder itself. Deleting by hand can interrupt a removal in progress."
+explain = "the system empties this folder itself"
 
 [[rule]]
 id = "h-encore"
 path = ["{dev}:app/PCSG90096/**", "**/bootstrap.self"]
 protection = "never"
-explain = "h-encore starts HENkaku from this title. Deleting it removes the exploit you start HENkaku with."
+explain = "h-encore starts HENkaku from this title"
 
 [[rule]]
 id = "adrenaline-firmware"
 path = ["{dev}:app/PSPEMUCFW/flash0/**", "**/adrenaline.bin"]
 protection = "never"
-explain = "Adrenaline boots the PSP firmware from these files. Without them Adrenaline won't start."
+explain = "Adrenaline boots PSP mode from these files"
 
 # Uninstall only. Deleting these by hand leaves the home screen's database
 # stale, so the app routes them through the system's promoter.

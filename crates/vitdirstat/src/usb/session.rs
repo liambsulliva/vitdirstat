@@ -81,14 +81,14 @@ impl Failure {
             Failure::Running => "USB mode is already running.",
             Failure::ScanStuck => "The scan didn't stop.",
             Failure::TailnetStuck => "Tailnet didn't close.",
-            Failure::ModuleMissing => "Module missing. Reinstall VitDirStat.",
+            Failure::ModuleMissing => "The USB module is missing, so reinstall VitDirStat.",
             Failure::DriverMissing => "USB storage driver not found.",
             Failure::ModuleRefused => "This USB driver isn't supported.",
             Failure::Mtp => "The MTP driver didn't stop.",
             Failure::AppFileOpen => "A file is still open.",
             Failure::FileOpen => "Another app has a file open.",
             Failure::Driver => "The USB driver didn't start.",
-            Failure::NoComputer => "No computer found. Check the cable.",
+            Failure::NoComputer => "No computer answered, so check the cable.",
             Failure::UnknownCard => "Can't tell which card to hand over.",
             Failure::CardShared => "Another device is mounted from the same card.",
             Failure::Crashed => "Something went wrong in USB mode.",
@@ -199,14 +199,14 @@ impl Ending {
     pub fn message(&self) -> String {
         match self {
             Ending::Stopped { device } => {
-                format!("USB mode stopped. {device} is mounted again; rescan to see what the computer changed.")
+                format!("USB mode stopped, so rescan {device} to see what changed.")
             }
             Ending::Unplugged { device } => {
-                format!("Cable unplugged. {device} is mounted again; rescan to see what the computer changed.")
+                format!("The cable came out, so rescan {device} to see what changed.")
             }
-            Ending::Stranded { device } => format!("{device} couldn't be mounted again. Restart the Vita."),
+            Ending::Stranded { device } => format!("{device} couldn't be mounted again, so restart the Vita."),
             Ending::Slept { device } => {
-                format!("USB mode stopped when the Vita went to sleep. {device} is mounted again; rescan to see what the computer changed.")
+                format!("USB mode ended when the Vita slept, so rescan {device}.")
             }
         }
     }
@@ -376,7 +376,7 @@ pub fn probe(device: &str, backend: &mut dyn Backend, shared: &Shared) {
             let card = backend.find_card(&device);
             backend.unload_module();
             match card {
-                Ok(()) => "Probe only: card found. See the log.".into(),
+                Ok(()) => "The probe found the card, and the log has the details.".into(),
                 Err(f) => format!("Probe only: {}", f.reason()),
             }
         }
@@ -769,7 +769,7 @@ pub(crate) mod tests {
     fn no_computer_times_out_and_hands_the_device_back() {
         let _s = serial();
         let (fake, shared) = session(Fake::default());
-        assert_eq!(shared.view().unwrap().line(), "No computer found. Check the cable.");
+        assert_eq!(shared.view().unwrap().line(), "No computer answered, so check the cable.");
         assert_eq!(fake.calls.last().map(String::as_str), Some("unload_module"));
         assert!(fake.calls.contains(&"mount".to_string()));
     }
@@ -781,7 +781,7 @@ pub(crate) mod tests {
         assert!(fake.calls.ends_with(&["unexpose".into(), "mount".into(), "start_mtp".into(), "unload_module".into()]));
         let ending = shared.take_ending().unwrap();
         assert_eq!(ending, Ending::Unplugged { device: "ux0".into() });
-        assert!(ending.message().starts_with("Cable unplugged. ux0 is mounted again"));
+        assert_eq!(ending.message(), "The cable came out, so rescan ux0 to see what changed.");
     }
 
     #[test]
@@ -977,7 +977,7 @@ pub(crate) mod tests {
         probe("ux0:", &mut fake, &shared);
         assert_eq!(fake.calls, ["load_module", "find_card", "unload_module"]);
         assert!(fake.shell.is_empty(), "the probe never locks the PS button");
-        assert_eq!(shared.view().unwrap().line(), "Probe only: card found. See the log.");
+        assert_eq!(shared.view().unwrap().line(), "The probe found the card, and the log has the details.");
         assert!(!shared.view().unwrap().is_on());
         assert!(lock::check("ux0:x").is_ok(), "the probe never claims the device");
 
@@ -1032,11 +1032,11 @@ pub(crate) mod tests {
         assert!(fake.calls.ends_with(&["start_mtp".to_string(), "unload_module".to_string()]), "{:?}", fake.calls);
         let ending = shared.take_ending().unwrap();
         assert_eq!(ending, Ending::Stranded { device: "ux0".into() });
-        assert_eq!(ending.message(), "ux0 couldn't be mounted again. Restart the Vita.");
+        assert_eq!(ending.message(), "ux0 couldn't be mounted again, so restart the Vita.");
         assert_eq!(shared.view(), None);
         // Nothing may touch it, and the reason says why.
         let blocked = lock::check("ux0:data/x").unwrap_err();
-        assert_eq!(blocked.to_string(), "ux0 couldn't be mounted again. Restart the Vita.");
+        assert_eq!(blocked.to_string(), "ux0 couldn't be mounted again, so restart the Vita.");
         // Saves for it stay in memory instead of going to a missing device.
         let wrote = Arc::new(AtomicBool::new(false));
         let w = Arc::clone(&wrote);
@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
         assert!(lock::check("ux0:x").is_ok());
         assert_eq!(
             Ending::Slept { device: "ux0".into() }.message(),
-            "USB mode stopped when the Vita went to sleep. ux0 is mounted again; rescan to see what the computer changed."
+            "USB mode ended when the Vita slept, so rescan ux0."
         );
     }
 

@@ -130,9 +130,9 @@ fn refuses_locked_items_and_what_holds_them() {
     assert_eq!(run_job(&mut job, &mut fs, &mut hooks, false), Run::Finished);
     let reasons: Vec<_> = job.items.iter().map(|i| (i.phase, i.failure.as_ref().map(|f| f.reason.clone()))).collect();
     assert_eq!(reasons[0].0, Phase::Failed);
-    assert!(!reasons[0].1.as_ref().unwrap().is_empty(), "{reasons:?}");
+    assert!(reasons[0].1.as_ref().unwrap().starts_with("Locked because"), "{reasons:?}");
     assert_eq!(reasons[1].1.as_deref(), Some("VitDirStat keeps its journal and cache here."));
-    assert_eq!(reasons[2].1.as_deref(), Some("It holds ux0:data/VitDirStat, where VitDirStat keeps its journal."));
+    assert!(reasons[2].1.as_ref().unwrap().starts_with("It holds ux0:data/VitDirStat,"), "{reasons:?}");
     assert_eq!(reasons[3].0, Phase::Done);
     assert!(fs.exists("ux0:tai/config.txt"));
     assert!(fs.exists("ux0:data/VitDirStat/cache-ux0.bin"));
@@ -142,7 +142,7 @@ fn refuses_locked_items_and_what_holds_them() {
     let mut job = Job::new(6, Op::Move, Some("uma0:".into()), &sources(&["ux0:data/stuff"]), 0);
     assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
     assert_eq!(job.items[0].phase, Phase::Failed);
-    assert_eq!(job.items[0].failure.as_ref().unwrap().reason, "It holds ux0:data/stuff/exploit/bootstrap.self, which is locked.");
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/stuff/exploit/bootstrap.self, which is locked"));
     assert!(!fs.exists("uma0:stuff"));
 }
 
@@ -239,7 +239,7 @@ fn replace_is_refused_for_locked_items_and_the_item_itself() {
     // A locked file in the way.
     let mut job = Job::new(18, Op::Copy, Some("ux0:tai".into()), &sources(&["ux0:data/config.txt"]), 0);
     assert_eq!(job.run(&mut fs, &access, &mut hooks, None), Run::Conflict(0));
-    assert!(job.replace_block(&mut fs, &access, 0).is_some());
+    assert!(job.replace_block(&mut fs, &access, 0).unwrap().starts_with("Locked because"));
     let expert = Access::new(&rules, true);
     assert_eq!(job.replace_block(&mut fs, &expert, 0), None);
     job.resolve(0, Choice::Replace, false);

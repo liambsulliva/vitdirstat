@@ -173,7 +173,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'files',
 		protection: 'never',
 		explain:
-			'The Vita reads this file to recognise the memory card. Without it the system can ask to format the card.'
+			'the Vita reads this file to recognise the card'
 	},
 	{
 		id: 'system-files',
@@ -183,7 +183,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'files',
 		protection: 'never',
 		explain:
-			'The system manages these files. Deleting them can reset the home screen layout or break content transfer.'
+			'the system manages these files'
 	},
 	{
 		id: 'tai',
@@ -192,7 +192,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'system',
 		subtype: 'plugins',
 		protection: 'never',
-		explain: 'HENkaku loads your plugins from here. Deleting it stops them loading at boot.'
+		explain: 'HENkaku loads your plugins from here'
 	},
 	{
 		id: 'ur0-tai',
@@ -202,7 +202,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'plugins',
 		protection: 'never',
 		explain:
-			'HENkaku and StorageMgr load from here at boot. Deleting it stops your plugins and storage mounts.'
+			'HENkaku and StorageMgr load from here at boot'
 	},
 	{
 		id: 'license',
@@ -212,7 +212,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'licence',
 		protection: 'never',
 		explain:
-			'Games and DLC check their licence here when they start. Deleting it stops them from launching.'
+			'games and DLC check their licences here when they start'
 	},
 	{
 		id: 'ur0-shell',
@@ -222,7 +222,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'database',
 		protection: 'never',
 		explain:
-			'SceShell keeps the LiveArea database here. Deleting it can leave the home screen empty or stuck at boot.'
+			'SceShell keeps the LiveArea database here'
 	},
 	{
 		id: 'adrenaline-core',
@@ -232,7 +232,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'emulator',
 		protection: 'never',
 		explain:
-			'Adrenaline starts PSP mode from these files. Deleting them stops every PSP and PS1 game from booting.'
+			'Adrenaline boots PSP mode from these files'
 	},
 	{
 		id: 'h-encore',
@@ -240,7 +240,7 @@ export const DEFAULT_RULES: Rule[] = [
 		glob: ['{dev}:app/PCSG90096/**', '**/bootstrap.self'],
 		protection: 'never',
 		explain:
-			"h-encore starts HENkaku after a reboot. Without it you can't run homebrew until you set it up again."
+			'h-encore starts HENkaku after a reboot'
 	},
 	{
 		id: 'ur0',
@@ -248,7 +248,7 @@ export const DEFAULT_RULES: Rule[] = [
 		glob: ['ur0:**'],
 		protection: 'never',
 		explain:
-			'The internal system partition. VitDirStat never deletes here, since one mistake can stop the Vita booting.'
+			"ur0 holds the system's app database and settings"
 	},
 	{
 		id: 'vpk',
@@ -298,7 +298,7 @@ export const DEFAULT_RULES: Rule[] = [
 		subtype: 'partial',
 		protection: 'caution',
 		explain:
-			'The system may still be downloading this. Check the notifications before you delete it.'
+			'the system may still be downloading this'
 	},
 	{
 		id: 'rom',
@@ -308,7 +308,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'games',
 		subtype: 'rom',
 		protection: 'caution',
-		explain: 'You will need to copy the ROM back to play it again.'
+		explain: "you'll need to copy the ROM back to play it"
 	},
 	{
 		id: 'rom-folder',
@@ -319,7 +319,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'games',
 		subtype: 'rom',
 		protection: 'caution',
-		explain: 'You will need to copy the ROM back to play it again.'
+		explain: "you'll need to copy the ROM back to play it"
 	},
 	{
 		id: 'bubble',
@@ -339,8 +339,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'owner',
 		protection: 'managed',
 		owner: 'tid',
-		part: 'base',
-		explain: 'Use Uninstall so LiveArea stays in sync.'
+		part: 'base'
 	},
 	{
 		id: 'psm',
@@ -358,8 +357,7 @@ export const DEFAULT_RULES: Rule[] = [
 		glob: ['{dev}:theme/**'],
 		category: 'apps',
 		subtype: 'theme',
-		protection: 'managed',
-		explain: 'Remove themes in Settings › Themes & Backgrounds so the system forgets them too.'
+		protection: 'managed'
 	},
 	{
 		id: 'patch',
@@ -369,7 +367,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'tid',
 		part: 'update',
-		explain: 'The game goes back to its original version until you download the update again.'
+		explain: 'the game goes back to its first version until you download the update'
 	},
 	{
 		id: 'addcont',
@@ -379,7 +377,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'tid',
 		part: 'dlc',
-		explain: 'The DLC disappears from the game until you download it again.'
+		explain: 'the DLC leaves the game until you download it again'
 	},
 	{
 		id: 'repatch',
@@ -389,7 +387,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'tid',
 		part: 'mod',
-		explain: 'The game runs without this mod.'
+		explain: 'the game runs without this mod'
 	},
 	{
 		id: 'appmeta',
@@ -417,7 +415,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'cruft',
 		subtype: 'orphan',
 		protection: 'caution',
-		explain: 'No installed title claims this save. Deleting it is permanent.'
+		explain: 'no installed title claims this save'
 	},
 	{
 		id: 'vita-save',
@@ -428,7 +426,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'save',
 		part: 'saves',
-		explain: 'Your progress in this game is lost for good. There is no undo.'
+		explain: 'your progress in this game is lost'
 	},
 	{
 		id: 'psp-iso',
@@ -440,7 +438,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'file',
 		part: 'base',
-		explain: 'You will need to copy the game back to play it again.'
+		explain: "you'll need to copy the game back to play it"
 	},
 	{
 		id: 'psp-save',
@@ -451,7 +449,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'psp',
 		part: 'saves',
-		explain: 'Your progress in this game is lost for good. There is no undo.'
+		explain: 'your progress in this game is lost'
 	},
 	{
 		id: 'psp-savestate',
@@ -460,7 +458,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'saves',
 		subtype: 'state',
 		protection: 'caution',
-		explain: 'Savestates are lost for good. In-game saves are kept.'
+		explain: 'only in-game saves stay'
 	},
 	{
 		id: 'ps1-game',
@@ -472,7 +470,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'psp',
 		part: 'base',
-		explain: 'You will need to copy the game back to play it again.'
+		explain: "you'll need to copy the game back to play it"
 	},
 	{
 		id: 'psp-game',
@@ -484,7 +482,7 @@ export const DEFAULT_RULES: Rule[] = [
 		protection: 'caution',
 		owner: 'psp',
 		part: 'base',
-		explain: 'You will need to copy the game back to play it again.'
+		explain: "you'll need to copy the game back to play it"
 	},
 	{
 		id: 'psp-homebrew',
@@ -501,7 +499,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'apps',
 		subtype: 'emulator',
 		protection: 'caution',
-		explain: 'Adrenaline settings and plugins live here.'
+		explain: 'Adrenaline keeps its settings and plugins here'
 	},
 	{
 		id: 'vitashell',
@@ -520,7 +518,7 @@ export const DEFAULT_RULES: Rule[] = [
 
 		owner: 'data',
 		part: 'data',
-		explain: 'The title loses its data, settings and progress kept in this folder.'
+		explain: 'the title loses the data, settings and progress kept here'
 	},
 	{
 		id: 'data-unowned',
@@ -529,7 +527,7 @@ export const DEFAULT_RULES: Rule[] = [
 		category: 'apps',
 		subtype: 'unowned',
 
-		explain: 'No installed title claims this folder, but a plugin or app may still read it.'
+		explain: 'a plugin or app may still read it'
 	},
 	{
 		id: 'video',
