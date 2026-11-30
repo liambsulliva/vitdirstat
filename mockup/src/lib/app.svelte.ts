@@ -146,6 +146,10 @@ export interface SummarySection {
 	rows: OpResult[];
 }
 
+/** Where a modal flow stands: select and confirm, its in-modal progress, or why it failed. */
+export type ModalStage =
+	{ state: 'confirm' } | { state: 'running' } | { state: 'failed'; reason: string };
+
 export interface Job {
 	op: FileOp;
 	title: string;
@@ -170,6 +174,8 @@ export interface Job {
 	isResolved: boolean;
 	isCancelled: boolean;
 	isRecovery: boolean;
+	/** Runs inside the modal that started it, which closes with a toast when it ends. */
+	isModal: boolean;
 	install: InstallInfo | null;
 	done: OpResult[];
 	failed: OpResult[];
@@ -227,7 +233,16 @@ export type Overlay =
 	| { kind: 'details'; target: NodeId }
 	| { kind: 'lock'; target: NodeId }
 	| { kind: 'confirm'; ids: NodeId[] }
-	| { kind: 'uninstall'; titleKey: string; name: string; rows: UninstallRow[]; index: number }
+	| {
+			kind: 'uninstall';
+			titleKey: string;
+			name: string;
+			rows: UninstallRow[];
+			index: number;
+			stage: ModalStage;
+			/** How far the promoter has got, 0 to 1, while running. */
+			share: number;
+	  }
 	| { kind: 'settings'; index: number; editing: number | null }
 	| { kind: 'report'; title: string; lines: string[] }
 	| {
@@ -247,8 +262,8 @@ export type Overlay =
 			index: number;
 			isKeyboardOpen: boolean;
 	  }
-	| { kind: 'extract'; target: NodeId }
-	| { kind: 'install'; target: NodeId; info: InstallInfo }
+	| { kind: 'extract'; target: NodeId; stage: ModalStage; choice: 'both' | 'replace' }
+	| { kind: 'install'; target: NodeId; info: InstallInfo; stage: ModalStage }
 	| { kind: 'sfo'; path: string; name: string; rows: [string, string][]; index: number }
 	| { kind: 'progress' }
 	| { kind: 'conflict'; index: number; isForAll: boolean }
@@ -929,36 +944,43 @@ class App {
 			titleKey: key,
 			name: title.name,
 			rows,
-			index: rows.length
+			index: rows.length,
+			stage: { state: 'confirm' },
+			share: 0
 		});
+	}
+
+	/** The promoter works inside the Uninstall modal, which closes with a toast. */
+	private runUninstall(o: Extract<Overlay, { kind: 'uninstall' }>): void {
+		o.stage = { state: 'running' };
+		o.share = 0;
+		const isFailing = this.sim.outcome === 'failure';
+		clearInterval(this.jobTimer);
+		this.jobTimer = setInterval(() => {
+			o.share = Math.min(1, o.share + 0.05);
+			if (isFailing && o.share >= 0.6) {
+				clearInterval(this.jobTimer);
+				o.stage = {
+					state: 'failed',
+					reason: 'The promoter refused it (error 0x80870004). Nothing was removed.'
+				};
+				return;
+			}
+			if (o.share >= 1) {
+				clearInterval(this.jobTimer);
+				this.finishUninstall(o);
+			}
+		}, 100);
 	}
 
 	private finishUninstall(o: Extract<Overlay, { kind: 'uninstall' }>): void {
 		const ids = o.rows.filter((r) => r.isChecked).flatMap((r) => r.ids);
 		const freed = this.model.free(ids);
-		const left = o.rows.filter((r) => !r.isChecked);
-		const title = this.model.titles.get(o.titleKey);
-		const licence = this.model.devices
-			.map((d) => `${d.device}:license/app/${title?.titleId}`)
-			.filter((p) => this.findPath(p) !== NO_NODE);
-		const lines = [`Freed ${formatSize(freed)}.`];
-		if (left.length === 0 && licence.length === 0) lines.push('Nothing of it is left on the card.');
-		else {
-			lines.push('Still on the card:');
-			for (const r of left) lines.push(`${r.label}, ${r.detail}, ${formatSize(r.size)}`);
-			for (const p of licence) lines.push(`Licence, ${p}. Kept so a reinstall still launches.`);
-		}
 		this.marks.folders.clear();
 		this.marks.library.clear();
-		this.overlays = [{ kind: 'report', title: `Uninstalled ${o.name}`, lines }];
+		this.overlays = [];
 		this.refresh();
-	}
-
-	private findPath(path: string): NodeId {
-		const tree = this.model.tree;
-		for (let id = 0; id < tree.length; id++)
-			if (tree.path(id) === path && !this.model.deleted[id]) return id;
-		return NO_NODE;
+		this.say(`Uninstalled ${o.name}. Freed ${formatSize(freed)}.`);
 	}
 
 	// Hold to confirm
@@ -993,7 +1015,7 @@ class App {
 	private confirmHeld(): void {
 		const o = this.topOverlay();
 		if (o?.kind === 'confirm') this.finishDelete(o.ids);
-		else if (o?.kind === 'uninstall') this.finishUninstall(o);
+		else if (o?.kind === 'uninstall') this.runUninstall(o);
 		else if (o?.kind === 'expert') {
 			this.isExpertMode = true;
 			this.closeOverlay();
@@ -1215,16 +1237,17 @@ class App {
 		);
 	}
 
-	runExtractHere(src: NodeId): void {
+	runExtractHere(o: Extract<Overlay, { kind: 'extract' }>): void {
 		const tree = this.model.tree;
+		const src = o.target;
 		const parent = tree.parent[src];
 		const dev = this.model.device(tree.device[src]);
-		if (dev && this.unpackedBytes(src) > dev.free) {
-			this.say(`Not enough room on ${dev.device} to extract it.`);
-			return;
-		}
+		if (dev && this.unpackedBytes(src) > dev.free) return;
 		const items = this.opItems('extract', [src], parent);
-		this.startJob('extract', items, tree.path(parent), tree.device[src]);
+		this.startJob('extract', items, tree.path(parent), tree.device[src], null, false, true);
+		// A folder already there was settled in the modal, with < and >.
+		if (this.job) this.job.forAll = o.choice;
+		o.stage = { state: 'running' };
 	}
 
 	openName(mode: 'rename' | 'folder', target: NodeId): void {
@@ -1273,14 +1296,11 @@ class App {
 
 	openInstall(src: NodeId): void {
 		const info = installInfo(this.model.tree, this.model.titles, src, this.modelSizes().value[src]);
-		this.openOverlay({ kind: 'install', target: src, info });
+		this.openOverlay({ kind: 'install', target: src, info, stage: { state: 'confirm' } });
 	}
 
 	runInstall(o: Extract<Overlay, { kind: 'install' }>): void {
-		if (o.info.installedBytes > (this.model.device('ux0')?.free ?? 0)) {
-			this.say('Not enough room on ux0 to install it.');
-			return;
-		}
+		if (o.info.installedBytes > (this.model.device('ux0')?.free ?? 0)) return;
 		const info = o.info;
 		const files = installSteps(info);
 		const item: OpItem = {
@@ -1290,7 +1310,8 @@ class App {
 			files,
 			conflict: NO_NODE
 		};
-		this.startJob('install', [item], info.destination, 'ux0', info);
+		this.startJob('install', [item], info.destination, 'ux0', info, false, true);
+		o.stage = { state: 'running' };
 	}
 
 	openSfo(src: NodeId): void {
@@ -1311,7 +1332,8 @@ class App {
 		dest: string,
 		destDevice: string,
 		install: InstallInfo | null = null,
-		isRecovery = false
+		isRecovery = false,
+		isModal = false
 	): void {
 		const totalBytes = items.reduce((s, i) => s + i.bytes, 0);
 		const totalFiles = items.reduce((s, i) => s + i.files.length, 0);
@@ -1346,13 +1368,14 @@ class App {
 			isResolved: false,
 			isCancelled: false,
 			isRecovery,
+			isModal,
 			install,
 			done: [],
 			failed: [],
 			skipped: []
 		};
 		this.cancelHold();
-		this.overlays = [{ kind: 'progress' }];
+		if (!isModal) this.overlays = [{ kind: 'progress' }];
 		clearInterval(this.jobTimer);
 		this.jobTimer = setInterval(() => this.jobTick(), 100);
 	}
@@ -1499,6 +1522,7 @@ class App {
 		clearInterval(this.jobTimer);
 		const j = this.job;
 		if (!j) return;
+		if (j.isModal) return this.finishModalJob(j);
 		const m = this.model;
 		const verb = OP_VERB[j.op];
 		if (j.isCancelled) {
@@ -1557,6 +1581,32 @@ class App {
 		this.memo.clear();
 		this.refresh();
 		this.overlays = [{ kind: 'summary', title, lead, sections, recovery: null, index: 0 }];
+	}
+
+	/** A job that ran inside its modal: success closes it with a toast; a failure or a stop stays in the modal. */
+	private finishModalJob(j: Job): void {
+		const done = j.done.reduce((s, d) => s + d.bytes, 0);
+		const dest = this.model.device(j.destDevice);
+		if (dest) dest.free = Math.max(0, dest.free - done);
+		const o = this.topOverlay();
+		this.job = null;
+		this.memo.clear();
+		this.refresh();
+		const reason = j.isCancelled
+			? j.op === 'install'
+				? 'Stopped. Nothing was installed.'
+				: 'Stopped. The part already written was removed.'
+			: j.failed.length > 0
+				? FAIL_REASON[j.op]
+				: undefined;
+		if (reason && (o?.kind === 'extract' || o?.kind === 'install')) {
+			o.stage = { state: 'failed', reason };
+			return;
+		}
+		this.overlays = [];
+		const name = j.items[0]?.name ?? '';
+		if (j.op === 'install') this.say(`Installed ${name}. Its bubble is on the home screen.`);
+		else this.say(`Extracted to ${j.dest}${j.dest.endsWith(':') ? '' : '/'}${name}.`);
 	}
 
 	/** What the launch check shows when the journal holds a move that never finished. */
@@ -2142,7 +2192,9 @@ class App {
 				this.openName('folder', this.openFolder());
 				break;
 			case 'extracthere':
-				this.overlays = [{ kind: 'extract', target: this.source(id) }];
+				this.overlays = [
+					{ kind: 'extract', target: this.source(id), stage: { state: 'confirm' }, choice: 'both' }
+				];
 				break;
 			case 'extractto':
 				this.closeOverlay();
@@ -2598,6 +2650,11 @@ class App {
 				else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'uninstall': {
+				if (o.stage.state === 'running') return;
+				if (o.stage.state === 'failed') {
+					if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+					return;
+				}
 				const last = o.rows.length;
 				if (btn === 'up') o.index = Math.max(0, o.index - 1);
 				else if (btn === 'down') o.index = Math.min(last, o.index + 1);
@@ -2631,12 +2688,17 @@ class App {
 				} else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'extract':
-				if (btn === 'cross') this.runExtractHere(o.target);
-				else if (btn === 'circle') this.closeOverlay();
-				return;
 			case 'install':
-				if (btn === 'cross') this.runInstall(o);
-				else if (btn === 'circle') this.closeOverlay();
+				if (o.stage.state === 'running') {
+					if (btn === 'circle') this.cancelJob();
+				} else if (o.stage.state === 'failed') {
+					if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+				} else if (btn === 'circle') this.closeOverlay();
+				else if (btn === 'cross') {
+					if (o.kind === 'extract') this.runExtractHere(o);
+					else this.runInstall(o);
+				} else if (o.kind === 'extract' && (btn === 'left' || btn === 'right'))
+					o.choice = o.choice === 'both' ? 'replace' : 'both';
 				return;
 			case 'sfo':
 				if (btn === 'up') o.index = Math.max(0, o.index - 1);

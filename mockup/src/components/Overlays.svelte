@@ -44,7 +44,7 @@
 	{:else if overlay.kind === 'name'}
 		<NameDialog {overlay} />
 	{:else if overlay.kind === 'extract'}
-		<ExtractHere target={overlay.target} />
+		<ExtractHere {overlay} />
 	{:else if overlay.kind === 'install'}
 		<InstallConfirm {overlay} />
 	{:else if overlay.kind === 'sfo'}
