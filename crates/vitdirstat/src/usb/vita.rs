@@ -148,6 +148,25 @@ mod real {
         }
     }
 
+    /// The shell's events, which its lock calls need, set up once.
+    fn shell_events() {
+        static EVENTS: std::sync::Once = std::sync::Once::new();
+        EVENTS.call_once(|| {
+            // SAFETY: plain call; the lock calls need it once per process.
+            let r = unsafe { sce::sceShellUtilInitEvents(0) };
+            log!("usb: shell events: {r:#010x}");
+        });
+    }
+
+    /// At launch: nothing of this run can hold the PS button or the menus
+    /// yet, so whatever is locked in the app's name goes.
+    pub fn unlock_at_launch() {
+        shell_events();
+        // SAFETY: plain call with the flags a session locks.
+        let r = unsafe { sce::sceShellUtilUnlock(SHELL_LOCKS) };
+        log!("usb: unlock the PS button and menus at launch: {r:#010x}");
+    }
+
     impl Real {
         /// Tells the module the session began; unloads a copy this session
         /// loaded if it refuses.
@@ -308,12 +327,7 @@ mod real {
         }
 
         fn lock_shell(&mut self) {
-            static EVENTS: std::sync::Once = std::sync::Once::new();
-            EVENTS.call_once(|| {
-                // SAFETY: plain call; the lock needs it once per process.
-                let r = unsafe { sce::sceShellUtilInitEvents(0) };
-                log!("usb: shell events: {r:#010x}");
-            });
+            shell_events();
             // SAFETY: plain call with lock flags.
             let r = unsafe { sce::sceShellUtilLock(SHELL_LOCKS) };
             log!("usb: lock the PS button and menus: {r:#010x}");
@@ -417,6 +431,10 @@ impl Control {
                 ""
             }
         );
+        #[cfg(not(feature = "usb-stub"))]
+        if supported {
+            real::unlock_at_launch();
+        }
         Control { shared: Arc::new(Shared::default()), thread: None, supported }
     }
 

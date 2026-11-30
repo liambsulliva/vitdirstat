@@ -83,6 +83,19 @@ PROBE = ["start", "load", "begin", "table", "card", "end"]
 PROBE_NEVER = [r"usb: unmount ", r"usb: expose ", r"usb: stop MTP", r"usb: lock the PS", r"usb: close other apps"]
 
 
+# Every button a suite or `vita screenshot --system` presses, PS first.
+BUTTONS = ["ps", "start", "select", "cross", "circle", "square", "triangle", "up", "down", "left", "right", "l", "r"]
+
+
+def release_buttons():
+    """Lets go of every synthetic button. A suite stopped in the middle of a
+    press, or of the screenshot combo that holds PS, could otherwise leave
+    one held, and a held PS makes the real PS button do nothing."""
+    import e2e
+
+    e2e.vita("cmd", "; ".join(f"release {b}" for b in BUTTONS), check=False)
+
+
 class Surprise(Exception):
     """Something the stage didn't expect; the run stops here."""
 
@@ -434,7 +447,11 @@ def main(argv=None, make_vita=None, ask=None):
     if make_vita is None:
         import traceflag
 
+        import atexit
+
         traceflag.protect()
+        # Registered after protect(), so it runs first at exit, SIGTERM included.
+        atexit.register(release_buttons)
         traceflag.set_to("dry\n")
     run = Run(vita, ask or Asker(args.confirm_dir), args.vpk, args.probe_vpk, args.skip_install)
     print(f"real USB stages: {', '.join(stages)}; screens in {args.out}")
