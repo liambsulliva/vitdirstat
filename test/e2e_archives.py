@@ -46,6 +46,18 @@ def to_row(s, h, log, row):
     return False
 
 
+def back_out(s, h, log):
+    """○ until the Extract to picker closes. It opens in the archive's own
+    folder, and its ○ goes up a level before it closes, as in Copy."""
+    for _ in range(8):
+        if s.state.get("ops") == "none":
+            break
+        s.step("○ backs out of the picker", lambda: h.press("circle"), ops=lambda v: v == "none" or (v or "").startswith("Dest:"))
+    s.check("the picker closed without extracting",
+            s.state.get("ops") == "none" and not any(re.search(r"Extract job \d+", l) for l in log.lines()),
+            f"ops={s.state.get('ops')!r}")
+
+
 def section(s, h, log):
     """Drives Extract and Install up to their screens on files the card
     already has. A file the walk can't reach is skipped, not failed, and the
@@ -91,7 +103,7 @@ def _section(s, h, log):
                    ops=lambda v: (v or "").startswith("Dest:Extract"))
             s.shot("extract-to")
             s.step("↓ moves in the picker", lambda: h.press("down"), ops=lambda v: (v or "").startswith("Dest:Extract"))
-            s.step("○ backs out", lambda: h.press("circle"), ops="none")
+            back_out(s, h, log)
         else:
             s.fail("the menu offers Extract to", s.state.get("menu"))
     else:

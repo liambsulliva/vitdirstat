@@ -553,6 +553,43 @@ class ArchiveSectionTests(unittest.TestCase):
             ea.section(s, h, log)
         self.assertEqual((app.st["view"], app.st["mode"]), ("ux0:", "Map"))
 
+    def test_back_out_climbs_the_picker_to_closed(self):
+        # Run 10: the picker opened three levels down, in the archive's own
+        # folder, and one ○ only went up a level.
+        class Picker:
+            def __init__(self):
+                self.depth, self.lines = 3, []
+
+            def press(self, b):
+                if b == "circle":
+                    self.depth -= 1
+                ops = f"Dest:Extract:ux0:data:{self.depth}" if self.depth > 0 else "none"
+                self.lines.append({"ops": ops})
+
+        class Suite(FakeSuite):
+            def step(self, name, gesture, **expect):
+                gesture()
+                self.state = dict(picker.lines[-1])
+                if not all(want(self.state.get(k)) for k, want in expect.items()):
+                    self.failed.append(name)
+
+        picker = Picker()
+        s, h, log = Suite(), FakeHuman(picker), FakeLog(picker)
+        log.lines = lambda: []
+        s.state = {"ops": "Dest:Extract:ux0:data:3"}
+        ea.back_out(s, h, log)
+        self.assertEqual(s.failed, [])
+        self.assertEqual(h.sent, 3)
+        self.assertEqual(picker.depth, 0)
+
+    def test_back_out_fails_when_a_job_started(self):
+        app, s, h, log = rig(ops="Dest:Extract:ux0:")
+        s.step = lambda name, gesture, **expect: (gesture(), s.state.update(app.lines[-1]))
+        log.lines = lambda: ["[ 9.0] Extract job 1 ended in 5 ms: 1 done"]
+        s.state = dict(app.st)
+        ea.back_out(s, h, log)
+        self.assertEqual(s.failed, ["the picker closed without extracting"])
+
     def test_a_vpk_is_reached_and_its_install_confirm_opens(self):
         cards = {"ux0": card(UX0)}
         app = CardApp(cards)
