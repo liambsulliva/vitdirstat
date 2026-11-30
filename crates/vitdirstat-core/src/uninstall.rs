@@ -43,6 +43,15 @@ pub fn removable(access: &Access, path: &str) -> Result<(), Denied> {
     }
 }
 
+/// The uninstall's last check before it removes anything, with the
+/// person's Expert setting and the devices out of reach, such as one USB
+/// mode has: every path must still be removable. `Err` is the modal's line.
+pub fn recheck(rules: &crate::Rules, expert: bool, unavailable: Vec<(String, String)>, paths: &[String]) -> Result<(), String> {
+    let mut access = Access::new(rules, expert);
+    access.unavailable = unavailable;
+    paths.iter().try_for_each(|p| removable(&access, p).map_err(|d| d.sentence()))
+}
+
 /// `rows` with every path Uninstall may not remove left out, and rows left
 /// with no path dropped.
 pub fn reachable(rows: Vec<Row>, access: &Access) -> Vec<Row> {
@@ -217,6 +226,19 @@ mod tests {
         assert_eq!(labels, ["Base app", "rePatch"]);
         assert_eq!(rows[1].paths, ["ux0:rePatch/PCSE00120"]);
         assert_eq!(rows[1].detail, "ux0:rePatch/PCSE00120");
+    }
+
+    #[test]
+    fn the_last_check_refuses_locked_paths_unless_expert_and_devices_out_of_reach() {
+        let rules = crate::Rules::builtin();
+        let paths = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(recheck(&rules, false, vec![], &paths(&["ux0:patch/PCSE00120", "ux0:tai"])).is_err(), "ux0:tai is locked");
+        assert!(recheck(&rules, false, vec![], &paths(&["ux0:id.dat"])).is_err());
+        assert!(recheck(&rules, false, vec![], &paths(&["ux0:app/PCSE00120", "ux0:patch/PCSE00120"])).is_ok());
+        assert!(recheck(&rules, true, vec![], &paths(&["ux0:tai"])).is_ok(), "Expert mode turns Locked into Caution");
+        assert!(recheck(&rules, true, vec![], &paths(&["ur0:user/00/savedata/PCSE00120"])).is_err(), "ur0 stays read-only");
+        let usb = vec![("uma0".to_string(), "uma0 is connected over USB.".to_string())];
+        assert_eq!(recheck(&rules, true, usb, &paths(&["uma0:rePatch/PCSE00120"])), Err("uma0 is connected over USB.".into()));
     }
 
     #[test]

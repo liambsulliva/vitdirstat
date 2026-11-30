@@ -207,6 +207,8 @@ struct Uninstalling {
 /// `progress`'s Stop ends it.
 fn measure(path: &str, progress: &vitdirstat_core::archive::Progress) -> Result<u64, String> {
     use vitdirstat_core::archive;
+    // USB mode waits for the read, and a device it already has stops it.
+    let _hold = crate::usb::lock::hold(path).map_err(|b| b.to_string())?;
     let mut f = VitaFile::open(path).map_err(|e| e.to_string())?;
     let head = f.read_at(0, HEAD).map_err(|e| e.to_string())?;
     let name = path.rsplit(['/', ':']).next().unwrap_or(path);
@@ -327,12 +329,12 @@ impl Io {
                 .map_err(|e| log!("can't start reading the title: {e}"))
                 .ok();
             }
-            Request::Uninstall { title_id, paths } => {
+            Request::Uninstall { title_id, paths, expert } => {
                 let step = Arc::new(std::sync::atomic::AtomicU8::new(0));
                 let s = Arc::clone(&step);
                 let dry = std::fs::read_to_string(super::TRACE_FLAG).is_ok_and(|t| t.contains("dry"));
                 match crate::background::Background::start("uninstall", move |_| {
-                    super::install::uninstall(&title_id, &paths, &s, dry)
+                    super::install::uninstall(&title_id, &paths, expert, &s, dry)
                 }) {
                     Ok(work) => self.uninstalling = Some(Uninstalling { work, step, shown: 0 }),
                     Err(e) => ui::uninstall_ended(app, Err(format!("The uninstall couldn't start: {e}."))),

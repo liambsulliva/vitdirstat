@@ -63,6 +63,9 @@ fn folder_size(card: &mut VitaCard, path: &str, progress: &archive::Progress) ->
 /// Title, title ID, version and sizes for the install confirm. `Err` is
 /// the line the confirm shows instead.
 pub fn info(path: &str, package_bytes: u64, progress: &archive::Progress) -> Result<InstallInfo, String> {
+    // USB mode waits for the reads, and a device it already has stops them.
+    let _package = crate::usb::lock::hold(path).map_err(|b| b.to_string())?;
+    let _ux0 = crate::usb::lock::hold("ux0:").map_err(|b| b.to_string())?;
     let (sfo, installed_bytes) = if is_vpk(path) {
         let f = VitaFile::open(path).map_err(|e| e.to_string())?;
         let sfo = archive::read_member(f, SFO, MAX_SFO).map_err(|e| e.to_string())?;
@@ -240,6 +243,8 @@ fn promote_error(code: u32) -> String {
 /// The title in `ux0:app/<title_id>`, from its param.sfo, for the
 /// Uninstall modal's heading and save folders.
 pub fn title(title_id: &str) -> Option<vitdirstat_core::owner::Title> {
+    // USB mode waits for the read, and a ux0 it already has skips it.
+    let _hold = crate::usb::lock::hold("ux0:").ok()?;
     let bytes = read_all(&format!("ux0:app/{title_id}/{SFO}"), MAX_SFO)?;
     let sfo = Sfo::parse(&bytes).ok()?;
     vitdirstat_core::owner::Title::from_sfo(&sfo, Default::default())
@@ -250,7 +255,13 @@ pub fn title(title_id: &str) -> Option<vitdirstat_core::owner::Title> {
 /// has the promoter remove the app folder and its LiveArea bubble.
 /// `step` follows along for the modal. A dry run walks the steps and
 /// changes nothing.
-pub fn uninstall(title_id: &str, paths: &[String], step: &std::sync::atomic::AtomicU8, dry: bool) -> Result<(), String> {
+pub fn uninstall(
+    title_id: &str,
+    paths: &[String],
+    expert: bool,
+    step: &std::sync::atomic::AtomicU8,
+    dry: bool,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let tid = std::ffi::CString::new(title_id).map_err(|_| "Bad title ID.".to_string())?;
     // USB mode can't take a device while the uninstall works on it, and a
@@ -265,12 +276,12 @@ pub fn uninstall(title_id: &str, paths: &[String], step: &std::sync::atomic::Ato
         .collect::<Result<Vec<_>, _>>()
         .map_err(|b| b.to_string())?;
     // The checklist already left out what the rules refuse; this holds
-    // the line here too, so ur0 and VitDirStat's own data stay untouched.
-    let rules = vitdirstat_core::Rules::builtin();
-    let access = vitdirstat_core::fileop::Access::new(&rules, true);
-    for path in paths {
-        vitdirstat_core::uninstall::removable(&access, path).map_err(|d| d.sentence())?;
-    }
+    // the line here too, with the person's Expert setting and USB mode's
+    // device out of reach.
+    let unavailable = crate::usb::lock::device()
+        .map(|d| vec![(d.clone(), crate::usb::lock::Blocked { device: d }.to_string())])
+        .unwrap_or_default();
+    vitdirstat_core::uninstall::recheck(&vitdirstat_core::Rules::builtin(), expert, unavailable, paths)?;
     if dry {
         log!("uninstall: dry run for {title_id}, removing nothing ({} folders ticked)", paths.len());
         for s in 0..3 {

@@ -365,7 +365,8 @@ impl App {
         // The promoter removes the base app; the rest goes first, file by file.
         let paths: Vec<String> = rows.iter().filter(|r| r.checked && !r.locked).flat_map(|r| r.paths.clone()).collect();
         self.viewers.stage = Stage::Running { step: 0 };
-        self.actions.push(Action::View(Request::Uninstall { title_id, paths }));
+        let expert = self.expert();
+        self.actions.push(Action::View(Request::Uninstall { title_id, paths, expert }));
         draw_confirm(self);
         true
     }
@@ -1073,6 +1074,7 @@ mod tests {
             asked.contains(&Action::View(Request::Uninstall {
                 title_id: "PCSE00120".into(),
                 paths: vec!["ux0:patch/PCSE00120".into()],
+                expert: false,
             })),
             "{asked:?}"
         );
