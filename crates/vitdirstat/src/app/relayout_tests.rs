@@ -1,0 +1,90 @@
+//! The map's caches: an unchanged view never works out its colour classes
+//! or layout again, and an input during a scan reuses them.
+
+use vitdirstat_core::{Metric, Tree};
+
+use super::{App, Button, Recomputed, Status, Usage};
+use crate::font::NoFont;
+
+fn card() -> Tree {
+    let mut tree = Tree::new("ux0:", 4096);
+    for d in 0..6 {
+        let dir = tree.add_dir(tree.root(), &format!("folder{d}"));
+        for f in 0..20 {
+            tree.add_file(dir, &format!("file{f}.bin"), (d * 20 + f + 1) as u64 * 65536);
+        }
+    }
+    tree.sort_children(Metric::Allocated);
+    tree
+}
+
+fn status() -> Status {
+    Status { usage: Usage { total: 1 << 34, free: 1 << 33 }, ..Status::default() }
+}
+
+fn counts(classes: u32, layouts: u32) -> Recomputed {
+    Recomputed { classes, layouts }
+}
+
+#[test]
+fn an_unchanged_view_never_recomputes() {
+    let tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, status());
+    assert_eq!(app.recomputed, counts(1, 1));
+    for _ in 0..10 {
+        app.press(Button::Right, &tree);
+        app.press(Button::Down, &tree);
+        app.relayout(&tree, status());
+    }
+    app.press(Button::Start, &tree);
+    app.press(Button::Back, &tree);
+    app.relayout(&tree, status());
+    assert_eq!(app.recomputed, counts(1, 1), "frames over an unchanged view recomputed");
+}
+
+#[test]
+fn going_in_and_back_reuses_the_cached_layout() {
+    let tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, status());
+    assert!(app.press(Button::Open, &tree));
+    app.relayout(&tree, status());
+    assert_eq!(app.recomputed, counts(1, 2));
+    assert!(app.press(Button::Back, &tree));
+    app.relayout(&tree, status());
+    assert_eq!(app.recomputed, counts(1, 2), "the root's layout came back from the cache");
+}
+
+#[test]
+fn an_input_during_a_scan_reuses_the_last_live_update() {
+    let mut tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, status());
+    // The scan adds files between frames.
+    for n in 0..5 {
+        let dir = tree.children(tree.root()).next().unwrap();
+        tree.add_file(dir, &format!("new{n}.bin"), 1 << 20);
+        app.press(Button::Right, &tree);
+        app.relayout_held(&tree, status());
+    }
+    assert_eq!(app.recomputed, counts(1, 1), "a press during the scan rebuilt the map");
+    // The paced live update takes the scan's progress in.
+    app.relayout(&tree, status());
+    assert_eq!(app.recomputed, counts(2, 2));
+    // And the next held relayout holds that one.
+    app.relayout_held(&tree, status());
+    assert_eq!(app.recomputed, counts(2, 2));
+}
+
+#[test]
+fn a_held_relayout_still_lays_out_a_new_folder() {
+    let mut tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, status());
+    let dir = tree.children(tree.root()).next().unwrap();
+    tree.add_file(dir, "late.bin", 1 << 20);
+    assert!(app.press(Button::Open, &tree));
+    app.relayout_held(&tree, status());
+    assert_eq!(app.recomputed.layouts, 2, "the new view needs its own layout");
+}
