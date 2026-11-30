@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vitdirstat_core::fileop::{
-    Access, Choice, Hooks, Job, Op, Producer, Progress, Run, STAGING, Summary, device, join, keep_both_name, measure, names_in, remove_all,
+    Access, Choice, Hooks, Job, Op, Producer, Progress, Run, STAGING, Summary, join, keep_both_name, measure, names_in, remove_all,
 };
 use vitdirstat_core::{Rules, format};
 
@@ -31,7 +31,7 @@ struct Shared {
     version: u64,
     cancel: bool,
     answer: Option<(Choice, bool)>,
-    /// The ended job's op, summary and the devices it touched.
+    /// The ended job's op, summary and the folders it changed.
     done: Option<(Op, Summary, Vec<String>)>,
     running: bool,
 }
@@ -51,7 +51,7 @@ pub struct FileOps {
 pub struct Outcome {
     /// Something on screen changed.
     pub redraw: bool,
-    /// Devices to scan again, since a job or a rename changed them.
+    /// Folders to scan again, since a job or a new folder changed them.
     pub rescan: Vec<String>,
 }
 
@@ -143,7 +143,7 @@ impl FileOps {
                         out.redraw = true;
                     }
                 }
-                Request::Rescan(devices) => out.rescan.extend(devices),
+                Request::Rescan(folders) => out.rescan.extend(folders),
             }
         }
         if let Some(text) = self.ime.poll() {
@@ -160,10 +160,13 @@ impl FileOps {
             app.update_job(view);
             out.redraw = true;
         }
-        if let Some((op, summary, devices)) = done {
+        if let Some((op, summary, folders)) = done {
             log!("job done: {}. {}", summary.title, summary.lead);
             app.job_done(op, summary);
-            out.rescan.extend(devices);
+            if !folders.is_empty() {
+                log!("rescan {} after a file operation", folders.join(", "));
+            }
+            out.rescan.extend(folders);
             out.redraw = true;
         }
         out
@@ -183,7 +186,6 @@ impl FileOps {
         let dry = self.dry;
         let spawned = thread::Builder::new().name("fileop".into()).stack_size(WORKER_STACK).spawn(move || {
             let started = Instant::now();
-            let devices = touched(&job);
             // USB mode can't take a device while the job uses it; one it
             // already has fails the job's items there with the reason.
             let _holds: Vec<_> = job.devices().iter().filter_map(|d| crate::usb::lock::hold(&format!("{d}:")).ok()).collect();
@@ -191,7 +193,9 @@ impl FileOps {
             log!("{:?} job {} ended in {} ms: {}", job.op, job.id, started.elapsed().as_millis(), summary.counts);
             let (m, _) = &*shared;
             let mut s = lock(m);
-            s.done = Some((job.op, summary, devices));
+            // Only what the job changed is read again; a dry run or a job
+            // refused before any change reads nothing.
+            s.done = Some((job.op, summary, crate::rescan::folders(&job, dry)));
             s.running = false;
         });
         if let Err(e) = spawned {
@@ -210,19 +214,6 @@ fn job_access(rules: &Rules, expert: bool) -> Access<'_> {
         a.unavailable.push((d, reason));
     }
     a
-}
-
-/// The devices a job changes, to scan again afterwards.
-fn touched(job: &Job) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let sources = job.items.iter().map(|i| i.src.as_str()).filter(|_| job.op != Op::Copy && job.op != Op::Extract);
-    for path in sources.chain(job.dest.as_deref()) {
-        let d = device(path).to_string();
-        if !out.contains(&d) {
-            out.push(d);
-        }
-    }
-    out
 }
 
 struct WorkerHooks<'a> {
@@ -349,27 +340,6 @@ fn conflict_view(job: &Job, fs: &mut VitaCard, access: &Access, i: usize) -> Con
         there,
         this,
     }
-}
-
-/// Scans the named devices again after a job changed them. True when the
-/// device on screen, or one under All, starts over.
-pub fn rescan_devices(devices: &[Arc<super::Device>], names: &[String], open: usize) -> bool {
-    if names.is_empty() {
-        return false;
-    }
-    let chosen: Vec<Arc<super::Device>> = devices
-        .iter()
-        .filter(|d| {
-            names.iter().any(|n| n.eq_ignore_ascii_case(&d.label())) && lock(&d.scan).done && !crate::usb::lock::is_on_usb(d.name)
-        })
-        .cloned()
-        .collect();
-    for d in &chosen {
-        log!("rescan {} after a file operation", d.name);
-    }
-    let shown = open >= devices.len() || chosen.iter().any(|d| Arc::ptr_eq(d, &devices[open]));
-    super::restart_scans(chosen);
-    shown
 }
 
 fn clear_journal() {

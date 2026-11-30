@@ -908,3 +908,19 @@ fn rename_runs_as_a_job_with_the_full_check() {
     assert!(fs.exists("ux0:data/other"));
     assert_eq!(rename(&mut fs, "ux0:data/other", "named").summary().title, "Renamed named");
 }
+
+#[test]
+fn deleting_a_folder_of_apps_fails_on_its_first_listing() {
+    // Run 8: a Delete of ux0:app walked every app before failing on the
+    // lock, about 14 s on a full card.
+    let mut fs = big_card();
+    let rules = rules();
+    let access = Access::new(&rules, false);
+    let mut job = Job::new(82, Op::Delete, None, &sources(&["ux0:app"]), 0);
+    fs.lists = 0;
+    assert_eq!(job.run(&mut fs, &access, &mut TestHooks::default(), None), Run::Finished);
+    assert_eq!(job.items[0].phase, Phase::Failed);
+    assert!(fs.lists <= 2, "the job's check listed {} folders", fs.lists);
+    assert_eq!(job.progress.done_files, 0);
+    assert!(fs.exists("ux0:app/ABCD00000/f000.bin"));
+}

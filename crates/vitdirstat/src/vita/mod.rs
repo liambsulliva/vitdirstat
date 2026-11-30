@@ -9,6 +9,7 @@ mod font;
 mod ime;
 mod io;
 mod pad;
+mod rescan;
 mod memory;
 mod install;
 mod produce;
@@ -79,6 +80,9 @@ struct Scan {
     /// Classes changed after the scan (owners were worked out), so what the
     /// app derived from them is out of date.
     reclassified: bool,
+    /// A rescan after a file operation replaced the tree: each old node's
+    /// new id, or `NO_NODE` for one that's gone.
+    remap: Option<Vec<NodeId>>,
 }
 
 /// One mounted device and its scan.
@@ -123,7 +127,7 @@ pub fn run() {
         let Some((usage, cluster)) = device_state(name) else { continue };
         let scan = match load_cache(name, usage, cluster) {
             Some((tree, meta)) => {
-                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None, reclassified: false }
+                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None, reclassified: false, remap: None }
             }
             None => fresh_scan(name, usage, cluster),
         };
@@ -204,7 +208,7 @@ fn device_state(name: &str) -> Option<(Usage, u64)> {
 
 fn fresh_scan(name: &str, usage: Usage, cluster: u64) -> Scan {
     let tree = Tree::new(name, cluster);
-    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None, reclassified: false }
+    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None, reclassified: false, remap: None }
 }
 
 /// Scans `queue` one device after another on one thread, so two devices
@@ -636,9 +640,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         viewers.tick(&mut app, false);
         let out = fileops.frame(&mut app);
         needs_layout |= out.redraw;
-        if fileops::rescan_devices(devices, &out.rescan, open) {
-            (needs_layout, needs_reset, was_done) = (true, true, false);
-            combined = None;
+        // A job rescans only the folders it changed, off the frame.
+        if !out.rescan.is_empty() {
+            rescan::start(devices, out.rescan);
         }
         if app.ops_open() && with_tree(devices, open, &combined, |tree| app.tick(tree)) {
             needs_layout = true;
@@ -663,6 +667,17 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
 
         let shown: Vec<&Arc<Device>> = if open < devices.len() { vec![&devices[open]] } else { devices.iter().collect() };
         let mut scans: Vec<MutexGuard<Scan>> = shown.iter().map(|d| lock(&d.scan)).collect();
+        for s in scans.iter_mut() {
+            if let Some(map) = s.remap.take() {
+                if open < devices.len() {
+                    // What's gone falls back to the device root.
+                    app.remap(|id| map.get(id as usize).copied().filter(|&n| n != vitdirstat_core::tree::NO_NODE).unwrap_or(0));
+                } else {
+                    needs_reset = true;
+                }
+                s.reclassified = true;
+            }
+        }
         if scans.iter_mut().any(|s| std::mem::take(&mut s.reclassified)) {
             app.forget_classes();
             all_tree.forget();
