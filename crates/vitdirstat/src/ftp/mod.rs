@@ -17,9 +17,9 @@ mod vfs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vitdirstat_core::Rules;
 
@@ -31,6 +31,10 @@ pub const DEFAULT_PORT: u16 = 2121;
 /// Data connections take the first free port from here.
 const PASSIVE_PORTS: (u16, u16) = (50100, 50119);
 const MAX_SESSIONS: usize = 8;
+/// Connections that haven't signed in yet. Past this, the oldest of them
+/// is dropped for the newcomer, so strangers can't fill every slot and keep
+/// the owner out.
+const MAX_UNSIGNED: usize = 4;
 const SESSION_STACK: usize = 128 * 1024;
 const ACCEPT_TICK: Duration = Duration::from_millis(100);
 
@@ -87,6 +91,47 @@ pub(crate) struct Ctx {
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) next_passive: AtomicU16,
     pub(crate) upload_seq: AtomicU64,
+    /// Wrong PINs across every connection, for the lockout.
+    pub(crate) sign_ins: Mutex<SignIns>,
+}
+
+/// Wrong PINs count across connections, so reconnecting doesn't reset
+/// them. Every [`MISSES_PER_LOCK`] misses lock sign-in for a while,
+/// doubling each time up to [`LOCK_MAX`]: guessing a 6-digit PIN that way
+/// takes years, not hours.
+#[derive(Default)]
+pub(crate) struct SignIns {
+    pub(crate) misses: u32,
+    pub(crate) locked_until: Option<Instant>,
+}
+
+pub(crate) const MISSES_PER_LOCK: u32 = 5;
+const LOCK_FIRST: Duration = Duration::from_secs(30);
+const LOCK_MAX: Duration = Duration::from_secs(15 * 60);
+
+impl SignIns {
+    /// How long sign-in stays locked from `now`, if it is.
+    pub(crate) fn locked_for(&self, now: Instant) -> Option<Duration> {
+        self.locked_until.and_then(|t| t.checked_duration_since(now)).filter(|d| !d.is_zero())
+    }
+
+    pub(crate) fn miss(&mut self, now: Instant) {
+        self.misses += 1;
+        if self.misses % MISSES_PER_LOCK == 0 {
+            let doublings = (self.misses / MISSES_PER_LOCK - 1).min(16);
+            let lock = LOCK_FIRST.saturating_mul(1 << doublings).min(LOCK_MAX);
+            self.locked_until = Some(now + lock);
+        }
+    }
+}
+
+/// What the accept loop and a session share about one connection.
+#[derive(Default)]
+pub(crate) struct Slot {
+    pub(crate) signed_in: AtomicBool,
+    /// Set by the accept loop to drop a connection that hasn't signed in.
+    pub(crate) evict: AtomicBool,
+    pub(crate) done: AtomicBool,
 }
 
 /// A running server. [`Server::stop`] or dropping it ends every session.
@@ -114,6 +159,7 @@ impl Server {
             shutdown: Arc::new(AtomicBool::new(false)),
             next_passive: AtomicU16::new(PASSIVE_PORTS.0),
             upload_seq: AtomicU64::new(0),
+            sign_ins: Mutex::new(SignIns::default()),
         });
         let loop_ctx = Arc::clone(&ctx);
         let worker = thread::Builder::new()
@@ -163,27 +209,36 @@ impl Drop for Server {
 }
 
 fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
-    let mut live: Vec<(JoinHandle<()>, Arc<AtomicBool>)> = Vec::new();
+    // Oldest first.
+    let mut live: Vec<(JoinHandle<()>, Arc<Slot>)> = Vec::new();
     while !ctx.shutdown.load(Ordering::Acquire) {
-        live.retain(|(_, done)| !done.load(Ordering::Acquire));
+        live.retain(|(_, slot)| !slot.done.load(Ordering::Acquire));
         match listener.accept() {
             Ok((stream, peer)) => {
                 let _ = stream.set_nonblocking(false);
-                if live.len() >= MAX_SESSIONS {
+                let unsigned: Vec<&Arc<Slot>> = live
+                    .iter()
+                    .map(|(_, slot)| slot)
+                    .filter(|slot| !slot.signed_in.load(Ordering::Acquire) && !slot.evict.load(Ordering::Acquire))
+                    .collect();
+                let full = live.len() >= MAX_SESSIONS;
+                if unsigned.len() >= MAX_UNSIGNED || (full && !unsigned.is_empty()) {
+                    unsigned[0].evict.store(true, Ordering::Release);
+                } else if full {
                     let mut stream = stream;
                     let _ = stream.write_all(b"421 Too many connections.\r\n");
                     continue;
                 }
-                let done = Arc::new(AtomicBool::new(false));
-                let (sctx, sdone) = (Arc::clone(&ctx), Arc::clone(&done));
+                let slot = Arc::new(Slot::default());
+                let (sctx, sslot) = (Arc::clone(&ctx), Arc::clone(&slot));
                 let spawned = thread::Builder::new().name("ftp-session".into()).stack_size(SESSION_STACK).spawn(move || {
                     sctx.stats.clients.fetch_add(1, Ordering::AcqRel);
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session::run(stream, peer, &sctx)));
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session::run(stream, peer, &sctx, &sslot)));
                     sctx.stats.clients.fetch_sub(1, Ordering::AcqRel);
-                    sdone.store(true, Ordering::Release);
+                    sslot.done.store(true, Ordering::Release);
                 });
                 match spawned {
-                    Ok(h) => live.push((h, done)),
+                    Ok(h) => live.push((h, slot)),
                     Err(e) => log!("ftp can't start a session for {peer}: {e}"),
                 }
             }
@@ -200,14 +255,16 @@ fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
     log!("ftp stopped");
 }
 
-/// A fresh six-digit PIN from `random`, which gives uniform 32-bit values.
-pub fn make_pin(mut random: impl FnMut() -> u32) -> String {
+/// A fresh six-digit PIN from `random`, which gives uniform 32-bit values,
+/// or `None` when the random source fails: a PIN from a broken source
+/// would be guessable.
+pub fn make_pin(mut random: impl FnMut() -> Option<u32>) -> Option<String> {
     // Rejection sampling keeps every PIN equally likely.
     let limit = u32::MAX - u32::MAX % 1_000_000;
     loop {
-        let n = random();
+        let n = random()?;
         if n < limit {
-            return format!("{:06}", n % 1_000_000);
+            return Some(format!("{:06}", n % 1_000_000));
         }
     }
 }

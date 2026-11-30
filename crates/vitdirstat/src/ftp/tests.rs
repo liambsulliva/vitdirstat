@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::usb::lock;
@@ -22,6 +22,10 @@ struct Card {
 
 impl Card {
     fn new(pin: Option<&str>, ur0: Ur0Access) -> Card {
+        Card::with_fs(pin, ur0, |fs| Arc::new(fs))
+    }
+
+    fn with_fs(pin: Option<&str>, ur0: Ur0Access, wrap: impl FnOnce(HostFs) -> Arc<dyn FtpFs>) -> Card {
         let serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vdst-ftp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -33,6 +37,8 @@ impl Card {
         std::fs::create_dir_all(dir.join("ux0/data/sample")).unwrap();
         std::fs::write(dir.join("ux0/data/sample/notes.txt"), b"hello").unwrap();
         std::fs::write(dir.join("ur0/temp.txt"), b"system").unwrap();
+        std::fs::create_dir_all(dir.join("ux0/data/VitDirStat")).unwrap();
+        std::fs::write(dir.join("ux0/data/VitDirStat/settings.toml"), b"ftp_sign_in = \"pin\"\n").unwrap();
         let roots = ["ux0:", "uma0:", "ur0:"].iter().map(|d| (d.to_string(), dir.join(d.trim_end_matches(':')))).collect();
         let cfg = Config {
             bind: Ipv4Addr::LOCALHOST,
@@ -41,7 +47,7 @@ impl Card {
             devices: vec!["ux0:".into(), "uma0:".into(), "ur0:".into()],
             ur0,
         };
-        let server = Server::start(cfg, Arc::new(HostFs { roots }), Arc::new(Rules::builtin())).unwrap();
+        let server = Server::start(cfg, wrap(HostFs { roots }), Arc::new(Rules::builtin())).unwrap();
         Card { dir, server: Some(server), _serial: serial }
     }
 
@@ -280,7 +286,19 @@ fn usb_device_is_hidden_and_refused() {
 }
 
 #[test]
-fn a_download_holds_its_device_against_usb_mode() {
+fn pins_are_six_digits_and_need_a_working_random_source() {
+    // A draw past the last whole million is thrown away.
+    let mut n = 0u32;
+    let pin = make_pin(|| {
+        n += 1;
+        Some(if n == 1 { u32::MAX } else { 42 })
+    });
+    assert_eq!(pin.as_deref(), Some("000042"));
+    assert_eq!(make_pin(|| None), None);
+}
+
+#[test]
+fn usb_mode_ends_a_stalled_download_and_gets_the_device() {
     let card = Card::new(Some("123456"), Ur0Access::Hidden);
     // Bigger than any loopback socket buffer, so the server can't hand the
     // whole file to the kernel and finish while nobody reads.
@@ -288,24 +306,175 @@ fn a_download_holds_its_device_against_usb_mode() {
     let mut c = card.signed_in();
     let mut d = c.data();
     assert_eq!(c.cmd("RETR /ux0:/data/big.bin").0, 150);
-    // Read a little so the transfer is under way, then let it stall.
     let mut first = [0u8; 1024];
     d.read_exact(&mut first).unwrap();
+    // The client stops reading. USB mode claims the device and waits.
     let claim = lock::claim("ux0").unwrap();
-    assert!(claim.drain(Duration::from_millis(200)).is_err(), "USB took the device during a download");
+    assert!(claim.drain(Duration::from_secs(3)).is_ok(), "the stalled download kept the device");
     let mut rest = Vec::new();
-    d.read_to_end(&mut rest).unwrap();
-    assert_eq!(c.read().0, 226);
-    assert!(claim.drain(Duration::from_secs(2)).is_ok());
+    let _ = d.read_to_end(&mut rest);
+    assert!(rest.len() + 1024 < 48 * 1024 * 1024);
+    assert_eq!(c.read().0, 426);
 }
 
 #[test]
-fn pins_are_six_digits() {
-    // A draw past the last whole million is thrown away.
-    let mut n = 0u32;
-    let pin = make_pin(|| {
-        n += 1;
-        if n == 1 { u32::MAX } else { 42 }
-    });
-    assert_eq!(pin, "000042");
+fn usb_mode_ends_a_stalled_upload_and_leaves_no_partial() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let mut c = card.signed_in();
+    let mut d = c.data();
+    assert_eq!(c.cmd("STOR /ux0:/data/slow.bin").0, 150);
+    d.write_all(&[3u8; 4096]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let claim = lock::claim("ux0").unwrap();
+    assert!(claim.drain(Duration::from_secs(3)).is_ok(), "the stalled upload kept the device");
+    assert_eq!(c.read().0, 426);
+    drop(claim);
+    let names: Vec<String> = std::fs::read_dir(card.path("ux0/data")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("slow.bin")), "{names:?}");
+}
+
+#[test]
+fn own_folder_takes_no_writes_but_can_be_read() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let mut c = card.signed_in();
+    let own = (550, "VitDirStat keeps its journal and settings here.".to_string());
+    assert_eq!(c.upload("/ux0:/data/VitDirStat/settings.toml", b"ftp_sign_in = \"open\"\n"), own);
+    assert_eq!(c.upload("/ux0:/DATA/vitdirstat/journal.bin", b"forged"), own);
+    assert_eq!(c.upload("/ux0:/data/VitDirStat/trace", b"dry"), own);
+    assert_eq!(c.cmd("DELE /ux0:/data/VitDirStat/settings.toml"), own);
+    assert_eq!(c.cmd("MKD /ux0:/data/VitDirStat/x"), own);
+    assert_eq!(c.cmd("RNFR /ux0:/data/VitDirStat"), own);
+    assert_eq!(c.cmd("RNFR /ux0:/data"), own);
+    assert_eq!(c.cmd("RNFR /ux0:/data/sample/notes.txt").0, 350);
+    assert_eq!(c.cmd("RNTO /ux0:/data/VitDirStat/notes.txt"), own);
+    assert_eq!(c.fetch("RETR /ux0:/data/VitDirStat/settings.toml"), (226, b"ftp_sign_in = \"pin\"\n".to_vec()));
+    assert_eq!(std::fs::read(card.path("ux0/data/VitDirStat/settings.toml")).unwrap(), b"ftp_sign_in = \"pin\"\n");
+}
+
+#[test]
+fn wrong_pins_lock_sign_in_across_connections() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    // Spread over two connections, as a guesser that reconnects would.
+    let mut a = card.client();
+    for _ in 0..3 {
+        assert_eq!(a.cmd("PASS 111111").0, 530);
+    }
+    let mut b = card.client();
+    assert_eq!(b.cmd("PASS 222222").0, 530);
+    assert_eq!(b.cmd("PASS 333333").0, 421);
+    // Locked: even the right PIN waits.
+    let mut c = card.client();
+    let (code, text) = c.cmd("PASS 123456");
+    assert_eq!(code, 421);
+    assert!(text.starts_with("Too many wrong PINs. Try again in"), "{text}");
+}
+
+#[test]
+fn the_lock_doubles_and_stops_at_a_cap() {
+    let now = Instant::now();
+    let mut s = SignIns::default();
+    let mut locks = Vec::new();
+    for _ in 0..(MISSES_PER_LOCK * 12) {
+        s.miss(now);
+        if s.misses % MISSES_PER_LOCK == 0 {
+            locks.push(s.locked_for(now).unwrap().as_secs());
+        }
+    }
+    assert_eq!(&locks[..4], &[30, 60, 120, 240]);
+    assert_eq!(*locks.last().unwrap(), 15 * 60);
+    assert_eq!(s.locked_for(now + Duration::from_secs(16 * 60)), None);
+}
+
+fn closed_soon(c: &mut Client) -> bool {
+    c.r.get_ref().set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut line = String::new();
+    matches!(c.r.read_line(&mut line), Ok(0) | Err(_))
+}
+
+#[test]
+fn strangers_cant_fill_the_slots() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let mut owner = card.signed_in();
+    let mut strangers: Vec<Client> = (0..4).map(|_| card.client()).collect();
+    // A fifth stranger drops the oldest one, not the signed-in owner.
+    let mut late = card.client();
+    assert!(closed_soon(&mut strangers[0]), "the oldest stranger kept its slot");
+    assert_eq!(owner.cmd("NOOP").0, 200);
+    late.cmd("USER owner");
+    assert_eq!(late.cmd("PASS 123456").0, 230);
+    // With every slot taken, a new owner still gets in by pushing a
+    // stranger out.
+    let _more: Vec<Client> = (0..3).map(|_| card.client()).collect();
+    let mut again = card.client();
+    again.cmd("USER owner");
+    assert_eq!(again.cmd("PASS 123456").0, 230);
+}
+
+/// Host files whose rename of a finished upload into place fails, as on a
+/// card that is busy or full.
+struct FailingPlace(HostFs);
+
+impl FtpFs for FailingPlace {
+    fn list(&self, path: &str) -> io::Result<Vec<FtpEntry>> {
+        self.0.list(path)
+    }
+    fn open(&self, path: &str) -> io::Result<Box<dyn Read + Send>> {
+        self.0.open(path)
+    }
+    fn create(&self, path: &str) -> io::Result<Box<dyn Write + Send>> {
+        self.0.create(path)
+    }
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        if from.ends_with(".vdst-upload") {
+            return Err(io::Error::other("card busy"));
+        }
+        self.0.rename(from, to)
+    }
+    fn remove_file(&self, path: &str) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+    fn remove_dir(&self, path: &str) -> io::Result<()> {
+        self.0.remove_dir(path)
+    }
+    fn make_dir(&self, path: &str) -> io::Result<()> {
+        self.0.make_dir(path)
+    }
+}
+
+#[test]
+fn a_failed_replace_keeps_the_original() {
+    let card = Card::with_fs(Some("123456"), Ur0Access::Hidden, |fs| Arc::new(FailingPlace(fs)));
+    let mut c = card.signed_in();
+    assert_eq!(c.upload("/ux0:/data/sample/notes.txt", b"new").0, 426);
+    assert_eq!(std::fs::read(card.path("ux0/data/sample/notes.txt")).unwrap(), b"hello");
+    let names: Vec<String> = std::fs::read_dir(card.path("ux0/data/sample")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+    assert_eq!(names, vec!["notes.txt".to_string()]);
+}
+
+/// What the Tailnet Daemon's FTP forward relies on: over loopback, PASV
+/// announces 127.0.0.1 (the forward rewrites it to the tailnet address and
+/// binds the same port on the tailnet), and the data connection the forward
+/// then opens from 127.0.0.1 is accepted.
+#[test]
+fn pasv_over_loopback_announces_loopback_for_the_tailnet_forward() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let mut c = card.signed_in();
+    let (code, text) = c.cmd("PASV");
+    assert_eq!(code, 227, "{text}");
+    let nums: Vec<u16> = text
+        .split(['(', ')'])
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .map(|n| n.trim().parse().unwrap())
+        .collect();
+    assert_eq!(&nums[..4], &[127, 0, 0, 1]);
+    let port = nums[4] * 256 + nums[5];
+    assert!((50100..=50119).contains(&port), "{port}");
+    let mut d = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    assert_eq!(c.cmd("NLST /").0, 150);
+    let mut body = String::new();
+    d.read_to_string(&mut body).unwrap();
+    assert!(body.contains("ux0:"));
+    assert_eq!(c.read().0, 226);
 }

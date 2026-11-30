@@ -4,6 +4,7 @@
 //! on the Vita. `..` can't climb above the root.
 
 use vitdirstat_core::Rules;
+use vitdirstat_core::fileop::{OWN_DATA, is_inside};
 use vitdirstat_core::rules::{Protection, Subject};
 
 use crate::usb::lock;
@@ -23,6 +24,8 @@ pub(crate) enum Denied {
     Usb(String),
     ReadOnly(String),
     Locked,
+    /// VitDirStat's own folder, or a folder that holds it.
+    OwnData,
 }
 
 impl Denied {
@@ -32,6 +35,7 @@ impl Denied {
             Denied::Usb(dev) => format!("{dev} is connected over USB."),
             Denied::ReadOnly(dev) => format!("{dev} is read-only."),
             Denied::Locked => "Locked. VitDirStat protects this item.".into(),
+            Denied::OwnData => "VitDirStat keeps its journal and settings here.".into(),
         }
     }
 }
@@ -114,12 +118,22 @@ impl Policy<'_> {
         if real == dev {
             return Err(Denied::Locked);
         }
+        // The journal, settings and trace flag live here; a forged journal
+        // or settings file would get past every other rule.
+        if is_inside(real, OWN_DATA) {
+            return Err(Denied::OwnData);
+        }
         Ok(())
     }
 
     /// Deleting, renaming or overwriting `real`.
     pub(crate) fn change(&self, real: &str, is_dir: bool) -> Result<(), Denied> {
         self.write(real)?;
+        // Renaming or removing `ux0:data` would take VitDirStat's folder
+        // with it.
+        if is_inside(OWN_DATA, real) {
+            return Err(Denied::OwnData);
+        }
         if self.rules.classify(&Subject::new(real, is_dir)).protection == Protection::Never {
             return Err(Denied::Locked);
         }
@@ -177,6 +191,21 @@ mod tests {
         let _serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let rules = Rules::builtin();
         assert_eq!(policy(&rules, Ur0Access::Hidden)[3], Err(Denied::Locked));
+    }
+
+    #[test]
+    fn own_folder_is_read_only_whatever_the_case() {
+        let rules = Rules::builtin();
+        let devices = vec!["ux0:".to_string()];
+        let p = Policy { devices: &devices, ur0: Ur0Access::Hidden, rules: &rules };
+        let _serial = lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(p.read("ux0:data/VitDirStat/log.txt"), Ok(()));
+        assert_eq!(p.write("ux0:data/VitDirStat/settings.toml"), Err(Denied::OwnData));
+        assert_eq!(p.write("ux0:DATA/vitdirstat/journal.bin"), Err(Denied::OwnData));
+        assert_eq!(p.change("ux0:data/VitDirStat", true), Err(Denied::OwnData));
+        assert_eq!(p.change("ux0:data", true), Err(Denied::OwnData));
+        assert_eq!(p.write("ux0:data/VitDirStatX/a"), Ok(()));
+        assert_eq!(p.change("ux0:data/other", true), Ok(()));
     }
 
     #[test]
