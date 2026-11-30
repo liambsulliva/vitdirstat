@@ -34,6 +34,7 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceUdcd_stub",
   "SceUsbstorVStorDriver_stub",
   "SceSysmem_stub",
+  "SceShellSvc_stub",
   "SceAudio_stub",
   "SceCommonDialog_stub",
   "SceNet_stub",

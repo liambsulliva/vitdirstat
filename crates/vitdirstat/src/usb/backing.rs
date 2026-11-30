@@ -28,6 +28,9 @@ pub enum Refusal {
     Mixed(String, String),
     /// Another mount uses the same card.
     Shared { block: String, with: String },
+    /// The table doesn't read as mount names and block devices, as when
+    /// the firmware's layout isn't the one `vdsusb` expects.
+    Garbled(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -38,6 +41,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NotACard(b) => write!(f, "block device {b:?} isn't a card partition"),
             Refusal::Mixed(a, b) => write!(f, "block devices {a:?} and {b:?} are on different cards"),
             Refusal::Shared { block, with } => write!(f, "{block} is also used by {with}"),
+            Refusal::Garbled(what) => write!(f, "the mount table doesn't read right: {what:?}"),
         }
     }
 }
@@ -55,10 +59,14 @@ pub fn card(block: &str) -> Option<&str> {
 /// block device, when exactly one mount has that ID, both its block devices
 /// are on the same card, and no other mount uses that card.
 pub fn backing(mounts: &[Mount], mount_id: i32) -> Result<String, Refusal> {
+    garbled(mounts)?;
     let mut found = mounts.iter().filter(|m| m.id == mount_id);
     let mount = found.next().ok_or(Refusal::NotMounted)?;
     if found.next().is_some() {
         return Err(Refusal::Several);
+    }
+    if !mount.name.ends_with(':') {
+        return Err(Refusal::Garbled(mount.name.clone()));
     }
     let key = card(&mount.primary).ok_or_else(|| Refusal::NotACard(mount.primary.clone()))?;
     if !mount.secondary.is_empty() && card(&mount.secondary) != Some(key) {
@@ -74,9 +82,22 @@ pub fn backing(mounts: &[Mount], mount_id: i32) -> Result<String, Refusal> {
 /// The name of a mount that still uses `block`'s card, if any. Once its own
 /// mount is gone, nothing should: checked again right before exposing.
 pub fn in_use(mounts: &[Mount], block: &str) -> Option<String> {
+    if let Err(why) = garbled(mounts) {
+        return Some(why.to_string());
+    }
     match card(block) {
         Some(key) => first_user(mounts.iter(), key),
         None => Some(format!("{block:?} isn't a card partition")),
+    }
+}
+
+/// Every name and block device must be plain printable text. A table read
+/// with the wrong layout gives pointers and lengths as text, which fails.
+fn garbled(mounts: &[Mount]) -> Result<(), Refusal> {
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
+    match mounts.iter().flat_map(|m| [&m.name, &m.primary, &m.secondary]).find(|s| !plain(s)) {
+        Some(bad) => Err(Refusal::Garbled(bad.clone())),
+        None => Ok(()),
     }
 }
 
@@ -181,5 +202,22 @@ mod tests {
         gone.push(m(0xF00, "", "sdstor0:xmc-lp-ign-userext", ""));
         assert_eq!(in_use(&gone, block), Some("mount 0xf00".into()));
         assert!(in_use(&gone, "md0:").is_some());
+    }
+
+    #[test]
+    fn a_table_read_with_the_wrong_layout_is_refused() {
+        // Pointer bytes where text should be, as a shifted layout gives.
+        let mut shifted = stock();
+        shifted[1].primary = "\u{1}\u{80}\u{3}sdstor0:int".into();
+        assert!(matches!(backing(&shifted, 0x800), Err(Refusal::Garbled(_))));
+        assert!(in_use(&shifted, "sdstor0:xmc-lp-ign-userext").is_some());
+        // The device's own entry must read as a mount name.
+        let mut nameless = stock();
+        nameless[3].name = "ux0".into();
+        assert!(matches!(backing(&nameless, 0x800), Err(Refusal::Garbled(_))));
+        // Spaces count too: no mount name or block device has one.
+        let mut spaced = stock();
+        spaced[0].name = "os0: ".into();
+        assert!(matches!(backing(&spaced, 0x800), Err(Refusal::Garbled(_))));
     }
 }

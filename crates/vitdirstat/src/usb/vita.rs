@@ -55,6 +55,12 @@ mod real {
     const MODULE_PATH: &str = "ux0:data/VitDirStat/module/vdsusb.skprx";
     const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kmod/vdsusb.skprx"));
     const VSTOR_DRIVER: &str = "SceUsbstorVStorDriver";
+    /// The module's own name, as kmod/exports.yml gives it.
+    const MODULE_NAME: &str = "vdsusb";
+    /// What the session locks: leaving the app, its quick menu and the
+    /// power-off menu.
+    const SHELL_LOCKS: sce::SceShellUtilLockType =
+        sce::SCE_SHELL_UTIL_LOCK_TYPE_PS_BTN | sce::SCE_SHELL_UTIL_LOCK_TYPE_QUICK_MENU | sce::SCE_SHELL_UTIL_LOCK_TYPE_POWEROFF_MENU;
     /// What the computer shows as the disk's maker and revision.
     const DISK_NAME: &str = "PS Vita";
     const DISK_VERSION: &str = "1.00";
@@ -164,6 +170,17 @@ mod real {
                 log!("usb: {VSTOR_DRIVER} not loaded: {found:#010x}");
                 return Err(Failure::DriverMissing);
             }
+            // A copy left from an earlier session (the app was closed, or an
+            // unload failed) still has the driver patched, and a second copy
+            // would refuse to start on the bytes the first one cleared.
+            let own = c(MODULE_NAME);
+            let mine = [0u8; 8];
+            // SAFETY: as above.
+            let loaded = unsafe { sce::_vshKernelSearchModuleByName(own.as_ptr(), mine.as_ptr().cast()) };
+            if loaded >= 0 {
+                log!("usb: {MODULE_NAME} is still loaded from an earlier session; using that copy");
+                return Ok(());
+            }
             // The module ships inside the app and goes to the card only now.
             let same = std::fs::read(MODULE_PATH).is_ok_and(|b| b == MODULE);
             if !same {
@@ -254,11 +271,30 @@ mod real {
             if r < 0 { Err(Failure::FileOpen) } else { Ok(()) }
         }
 
-        fn mount(&mut self, device: &str) {
+        fn mount(&mut self, device: &str) -> Result<(), Failure> {
             let mut work = [0u8; 0x100];
             // SAFETY: the work buffer is the zeroed 0x100 bytes the call asks for; 2 is read-write.
             let r = unsafe { sce::_vshIoMount(self.device.mount_id, std::ptr::null(), 2, work.as_mut_ptr().cast()) };
             log!("usb: mount {device}: {r:#010x}");
+            if r < 0 { Err(Failure::Remount) } else { Ok(()) }
+        }
+
+        fn lock_shell(&mut self) {
+            static EVENTS: std::sync::Once = std::sync::Once::new();
+            EVENTS.call_once(|| {
+                // SAFETY: plain call; the lock needs it once per process.
+                let r = unsafe { sce::sceShellUtilInitEvents(0) };
+                log!("usb: shell events: {r:#010x}");
+            });
+            // SAFETY: plain call with lock flags.
+            let r = unsafe { sce::sceShellUtilLock(SHELL_LOCKS) };
+            log!("usb: lock the PS button and menus: {r:#010x}");
+        }
+
+        fn unlock_shell(&mut self) {
+            // SAFETY: plain call with the flags `lock_shell` set.
+            let r = unsafe { sce::sceShellUtilUnlock(SHELL_LOCKS) };
+            log!("usb: unlock the PS button and menus: {r:#010x}");
         }
 
         fn expose(&mut self, device: &str) -> Result<(), Failure> {

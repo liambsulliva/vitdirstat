@@ -18,6 +18,8 @@ const LET_GO_POLLS: u32 = 40;
 const DRAIN_WAIT: Duration = Duration::from_secs(3);
 /// How long to wait for the computer: 30 s.
 const CONNECT_POLLS: u32 = 120;
+/// Tries at mounting the device again, a poll apart.
+const MOUNT_TRIES: u32 = 4;
 
 /// One line of the popup. Closing other apps runs with no line of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,10 @@ pub enum Failure {
     UnknownCard,
     /// Another mount uses the card, before or after the unmount.
     CardShared,
+    /// A step panicked; the steps already done were still undone.
+    Crashed,
+    /// Mounting the device again failed (only from [`Backend::mount`]).
+    Remount,
 }
 
 impl Failure {
@@ -85,6 +91,8 @@ impl Failure {
             Failure::NoComputer => "No computer found. Check the cable.",
             Failure::UnknownCard => "Can't tell which card to hand over.",
             Failure::CardShared => "Another device is mounted from the same card.",
+            Failure::Crashed => "Something went wrong in USB mode.",
+            Failure::Remount => "The device couldn't be mounted again.",
         }
     }
 }
@@ -106,7 +114,12 @@ pub trait Backend {
     fn stop_mtp(&mut self) -> Result<(), Failure>;
     fn start_mtp(&mut self);
     fn unmount(&mut self, device: &str) -> Result<(), Failure>;
-    fn mount(&mut self, device: &str);
+    fn mount(&mut self, device: &str) -> Result<(), Failure>;
+    /// Keeps the PS button and the system menus from leaving or closing
+    /// the app while the session has the device: closing it would leave the
+    /// device unmounted and the module loaded until a restart.
+    fn lock_shell(&mut self);
+    fn unlock_shell(&mut self);
     /// Hands the device to the USB storage driver.
     fn expose(&mut self, device: &str) -> Result<(), Failure>;
     fn unexpose(&mut self);
@@ -168,6 +181,9 @@ pub enum Ending {
     Stopped { device: String },
     /// The cable came out.
     Unplugged { device: String },
+    /// The device couldn't be mounted again after USB mode, so it stays
+    /// out of reach until the Vita restarts.
+    Stranded { device: String },
 }
 
 impl Ending {
@@ -180,6 +196,7 @@ impl Ending {
             Ending::Unplugged { device } => {
                 format!("Cable unplugged. {device} is mounted again; rescan to see what the computer changed.")
             }
+            Ending::Stranded { device } => format!("{device} couldn't be mounted again. Restart the Vita."),
         }
     }
 }
@@ -231,6 +248,7 @@ impl Shared {
 /// What has to be undone, in the order it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Done {
+    Shell,
     Module,
     Mtp,
     Spool,
@@ -269,23 +287,37 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
         Step::LoadModule
     };
     shared.set(Some(starting(first)));
-    let mut done = Vec::new();
-    let result = start(&device, scanning, backend, shared, &claim, &mut done, &starting);
-    let result = match result {
-        Ok(()) => {
-            shared.set(Some(View { device: device.clone(), phase: Phase::Connected }));
-            hold_until_stopped(backend, shared)
+    backend.lock_shell();
+    let mut done = vec![Done::Shell];
+    // A panic in any step still undoes the steps before it.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match start(&device, scanning, backend, shared, &claim, &mut done, &starting) {
+            Ok(()) => {
+                shared.set(Some(View { device: device.clone(), phase: Phase::Connected }));
+                hold_until_stopped(backend, shared)
+            }
+            Err(stop) => stop,
         }
-        Err(stop) => stop,
-    };
+    }))
+    .unwrap_or(Stop::Failed(Failure::Crashed));
+    let mut mounted = true;
     for step in done.iter().rev() {
         match step {
             Done::Exposed => backend.unexpose(),
-            Done::Unmounted => backend.mount(&device),
+            Done::Unmounted => mounted = remount(backend, &device),
             Done::Spool => {}
             Done::Mtp => backend.start_mtp(),
             Done::Module => backend.unload_module(),
+            Done::Shell => backend.unlock_shell(),
         }
+    }
+    if !mounted {
+        // Nothing may touch the device, and the held log lines and saves
+        // stay in memory rather than go to a device that isn't there.
+        claim.strand();
+        shared.set(None);
+        *guard(&shared.ending) = Some(Ending::Stranded { device });
+        return;
     }
     drop(claim);
     if done.contains(&Done::Spool) {
@@ -388,6 +420,20 @@ fn start(
     Err(Stop::Failed(Failure::NoComputer))
 }
 
+/// Mounts the device again, trying a few times, since a card the computer
+/// just let go of can take a moment. False when every try failed.
+fn remount(backend: &mut dyn Backend, device: &str) -> bool {
+    for n in 0..MOUNT_TRIES {
+        if n > 0 {
+            backend.sleep(POLL);
+        }
+        if backend.mount(device).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn wait_for(backend: &mut dyn Backend, polls: u32, mut ready: impl FnMut(&mut dyn Backend) -> bool) -> Result<(), ()> {
     for _ in 0..polls {
         if ready(backend) {
@@ -427,12 +473,22 @@ pub(crate) mod tests {
         pub stop_after: Option<u32>,
         pub shared: Option<Arc<Shared>>,
         pub lines: Vec<String>,
+        /// lock_shell and unlock_shell, apart from `calls`.
+        pub shell: Vec<&'static str>,
+        /// mount fails this many times before it works; None: always works
+        /// unless `fail` names it.
+        pub mount_fails: Option<u32>,
+        /// The call that panics, to check the undo still runs.
+        pub panic_on: Option<&'static str>,
         polls: u32,
     }
 
     impl Fake {
         fn call(&mut self, name: &'static str) -> Result<(), Failure> {
             self.calls.push(name.into());
+            if self.panic_on == Some(name) {
+                panic!("{name} panicked on purpose");
+            }
             match self.fail {
                 Some((n, f)) if n == name => Err(f),
                 _ => Ok(()),
@@ -487,8 +543,22 @@ pub(crate) mod tests {
             self.note_line();
             self.call("unmount")
         }
-        fn mount(&mut self, _: &str) {
-            let _ = self.call("mount");
+        fn mount(&mut self, _: &str) -> Result<(), Failure> {
+            let r = self.call("mount");
+            match &mut self.mount_fails {
+                Some(0) => r,
+                Some(n) => {
+                    *n -= 1;
+                    Err(Failure::Remount)
+                }
+                None => r,
+            }
+        }
+        fn lock_shell(&mut self) {
+            self.shell.push("lock");
+        }
+        fn unlock_shell(&mut self) {
+            self.shell.push("unlock");
         }
         fn expose(&mut self, _: &str) -> Result<(), Failure> {
             self.note_line();
@@ -591,7 +661,9 @@ pub(crate) mod tests {
             fn stop_mtp(&mut self) -> Result<(), Failure> { self.0.stop_mtp() }
             fn start_mtp(&mut self) { self.0.start_mtp() }
             fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.0.unmount(d) }
-            fn mount(&mut self, d: &str) { self.1.push(lock::is_on_usb("ux0:a")); self.0.mount(d) }
+            fn mount(&mut self, d: &str) -> Result<(), Failure> { self.1.push(lock::is_on_usb("ux0:a")); self.0.mount(d) }
+            fn lock_shell(&mut self) { self.0.lock_shell() }
+            fn unlock_shell(&mut self) { self.0.unlock_shell() }
             fn expose(&mut self, d: &str) -> Result<(), Failure> { self.0.expose(d) }
             fn unexpose(&mut self) { self.0.unexpose() }
             fn computer_connected(&mut self) -> bool { self.0.computer_connected() }
@@ -751,7 +823,9 @@ pub(crate) mod tests {
                 assert!(*held.lock().unwrap(), "the save waited");
                 self.0.unmount(d)
             }
-            fn mount(&mut self, d: &str) { self.0.mount(d) }
+            fn mount(&mut self, d: &str) -> Result<(), Failure> { self.0.mount(d) }
+            fn lock_shell(&mut self) { self.0.lock_shell() }
+            fn unlock_shell(&mut self) { self.0.unlock_shell() }
             fn expose(&mut self, d: &str) -> Result<(), Failure> { self.0.expose(d) }
             fn unexpose(&mut self) { self.0.unexpose() }
             fn computer_connected(&mut self) -> bool { self.0.computer_connected() }
@@ -784,7 +858,9 @@ pub(crate) mod tests {
         fn stop_mtp(&mut self) -> Result<(), Failure> { self.fake.stop_mtp() }
         fn start_mtp(&mut self) { self.fake.start_mtp() }
         fn unmount(&mut self, d: &str) -> Result<(), Failure> { self.fake.unmount(d) }
-        fn mount(&mut self, d: &str) { self.fake.mount(d) }
+        fn mount(&mut self, d: &str) -> Result<(), Failure> { self.fake.mount(d) }
+        fn lock_shell(&mut self) { self.fake.lock_shell() }
+        fn unlock_shell(&mut self) { self.fake.unlock_shell() }
         fn expose(&mut self, d: &str) -> Result<(), Failure> { self.fake.expose(d) }
         fn unexpose(&mut self) { self.fake.unexpose() }
         fn computer_connected(&mut self) -> bool { self.fake.computer_connected() }
@@ -891,6 +967,82 @@ pub(crate) mod tests {
         assert_eq!(shared.view().unwrap().line(), Failure::AppFileOpen.reason());
         assert!(!fake.calls.contains(&"unmount".to_string()), "{:?}", fake.calls);
         assert_eq!(fake.calls.last().map(String::as_str), Some("unload_module"));
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn a_mount_that_fails_at_first_is_tried_again() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { connect_after: Some(1), stop_after: Some(2), mount_fails: Some(2), ..Default::default() });
+        assert_eq!(fake.calls.iter().filter(|c| *c == "mount").count(), 3);
+        assert_eq!(shared.take_ending(), Some(Ending::Stopped { device: "ux0".into() }));
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn a_device_that_never_mounts_again_stays_out_of_reach_and_says_so() {
+        let _s = serial();
+        let (fake, shared) = session(Fake {
+            connect_after: Some(1),
+            stop_after: Some(2),
+            fail: Some(("mount", Failure::Remount)),
+            ..Default::default()
+        });
+        assert_eq!(fake.calls.iter().filter(|c| *c == "mount").count(), MOUNT_TRIES as usize);
+        // The rest of the undo still ran.
+        assert!(fake.calls.ends_with(&["start_mtp".to_string(), "unload_module".to_string()]), "{:?}", fake.calls);
+        let ending = shared.take_ending().unwrap();
+        assert_eq!(ending, Ending::Stranded { device: "ux0".into() });
+        assert_eq!(ending.message(), "ux0 couldn't be mounted again. Restart the Vita.");
+        assert_eq!(shared.view(), None);
+        // Nothing may touch it, and the reason says why.
+        let blocked = lock::check("ux0:data/x").unwrap_err();
+        assert_eq!(blocked.to_string(), "ux0 couldn't be mounted again. Restart the Vita.");
+        // Saves for it stay in memory instead of going to a missing device.
+        let wrote = Arc::new(AtomicBool::new(false));
+        let w = Arc::clone(&wrote);
+        spool::save("ux0:data/VitDirStat/settings.toml", move || w.store(true, Ordering::Release));
+        assert!(!wrote.load(Ordering::Acquire));
+        lock::unstrand();
+        spool::release();
+        assert!(wrote.load(Ordering::Acquire));
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn the_shell_stays_locked_for_the_whole_session_whatever_the_end() {
+        let _s = serial();
+        let (fake, _) = session(Fake { connect_after: Some(1), stop_after: Some(2), ..Default::default() });
+        assert_eq!(fake.shell, ["lock", "unlock"]);
+        let (fake, _) = session(Fake { fail: Some(("unmount", Failure::FileOpen)), ..Default::default() });
+        assert_eq!(fake.shell, ["lock", "unlock"]);
+        let (fake, _) = session(Fake { connect_after: Some(1), stop_after: Some(2), fail: Some(("mount", Failure::Remount)), ..Default::default() });
+        assert_eq!(fake.shell, ["lock", "unlock"]);
+        lock::unstrand();
+        spool::release();
+    }
+
+    #[test]
+    fn a_panic_mid_start_still_undoes_every_step_before_it() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { connect_after: Some(1), panic_on: Some("expose"), ..Default::default() });
+        assert_eq!(
+            fake.calls,
+            [
+                "close_apps",
+                "load_module",
+                "find_card",
+                "stop_mtp",
+                "unmount",
+                "card_free",
+                "expose",
+                "mount",
+                "start_mtp",
+                "unload_module"
+            ]
+        );
+        assert_eq!(fake.shell, ["lock", "unlock"]);
+        assert_eq!(shared.view().unwrap().line(), Failure::Crashed.reason());
         assert!(lock::check("ux0:x").is_ok());
     }
 }
