@@ -116,6 +116,16 @@ mod real {
         /// From `vdsusb`, through its weak import stub: resolved once the
         /// module is loaded.
         fn vdsusbListMounts(out: *mut VdsMount, capacity: c_int) -> c_int;
+        /// The session begins: the module notes this process as the owner,
+        /// for its exit handler, and puts its patch back if needed.
+        fn vdsusbBegin(mount_id: c_int) -> c_int;
+        /// The card is exposed (1) or about to be taken back (0), for the
+        /// exit and suspend handlers.
+        fn vdsusbExposed(on: c_int) -> c_int;
+        /// 1 once the module took the card back for a suspend.
+        fn vdsusbEnded() -> c_int;
+        /// The session ended normally.
+        fn vdsusbEnd() -> c_int;
         fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
         fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
     }
@@ -135,6 +145,21 @@ mod real {
             let mut state: sce::SceUdcdDeviceState = unsafe { std::mem::zeroed() };
             let r = unsafe { sce::sceUdcdGetDeviceState(&mut state) };
             (r >= 0).then_some(state)
+        }
+    }
+
+    impl Real {
+        /// Tells the module the session began; unloads a copy this session
+        /// loaded if it refuses.
+        fn begin(&mut self) -> Result<(), Failure> {
+            // SAFETY: plain syscall into the loaded module.
+            let r = unsafe { vdsusbBegin(self.device.mount_id) };
+            log!("usb: begin the module's session: {r:#010x}");
+            if r < 0 {
+                self.unload_module();
+                return Err(Failure::ModuleRefused);
+            }
+            Ok(())
         }
     }
 
@@ -179,7 +204,7 @@ mod real {
             let loaded = unsafe { sce::_vshKernelSearchModuleByName(own.as_ptr(), mine.as_ptr().cast()) };
             if loaded >= 0 {
                 log!("usb: {MODULE_NAME} is still loaded from an earlier session; using that copy");
-                return Ok(());
+                return self.begin();
             }
             // The module ships inside the app and goes to the card only now.
             let same = std::fs::read(MODULE_PATH).is_ok_and(|b| b == MODULE);
@@ -200,10 +225,13 @@ mod real {
                 return Err(Failure::ModuleRefused);
             }
             self.module = Some(id);
-            Ok(())
+            self.begin()
         }
 
         fn unload_module(&mut self) {
+            // SAFETY: plain syscall into the loaded module.
+            let r = unsafe { vdsusbEnd() };
+            log!("usb: end the module's session: {r:#010x}");
             let Some(id) = self.module.take() else { return };
             let mut args = TaiModuleArgs::new();
             let mut res = 0;
@@ -300,6 +328,10 @@ mod real {
         fn expose(&mut self, device: &str) -> Result<(), Failure> {
             let Some(card) = self.block.clone() else { return Err(Failure::UnknownCard) };
             let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(&card));
+            // Marked before the start, so an exit at any point after it
+            // still takes the card back.
+            // SAFETY: plain syscall into the loaded module.
+            unsafe { vdsusbExposed(1) };
             // SAFETY: NUL-terminated strings that outlive the calls.
             let (a, b, s) = unsafe {
                 (
@@ -312,6 +344,9 @@ mod real {
             if a < 0 || b < 0 || s < 0 {
                 if s >= 0 {
                     self.unexpose();
+                } else {
+                    // SAFETY: plain syscall into the loaded module.
+                    unsafe { vdsusbExposed(0) };
                 }
                 return Err(Failure::Driver);
             }
@@ -319,6 +354,9 @@ mod real {
         }
 
         fn unexpose(&mut self) {
+            // First, so a suspend or an exit in between doesn't stop it twice.
+            // SAFETY: plain syscall into the loaded module.
+            unsafe { vdsusbExposed(0) };
             // SAFETY: plain call.
             let r = unsafe { sce::sceUsbstorVStorStop() };
             log!("usb: stop USB storage: {r:#010x}");
@@ -326,6 +364,15 @@ mod real {
 
         fn computer_connected(&mut self) -> bool {
             Real::udcd().is_some_and(|s| s.connection & sce::SCE_UDCD_STATUS_CONNECTION_ESTABLISHED as i32 != 0)
+        }
+
+        fn slept(&mut self) -> bool {
+            // SAFETY: plain syscall into the loaded module.
+            let r = unsafe { vdsusbEnded() };
+            if r == 1 {
+                log!("usb: the module took the card back for a suspend");
+            }
+            r == 1
         }
 
         fn cable_connected(&mut self) -> bool {

@@ -11,3 +11,7 @@ vdsusb:
       syscall: true
       functions:
         - vdsusbListMounts
+        - vdsusbBegin
+        - vdsusbExposed
+        - vdsusbEnded
+        - vdsusbEnd
