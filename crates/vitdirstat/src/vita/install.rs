@@ -7,7 +7,10 @@ use std::io::Read;
 
 use vitdirstat_core::archive::{self, Unpacker};
 use vitdirstat_core::fileop::{DirEntry, Failure, Fs, Item, Producer, join};
+use vitdirstat_core::install::Resume;
 use vitdirstat_core::sfo::Sfo;
+
+use crate::log::log;
 
 use super::card::VitaCard;
 use super::produce::VitaFiles;
@@ -33,11 +36,14 @@ fn read_all(path: &str, max: u64) -> Option<Vec<u8>> {
 }
 
 /// Bytes and files below a folder, through `sceIoDread`.
-fn folder_size(card: &mut VitaCard, path: &str) -> u64 {
+fn folder_size(card: &mut VitaCard, path: &str, progress: &archive::Progress) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_string()];
     let mut entries: Vec<DirEntry> = Vec::new();
     while let Some(dir) = stack.pop() {
+        if progress.is_cancelled() {
+            break;
+        }
         entries.clear();
         if card.list(&dir, &mut entries).is_err() {
             continue;
@@ -55,7 +61,7 @@ fn folder_size(card: &mut VitaCard, path: &str) -> u64 {
 
 /// Title, title ID, version and sizes for the install confirm. `Err` is
 /// the line the confirm shows instead.
-pub fn info(path: &str, package_bytes: u64) -> Result<InstallInfo, String> {
+pub fn info(path: &str, package_bytes: u64, progress: &archive::Progress) -> Result<InstallInfo, String> {
     let (sfo, installed_bytes) = if is_vpk(path) {
         let f = VitaFile::open(path).map_err(|e| e.to_string())?;
         let sfo = archive::read_member(f, SFO, MAX_SFO).map_err(|e| e.to_string())?;
@@ -63,7 +69,7 @@ pub fn info(path: &str, package_bytes: u64) -> Result<InstallInfo, String> {
             .map_err(|e| e.to_string())?;
         (sfo, listing.total_size())
     } else {
-        (read_all(&join(path, SFO), MAX_SFO), folder_size(&mut VitaCard, path))
+        (read_all(&join(path, SFO), MAX_SFO), folder_size(&mut VitaCard, path, progress))
     };
     let sfo = sfo.ok_or("It has no sce_sys/param.sfo.")?;
     let sfo = Sfo::parse(&sfo).map_err(|_| "Its param.sfo can't be read.".to_string())?;
@@ -130,6 +136,23 @@ impl Producer for Installer {
     }
 
     fn install(&mut self, fs: &mut dyn Fs, item: &Item, staged: &str) -> Result<(), Failure> {
+        // A job resumed after a cut may find the promoter already moved
+        // staging into ux0:app.
+        let source_sfo = if is_vpk(&item.src) {
+            VitaFile::open(&item.src).ok().and_then(|f| archive::read_member(f, SFO, MAX_SFO).ok().flatten())
+        } else {
+            read_all(&join(&item.src, SFO), MAX_SFO)
+        };
+        match vitdirstat_core::install::resume(fs, staged, source_sfo.as_deref()) {
+            Resume::Promote => {}
+            Resume::AlreadyInstalled(tid) => {
+                log!("install: {tid} was already promoted before the cut");
+                return Ok(());
+            }
+            Resume::Lost => {
+                return Err(Failure::new(&item.src, "The install stopped partway, and the app isn't in ux0:app. Install it again."));
+            }
+        }
         if fs.stat(&join(staged, HEAD_BIN)).is_err() {
             write_head_bin(fs, staged).map_err(|why| Failure::new(&item.src, &why))?;
         }

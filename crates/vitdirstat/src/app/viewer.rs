@@ -48,6 +48,8 @@ pub enum Request {
     Measure { path: String },
     /// Read a VPK's or folder's param.sfo for the Install confirm.
     InstallInfo { path: String, size: u64 },
+    /// The confirm closed before its reading finished: stop it.
+    StopMeasure,
     /// Play or pause, or seek by seconds.
     AudioToggle,
     AudioSeek(i32),

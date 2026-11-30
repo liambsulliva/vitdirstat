@@ -203,6 +203,8 @@ pub fn press_confirm(app: &mut App, button: Button) -> bool {
         Button::Back | Button::Start => {
             app.viewers.confirm = None;
             app.panel = None;
+            // Reading a big compressed tar can take minutes; ○ ends it.
+            app.actions.push(Action::View(Request::StopMeasure));
             true
         }
         Button::Open if ready(&c) => {
@@ -352,6 +354,16 @@ mod tests {
             destination: "ux0:app/ABCD00001".into(),
             replaces: None,
         }
+    }
+
+    #[test]
+    fn cancelling_a_confirm_stops_its_reading() {
+        let tree = Tree::new("ux0:", 0);
+        let mut app = App::new(&tree, Box::new(crate::font::NoFont));
+        app.viewers.confirm = Some(Confirm::ExtractHere { src: "ux0:dl/a.tar.gz".into(), unpacked: None, free: 1, taken: false });
+        assert!(press_confirm(&mut app, Button::Back));
+        assert!(app.viewers.confirm.is_none());
+        assert!(app.take_actions().contains(&Action::View(Request::StopMeasure)));
     }
 
     #[test]

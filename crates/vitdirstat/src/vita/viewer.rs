@@ -189,14 +189,22 @@ fn audio_thread(mut player: audio::Player, state: Arc<AudioState>) {
     }
 }
 
-/// Unpacked bytes of an archive, from its index.
-fn measure(path: &str) -> Result<u64, String> {
+/// What a confirm's background reading found.
+enum Answer {
+    Unpacked(Result<u64, String>),
+    Install(Result<ui::InstallInfo, String>),
+}
+
+/// Unpacked bytes of an archive, from its index. Runs off the frame loop;
+/// `progress`'s Stop ends it.
+fn measure(path: &str, progress: &vitdirstat_core::archive::Progress) -> Result<u64, String> {
     use vitdirstat_core::archive;
     let mut f = VitaFile::open(path).map_err(|e| e.to_string())?;
     let head = f.read_at(0, HEAD).map_err(|e| e.to_string())?;
     let name = path.rsplit(['/', ':']).next().unwrap_or(path);
     let format = archive::detect(name, &head).ok_or("This isn't an archive VitDirStat can open.")?;
-    let listing = archive::list(format, VitaFile::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let listing =
+        archive::list_with(format, VitaFile::open(path).map_err(|e| e.to_string())?, progress).map_err(|e| e.to_string())?;
     if listing.encrypted {
         return Err(archive::Error::Encrypted.to_string());
     }
@@ -217,6 +225,8 @@ pub struct Io {
     last_tick: Option<Instant>,
     /// The on-screen keyboard is up for a search.
     pub typing: bool,
+    /// A confirm's reading, running off the frame loop.
+    measuring: Option<crate::background::Background<Answer>>,
     /// Requests from this frame's input, run at the start of the next one,
     /// so the press itself only draws "Opening…" and stays quick.
     pending: Vec<Request>,
@@ -268,14 +278,26 @@ impl Io {
                 }
             }
             Request::Measure { path } => {
-                let started = Instant::now();
-                let result = measure(&path);
-                log!("archive: read the index of {path} in {} ms", started.elapsed().as_millis());
-                ui::set_unpacked(app, result);
+                self.measuring = crate::background::Background::start("measure", move |p| {
+                    let started = Instant::now();
+                    let result = measure(&path, p);
+                    log!("archive: read the index of {path} in {} ms", started.elapsed().as_millis());
+                    Answer::Unpacked(result)
+                })
+                .map_err(|e| log!("can't start reading the archive: {e}"))
+                .ok();
             }
             Request::InstallInfo { path, size } => {
-                let result = super::install::info(&path, size);
-                ui::set_install_info(app, result);
+                self.measuring = crate::background::Background::start("measure", move |p| {
+                    Answer::Install(super::install::info(&path, size, p))
+                })
+                .map_err(|e| log!("can't start reading the package: {e}"))
+                .ok();
+            }
+            Request::StopMeasure => {
+                if let Some(m) = self.measuring.take() {
+                    m.cancel();
+                }
             }
             Request::Search => {
                 self.typing = true;
@@ -414,8 +436,16 @@ impl Io {
         self.hold = None;
     }
 
-    /// Brings the player's position up to date a few times a second.
+    /// Brings the player's position up to date a few times a second, and
+    /// hands a confirm its reading once it's done.
     pub fn tick(&mut self, app: &mut App, now: bool) {
+        if let Some(answer) = self.measuring.as_ref().and_then(|m| m.take()) {
+            self.measuring = None;
+            match answer {
+                Answer::Unpacked(r) => ui::set_unpacked(app, r),
+                Answer::Install(r) => ui::set_install_info(app, r),
+            }
+        }
         let Some(a) = &self.audio else { return };
         if !now && self.last_tick.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
             return;
