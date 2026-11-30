@@ -55,8 +55,19 @@ LEGEND_ROW_TOP = 240 + 4
 SIDEBAR_X = 820
 
 
+# Reads that are safe to repeat. A Vita busy with heavy card work can stop
+# answering for a minute or two, which shouldn't end a run. Presses, installs
+# and launches are never repeated: a repeat could act twice.
+RETRIED = {"get", "ls", "screenshot", "status"}
+
+
 def vita(*args, check=True):
-    run = subprocess.run([VITA, *args], capture_output=True, text=True)
+    deadline = time.monotonic() + (180 if args and args[0] in RETRIED else 0)
+    while True:
+        run = subprocess.run([VITA, *args], capture_output=True, text=True)
+        if run.returncode == 0 or time.monotonic() >= deadline:
+            break
+        time.sleep(5)
     if check and run.returncode != 0:
         raise SystemExit(f"vita {' '.join(args)} failed: {run.stderr.strip() or run.stdout.strip()}")
     return run.stdout.strip()
