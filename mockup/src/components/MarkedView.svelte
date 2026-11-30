@@ -11,10 +11,8 @@
 	const tabName = $derived(app.tab === 'folders' ? 'Folders' : 'Library');
 
 	function detail(id: NodeId): string {
-		const note = app.note(id);
 		const src = app.source(id);
-		const path = src >= 0 ? app.model.tree.path(src) : app.tree().path(id);
-		return note.level === 'caution' ? `${path}. ${note.text}` : path;
+		return src >= 0 ? app.model.tree.path(src) : app.tree().path(id);
 	}
 
 	function handleSelect(i: number) {
@@ -37,8 +35,7 @@
 		<div class="flex flex-col gap-2 px-6 py-6">
 			<p class="text-body">Nothing marked.</p>
 			<p class="max-w-[520px] text-meta text-muted">
-				Press □ on a tile or a row to queue it for deletion. Locked items explain why they can't be
-				marked.
+				Press □ on a tile or a row to mark it for deletion.
 			</p>
 		</div>
 	{:else}

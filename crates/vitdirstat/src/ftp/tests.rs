@@ -247,7 +247,7 @@ fn stopping_mid_upload_removes_the_partial() {
 fn locked_items_cannot_be_deleted_renamed_or_overwritten() {
     let card = Card::new(Some("123456"), Ur0Access::Hidden);
     let mut c = card.signed_in();
-    let locked = (550, "Locked. VitDirStat protects this item.".to_string());
+    let locked = (550, "VitDirStat locks this item.".to_string());
     assert_eq!(c.cmd("DELE /ux0:/tai/config.txt"), locked);
     assert_eq!(c.cmd("RNFR /ux0:/tai/config.txt"), locked);
     assert_eq!(c.cmd("RMD /ux0:/tai"), locked);
@@ -366,7 +366,7 @@ fn wrong_pins_lock_sign_in_across_connections() {
     let mut c = card.client();
     let (code, text) = c.cmd("PASS 123456");
     assert_eq!(code, 421);
-    assert!(text.starts_with("Too many wrong PINs. Try again in"), "{text}");
+    assert!(text.starts_with("Too many wrong PINs, so try again in"), "{text}");
 }
 
 #[test]

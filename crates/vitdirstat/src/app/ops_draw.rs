@@ -4,7 +4,7 @@
 //! `modal.rs`). The Expert mode confirm stays a full screen, as the
 //! mockup's `ExpertConfirm`.
 
-use vitdirstat_core::fileop::{Op, Section, file_name, first_sentence, join, same_name};
+use vitdirstat_core::fileop::{Op, Section, file_name, join, same_name};
 use vitdirstat_core::text::{self, BODY, META, Span, Style};
 use vitdirstat_core::{Rect, Tree, format, palette};
 
@@ -176,7 +176,7 @@ impl App {
 
     fn draw_confirm(&mut self) {
         let Some(Screen::Confirm { rows, total }) = self.ops.screens.last() else { return };
-        let rows: Vec<_> = rows.iter().map(|r| (r.name.clone(), r.bytes, r.warning.as_ref().map(|w| first_sentence(&w.1)))).collect();
+        let rows: Vec<_> = rows.iter().map(|r| (r.name.clone(), r.bytes, r.warning.as_ref().map(|w| format!("{} {}", w.0, w.1).trim().to_string()))).collect();
         let total = *total;
         let warnings = rows.iter().filter(|r| r.2.is_some()).count();
         let line = format!(

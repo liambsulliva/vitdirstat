@@ -26,7 +26,7 @@ pub struct Blocked {
 impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if state().stranded.as_deref() == Some(self.device.as_str()) {
-            return write!(f, "{} couldn't be mounted again. Restart the Vita.", self.device);
+            return write!(f, "{} couldn't be mounted again, so restart the Vita.", self.device);
         }
         write!(f, "{} is connected over USB.", self.device)
     }

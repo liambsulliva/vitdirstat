@@ -185,7 +185,7 @@ def section(s, h, log):
         open_row(s, h, "Tailnet", "Start FTP over Tailnet", connect="none", toast="FTP is running on Wi-Fi.")
         s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
     open_row(s, h, "Ftp", "Stop FTP server", connect="StopConfirm")
-    s.step("× stops it", lambda: h.press("cross"), connect="none", ftp="off", toast=lambda v: v.startswith("FTP stopped."))
+    s.step("× stops it", lambda: h.press("cross"), connect="none", ftp="off", toast=lambda v: v.startswith("FTP stopped"))
     s.shot("ftp-stopped")
     if ftp:
         try:

@@ -176,19 +176,19 @@ pub(crate) mod tests {
     fn wrap_breaks_between_words_and_keeps_styles() {
         let m = &mut Fixed;
         let spans = [
-            Span { text: "Caution.".into(), style: SMALL.bold() },
-            Span { text: "Deleting it is permanent.".into(), style: SMALL },
+            Span { text: "Locked".into(), style: SMALL.bold() },
+            Span { text: "because plugins load here.".into(), style: SMALL },
         ];
         // SMALL is 6 px a character, bold 7: 13 characters of regular text.
         let lines = wrap(m, &spans, 80);
-        assert_eq!(text(&lines), ["Caution.", "Deleting it", "is permanent."]);
+        assert_eq!(text(&lines), ["Locked", "because", "plugins load", "here."]);
         assert_eq!(lines[0][0].style, SMALL.bold());
         for l in &lines {
             let w: i32 = l.iter().map(|s| width(m, &s.text, s.style)).sum();
             assert!(w <= 80 + 7, "{l:?}");
         }
         let one = wrap(m, &spans, 1000);
-        assert_eq!(text(&one), ["Caution. Deleting it is permanent."]);
+        assert_eq!(text(&one), ["Locked because plugins load here."]);
         assert_eq!(one[0].len(), 2);
     }
 

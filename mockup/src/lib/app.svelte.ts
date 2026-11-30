@@ -1730,10 +1730,10 @@ class App {
 	tailnetBlock(): string | null {
 		const t = this.sim.tailnet;
 		if (this.usbBlock(this.usb?.device ?? ''))
-			return "USB mode is running. Tailnet can't run with it.";
+			return "Tailnet can't run while USB mode does.";
 		if (t === 'stopped')
 			return this.sim.isTailnetClosedByUsb
-				? 'USB mode closed the Tailnet Daemon. Open its bubble again first.'
+				? 'USB mode closed the Tailnet Daemon, so open its bubble again.'
 				: 'Open the Tailnet Daemon bubble first.';
 		if (t === 'offline' || !this.sim.isWifiOn) return 'Tailnet offline.';
 		return null;
@@ -1809,7 +1809,7 @@ class App {
 		this.ftp = null;
 		this.overlays = [];
 		this.say(
-			changed > 0 ? 'FTP stopped. Files changed while it ran; rescan to see them.' : 'FTP stopped.'
+			changed > 0 ? 'FTP stopped, so rescan to see the files it changed.' : 'FTP stopped.'
 		);
 	}
 
@@ -1855,7 +1855,7 @@ class App {
 		plan.push({
 			text: 'Loading kernel module…',
 			ms: 400,
-			fail: failure === 'module' ? 'Module missing. Reinstall VitDirStat.' : undefined
+			fail: failure === 'module' ? 'The USB module is missing, so reinstall VitDirStat.' : undefined
 		});
 		plan.push({ text: 'Stopping MTP driver…', ms: 300 });
 		plan.push({
@@ -1866,7 +1866,7 @@ class App {
 		plan.push({
 			text: 'Waiting for the computer…',
 			ms: 1200,
-			fail: failure === 'handshake' ? 'No computer found. Check the cable.' : undefined
+			fail: failure === 'handshake' ? 'No computer answered, so check the cable.' : undefined
 		});
 		const session: UsbSession = { device, steps: [], state: 'starting' };
 		this.usb = session;
@@ -1904,7 +1904,7 @@ class App {
 		this.usb = null;
 		this.overlays = [];
 		this.say(
-			`USB mode stopped. ${device} is mounted again; rescan to see what the computer changed.`
+			`USB mode stopped, so rescan ${device} to see what changed.`
 		);
 	}
 

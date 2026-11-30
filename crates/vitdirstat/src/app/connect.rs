@@ -425,6 +425,7 @@ fn draw_dialog(app: &mut App) {
         };
         let inside = panel(app, DIALOG_W, 2 + PAD_Y + 28 + PAD_Y + HINTS_H);
         let y = app.baseline(inside.y + PAD_Y, 28.0, HEADING.bold());
+        let message = app.truncate(&message, HEADING.bold(), inside.w - 2 * PAD_X);
         app.text(inside.x + PAD_X, y, &message, HEADING.bold(), palette::FG);
         hints(app, inside, &[("×", "Done")]);
         app.dirty = true;
@@ -485,6 +486,7 @@ fn draw_dialog(app: &mut App) {
         top += 16;
         let y = app.baseline(top, 21.0, META);
         let line = format!("{} is connected over USB, so FTP can't reach it.", dev.trim_end_matches(':'));
+        let line = app.truncate(&line, META, right - x);
         app.text(x, y, &line, META, palette::FG);
     }
     if tailnet {

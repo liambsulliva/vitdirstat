@@ -278,7 +278,7 @@ fn save_cache(device: &Device, bytes: &[u8]) -> Option<String> {
     };
     if let Err(e) = store::write(&mut store::Disk, &path, bytes) {
         log!("can't save {path}: {e}");
-        return Some(format!("Couldn't save the {} scan. {}", device.label(), write_problem(&e)));
+        return Some(format!("Couldn't save the {} scan {}.", device.label(), write_problem(&e)));
     }
     if let Ok(info) = io::device_info(device.name) {
         // Patching in place allocates nothing, and the free space field is
@@ -296,21 +296,21 @@ fn save_cache(device: &Device, bytes: &[u8]) -> Option<String> {
     None
 }
 
-/// What went wrong with a write, in words for the toast. newlib's errno
-/// on the Vita is the low byte of the Sce error code, so codes from other
-/// facilities read as nonsense numbers; anything unknown gets the general
-/// line.
+/// What went wrong with a write, as the end of the toast's sentence after
+/// "Couldn't save the report". newlib's errno on the Vita is the low byte
+/// of the Sce error code, so codes from other facilities read as nonsense
+/// numbers; anything unknown gets the general ending.
 fn write_problem(e: &std::io::Error) -> &'static str {
     if e.kind() == std::io::ErrorKind::WriteZero {
-        return "The memory card is full.";
+        return "because the card is full";
     }
     match e.raw_os_error() {
-        Some(28) => "The memory card is full.",
-        Some(30) => "The memory card is read-only.",
+        Some(28) => "because the card is full",
+        Some(30) => "because the card is read-only",
         // ENOENT, ENXIO and ENODEV: the folder or the whole device is gone.
-        Some(2 | 6 | 19) => "The memory card was removed or its folder is gone.",
-        Some(5) => "The memory card couldn't be written; it may be damaged.",
-        _ => "The memory card couldn't be written.",
+        Some(2 | 6 | 19) => "because the card or its folder is gone",
+        Some(5) => "because the card may be damaged",
+        _ => "to the card",
     }
 }
 
@@ -956,11 +956,11 @@ fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
     match written {
         Ok(()) => {
             log!("exported {base}.md and .csv in {} ms, {} bytes of CSV", started.elapsed().as_millis(), csv.len());
-            format!("Saved {base}.md and {date}.csv.")
+            format!("Saved {date}.md and .csv in {REPORTS_DIR}.")
         }
         Err(e) => {
             log!("can't export to {base}: {e}");
-            format!("Couldn't save the report. {}", write_problem(&e))
+            format!("Couldn't save the report {}.", write_problem(&e))
         }
     }
 }

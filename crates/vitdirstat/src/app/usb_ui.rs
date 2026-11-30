@@ -470,7 +470,7 @@ mod tests {
     fn a_test_build_says_so_in_the_popup_the_menu_row_and_the_trace() {
         let (mut app, tree) = app_supported();
         app.usb.test_build = true;
-        let note = "Test build. The computer won't see the card.";
+        let note = "In this test build, the computer won't see the card.";
         assert_eq!(crate::usb::stub::NOTE, note);
         // The Start menu row carries the note under its label.
         let (_, global) = app.menu_rows(&tree);
@@ -479,7 +479,7 @@ mod tests {
         assert!(!row.disabled, "the row still starts the stub");
         // Every popup state shows it under the step line, and the trace has it.
         app.toggle_usb();
-        for phase in [Phase::Starting("Unmounting ux0…".into()), Phase::Connected, Phase::Failed("No computer found. Check the cable.".into())] {
+        for phase in [Phase::Starting("Unmounting ux0…".into()), Phase::Connected, Phase::Failed("No computer answered, so check the cable.".into())] {
             app.set_usb(view(phase));
             app.draw_usb_panel();
             assert!(app.usb_trace().contains(&format!("usbnote={note:?}")), "{}", app.usb_trace());

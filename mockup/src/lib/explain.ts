@@ -12,7 +12,7 @@ import type { ViewCls } from './app.svelte';
 
 export interface ProtectionNote {
 	level: Protection;
-	/** "Locked.", "Uninstall only.", "Caution." or "" for safe items. */
+	/** The bold start of the note's one sentence, such as "Locked"; "" for safe items. */
 	lead: string;
 	/** Path of the item inside a folder that passes its protection up, when it is not the item itself. */
 	holds: string | null;
@@ -44,18 +44,7 @@ export function protectionNote(
 	const from = cls.protFrom[id];
 	const ruleIndex = cls.protRule[from] >= 0 ? cls.protRule[from] : cls.rule[from];
 	const rule = ruleIndex >= 0 ? DEFAULT_RULES[ruleIndex] : null;
-	const lead =
-		level === 'never'
-			? 'Locked.'
-			: level === 'managed'
-				? 'Uninstall only.'
-				: level === 'caution'
-					? 'Caution.'
-					: '';
-	let text = rule?.explain ?? '';
-	if (level === 'managed' && !rule?.explain) text = 'Use Uninstall so LiveArea stays in sync.';
-	if (level === 'caution' && !text) text = 'Deleting it is permanent.';
-	if (level === 'safe') text = 'Nothing depends on it.';
+	const [lead, text] = sentence(level, rule?.explain);
 	return {
 		level,
 		lead,
@@ -64,6 +53,21 @@ export function protectionNote(
 		rule: rule?.id ?? null,
 		text
 	};
+}
+
+/**
+ * The note as a bold lead and the rest, which read as one sentence with a space between.
+ * `explain` is a clause that follows "because", as the app's `rules::note` takes it.
+ */
+function sentence(level: Protection, explain?: string): [string, string] {
+	if (level === 'never') return explain ? ['Locked', `because ${explain}.`] : ['Locked.', ''];
+	if (level === 'managed') {
+		return explain ? ['Use Uninstall', `because ${explain}.`] : ['Use Uninstall', 'so LiveArea stays in sync.'];
+	}
+	if (level === 'caution') {
+		return explain ? ['Deleting it is permanent,', `and ${explain}.`] : ['Deleting it is permanent.', ''];
+	}
+	return ['', 'Safe because nothing depends on it.'];
 }
 
 export function noteSentence(note: ProtectionNote): string {

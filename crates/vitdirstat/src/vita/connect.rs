@@ -219,7 +219,7 @@ impl Connections {
         let changed = server.stats().changed.load(std::sync::atomic::Ordering::Acquire);
         server.stop_in_background();
         app.connect.ftp = None;
-        Some(if changed { "FTP stopped. Files changed while it ran; rescan to see them." } else { "FTP stopped." }.into())
+        Some(if changed { "FTP stopped, so rescan to see the files it changed." } else { "FTP stopped." }.into())
     }
 }
 
