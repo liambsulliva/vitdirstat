@@ -107,9 +107,26 @@ impl LivePacer {
     }
 }
 
+/// The pad thread's priority: one step above the thread that starts it (a
+/// lower number is a higher priority; 64 is the highest a user thread may
+/// have). That's enough to preempt the frame thread, which the Vita doesn't
+/// share a core with at equal priority, without ranking the pad thread far
+/// above anything else on the system.
+pub fn pad_priority(start: i32) -> i32 {
+    (start - 1).max(64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pad_thread_sits_just_above_the_frame_thread() {
+        // Run 5 logged 159 for the frame thread's priority.
+        assert_eq!(pad_priority(159), 158);
+        assert_eq!(pad_priority(64), 64);
+        assert_eq!(pad_priority(10), 64);
+    }
 
     const CROSS: u32 = 0x4000;
     const UP: u32 = 0x0010;
