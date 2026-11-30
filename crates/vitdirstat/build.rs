@@ -35,14 +35,11 @@ fn build_kernel_module() {
     };
     run(Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).arg("-DCMAKE_BUILD_TYPE=Release"));
     run(Command::new("cmake").arg("--build").arg(&build));
-    let module = build.join("vdsusb.skprx");
-    assert!(module.is_file(), "kmod/ built no {}", module.display());
-    // The weak stub for the module's syscall: the app starts without the
-    // module, and the import resolves once USB mode loads it. Its full path
-    // goes to the linker after the app's objects, so it can't be skipped.
-    if std::env::var("CARGO_FEATURE_USB_STUB").is_err() {
-        let stub = build.join("libvdsusb_stub_weak.a");
-        assert!(stub.is_file(), "kmod/ built no {}", stub.display());
-        println!("cargo::rustc-link-arg={}", stub.display());
+    // The app embeds both modules. It links neither's stubs: imports are
+    // resolved at launch, before vdsusb loads, so the app reaches vdsusb's
+    // syscalls only through the table vdsbridge fills (usb/bridge.rs).
+    for name in ["vdsusb.skprx", "vdsbridge.suprx"] {
+        let module = build.join(name);
+        assert!(module.is_file(), "kmod/ built no {}", module.display());
     }
 }

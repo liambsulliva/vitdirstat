@@ -29,6 +29,7 @@ def setup(begin=OK, unmount=OK, start=OK):
         f"usb: lock the PS button and menus: {OK}",
         f"usb: close other apps: {OK}",
         "usb: load ux0:data/VitDirStat/module/vdsusb.skprx: 0x400101db",
+        "usb: load the bridge ux0:data/VitDirStat/module/vdsbridge.suprx: 0x400a0123 (start 0x0), ready true",
         f"usb: begin the module's session: {begin}",
         f'usb: mount 0x800 ux0: on "{CARD}" / ""',
         'usb: mount 0xf00 uma0: on "sdstor0:xmc-lp-ign-userext" / ""',
@@ -57,13 +58,14 @@ def undo(mount=OK, ending='Stopped { device: "ux0" }'):
 PROBE_LOG = [
     "usb: start on ux0",
     "usb: load ux0:data/VitDirStat/module/vdsusb.skprx: 0x400101db",
+    "usb: load the bridge ux0:data/VitDirStat/module/vdsbridge.suprx: 0x400a0123 (start 0x0), ready true",
     f"usb: begin the module's session: {OK}",
     f'usb: mount 0x800 ux0: on "{CARD}" / ""',
     f"usb: ux0 is on {CARD}",
     f"usb: end the module's session: {OK}",
     f"usb: unload module: {OK} (0x0)",
-    "usb: USB mode didn't start | Probe only: card found. See the log.",
-    'usb: session over: Some(View { device: "ux0", phase: Failed("Probe only: card found. See the log.") })',
+    "usb: USB mode didn't start | The probe found the card, and the log has the details.",
+    'usb: session over: Some(View { device: "ux0", phase: Failed("The probe found the card, and the log has the details.") })',
 ]
 
 ROOT_LS = "drwxrwxrwx 1 vita vita 0 Nov 27 05:21 app\n-rw-r--r-- 1 vita vita 13 Nov 27 05:21 id.dat\n"
@@ -137,6 +139,7 @@ def answers(**given):
 def run(vita, stages, ask=None):
     rn = r.Run(vita, ask or answers(), "t5.vpk", "t5-probe.vpk", False, wait=1)
     rn.poll = 0
+    rn.probe_wait = 0
     return rn, rn.go(stages)
 
 
@@ -219,6 +222,20 @@ class Stages(unittest.TestCase):
         self.assertIn("install t5-probe.vpk", v.events)
         self.assertIn("the probe changed nothing", rn.passed)
 
+    def test_a_probe_with_vdsusb_already_loaded_proves_nothing_and_stops(self):
+        log = list(PROBE_LOG)
+        log[1] = "usb: vdsusb is still loaded from an earlier session; using that copy"
+        rn, code = run(FakeVita(log, kind="probe"), ["probe"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("the probe loaded vdsusb after the app's launch", rn.passed)
+
+    def test_the_crash_seen_on_the_vita_is_caught_at_the_bridge(self):
+        # 1d17b4b: the load worked, then nothing: the app died on its first
+        # syscall. A bridge that didn't fill its table looks like this too.
+        for log in (PROBE_LOG[:2], PROBE_LOG[:2] + ["usb: load the bridge x: 0x400a0123 (start 0x0), ready false"]):
+            rn, code = run(FakeVita(log, kind="probe"), ["probe"])
+            self.assertEqual(code, 1)
+
     def test_a_probe_that_unmounts_is_a_surprise(self):
         log = PROBE_LOG[:5] + [f"usb: unmount ux0: {OK}"] + PROBE_LOG[5:]
         rn, code = run(FakeVita(log, kind="probe"), ["probe"])
@@ -276,12 +293,12 @@ class Stages(unittest.TestCase):
 
     def test_quit_needs_the_module_to_give_ux0_back(self):
         # The app dies before its held lines reach the card.
-        v = FakeVita(setup()[:9])
+        v = FakeVita(setup()[:10])
         rn, code = run(v, ["quit"])
         self.assertEqual(code, 0, rn.passed)
         self.assertIn("quit", v.events)
         self.assertEqual(v.events.count("launch"), 2)
-        v = FakeVita(setup()[:9], out_polls=10**12)
+        v = FakeVita(setup()[:10], out_polls=10**12)
         self.assertEqual(run(v, ["quit"])[1], 1)
 
     def test_files_the_computer_changed_are_a_surprise(self):

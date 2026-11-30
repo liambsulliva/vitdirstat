@@ -8,7 +8,7 @@ It was written from public facts (module and library names, NIDs and the check's
 - The module patches nothing unless the code at that offset still compares the path against `ux0:/umass/`.
 - Its syscall `vdsusbListMounts` copies out the kernel's mount table (each mount's ID, name and block devices). The app uses it to find the card behind the device it hands over; the module decides nothing.
 - It ends a session the app can't: on the app's exit or kill it stops USB storage, mounts the device again and drops its patch, and before a suspend it stops USB storage and marks the session so the app ends it on resume. The app reports the session through `vdsusbBegin`, `vdsusbExposed`, `vdsusbEnded` and `vdsusbEnd`.
-- The build also makes `libvdsusb_stub_weak.a`, the app's import stub for these syscalls. Being weak, it lets the app start without the module.
+- The app never imports these syscalls. A process's imports are resolved once, at launch, before USB mode loads `vdsusb`, so an import made then stays unresolved and the first call jumps to address 0. That crashed a probe with C2-12828-1. Instead, `bridge/` builds `vdsbridge.suprx`, a small user module the app loads after `vdsusb`. Its imports of the syscalls resolve at its own load, and its `module_start` writes their addresses into a table whose address the app passes in `argp`. The app calls only through that table, once the bridge has set its version.
 
 Build it with VitaSDK:
 
@@ -16,7 +16,7 @@ Build it with VitaSDK:
 cmake -S kmod -B kmod/build && cmake --build kmod/build
 ```
 
-The app's `build.rs` does this for every Vita build, from an empty folder each time. Real (non-stub) builds embed `vdsusb.skprx` in `eboot.bin`. USB mode writes it to `ux0:data/VitDirStat/module/` just before loading it. It also links `libvdsusb_stub_weak.a` into the app by its full path.
+The app's `build.rs` does this for every Vita build, from an empty folder each time. Real (non-stub) builds embed `vdsusb.skprx` and `vdsbridge.suprx` in `eboot.bin`, and USB mode writes them to `ux0:data/VitDirStat/module/` just before loading them. The app links no stub of either; only the bridge links `libvdsusb_stub.a`.
 
 ## Real USB runbook
 

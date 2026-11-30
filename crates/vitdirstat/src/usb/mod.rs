@@ -2,6 +2,7 @@
 //! and stop steps, and the backends that carry them out.
 
 pub mod backing;
+pub mod bridge;
 pub mod devices;
 pub mod firmware;
 pub mod lock;

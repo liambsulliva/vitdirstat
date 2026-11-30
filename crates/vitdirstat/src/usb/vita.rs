@@ -25,6 +25,8 @@ use super::devices::Exposable;
 #[cfg(not(feature = "usb-stub"))]
 use super::backing::{self, Mount, Refusal};
 #[cfg(not(feature = "usb-stub"))]
+use super::bridge::Bridge;
+#[cfg(not(feature = "usb-stub"))]
 use super::session::{Backend, Failure};
 use super::session::{self, Ending, Shared, View};
 use super::firmware;
@@ -51,9 +53,14 @@ fn tailnet_running() -> bool {
 mod real {
     use super::*;
 
-    /// Where the real backend writes the embedded module before loading it.
+    /// Where the real backend writes the embedded modules before loading them.
+    const MODULE_DIR: &str = "ux0:data/VitDirStat/module";
     const MODULE_PATH: &str = "ux0:data/VitDirStat/module/vdsusb.skprx";
     const MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kmod/vdsusb.skprx"));
+    /// The user module that hands the app the syscalls' addresses (see
+    /// [`crate::usb::bridge`]).
+    const BRIDGE_PATH: &str = "ux0:data/VitDirStat/module/vdsbridge.suprx";
+    const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kmod/vdsbridge.suprx"));
     const VSTOR_DRIVER: &str = "SceUsbstorVStorDriver";
     /// The module's own name, as kmod/exports.yml gives it.
     const MODULE_NAME: &str = "vdsusb";
@@ -96,12 +103,24 @@ mod real {
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     }
 
-    /// The kernel's mount table, through the loaded module, or its error.
-    fn mounts() -> Result<Vec<Mount>, c_int> {
+    /// Writes `bytes` to `path` unless the file there already holds them.
+    fn put(path: &str, bytes: &[u8]) -> Result<(), Failure> {
+        if std::fs::read(path).is_ok_and(|b| b == bytes) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(MODULE_DIR).and_then(|()| crate::store::write(&mut crate::store::Disk, path, bytes)).map_err(|e| {
+            log!("usb: can't write {path}: {e}");
+            Failure::ModuleMissing
+        })
+    }
+
+    /// The kernel's mount table, through the bridge, or its error.
+    fn mounts(bridge: &Bridge) -> Result<Vec<Mount>, c_int> {
+        let Some(list) = bridge.list_mounts.filter(|_| bridge.is_ready()) else { return Err(-1) };
         let mut out: Vec<VdsMount> = Vec::with_capacity(MAX_MOUNTS);
         // SAFETY: the module writes at most `MAX_MOUNTS` entries and returns
         // how many; only those are read.
-        let n = unsafe { vdsusbListMounts(out.as_mut_ptr(), MAX_MOUNTS as c_int) };
+        let n = unsafe { list(out.as_mut_ptr().cast(), MAX_MOUNTS as c_int) };
         if n < 0 {
             return Err(n);
         }
@@ -112,20 +131,9 @@ mod real {
             .collect())
     }
 
+    // vdsusb's own syscalls are reached through the bridge's table, never
+    // imported here; see crate::usb::bridge.
     unsafe extern "C" {
-        /// From `vdsusb`, through its weak import stub: resolved once the
-        /// module is loaded.
-        fn vdsusbListMounts(out: *mut VdsMount, capacity: c_int) -> c_int;
-        /// The session begins: the module notes this process as the owner,
-        /// for its exit handler, and puts its patch back if needed.
-        fn vdsusbBegin(mount_id: c_int) -> c_int;
-        /// The card is exposed (1) or about to be taken back (0), for the
-        /// exit and suspend handlers.
-        fn vdsusbExposed(on: c_int) -> c_int;
-        /// 1 once the module took the card back for a suspend.
-        fn vdsusbEnded() -> c_int;
-        /// The session ended normally.
-        fn vdsusbEnd() -> c_int;
         fn taiLoadStartKernelModuleForUser(path: *const c_char, args: *mut TaiModuleArgs) -> sce::SceUID;
         fn taiStopUnloadKernelModuleForUser(modid: sce::SceUID, args: *mut TaiModuleArgs, opt: *mut c_void, res: *mut c_int) -> c_int;
     }
@@ -137,6 +145,10 @@ mod real {
         /// The block device behind the mount, once [`Backend::find_card`] has
         /// settled it. Nothing is exposed without it.
         pub block: Option<String>,
+        /// The table the bridge fills; boxed, so its address holds still
+        /// while the bridge has it.
+        pub bridge: Box<Bridge>,
+        pub bridge_id: Option<sce::SceUID>,
     }
 
     impl Real {
@@ -168,17 +180,63 @@ mod real {
     }
 
     impl Real {
-        /// Tells the module the session began; unloads a copy this session
-        /// loaded if it refuses.
-        fn begin(&mut self) -> Result<(), Failure> {
-            // SAFETY: plain syscall into the loaded module.
-            let r = unsafe { vdsusbBegin(self.device.mount_id) };
+        /// Loads the bridge, now that vdsusb is loaded, so its imports of
+        /// the syscalls resolve, and checks it filled the whole table. Then
+        /// tells the module the session began. On any refusal, unloads
+        /// what this session loaded.
+        fn bridge_and_begin(&mut self) -> Result<(), Failure> {
+            if let Err(f) = self.load_bridge() {
+                self.unload_module();
+                return Err(f);
+            }
+            let begin = self.bridge.begin.filter(|_| self.bridge.is_ready());
+            // SAFETY: the bridge filled the table with vdsusb's syscalls.
+            let r = begin.map_or(-1, |f| unsafe { f(self.device.mount_id) });
             log!("usb: begin the module's session: {r:#010x}");
             if r < 0 {
                 self.unload_module();
                 return Err(Failure::ModuleRefused);
             }
             Ok(())
+        }
+
+        fn load_bridge(&mut self) -> Result<(), Failure> {
+            put(BRIDGE_PATH, BRIDGE)?;
+            self.bridge.clear();
+            let mut table: *mut Bridge = &mut *self.bridge;
+            let path = c(BRIDGE_PATH);
+            let mut status: c_int = 0;
+            // SAFETY: argp points at a pointer to the boxed table, which
+            // lives in this process as long as `self`; the bridge's
+            // module_start writes the table through it before it returns.
+            let id = unsafe {
+                sce::sceKernelLoadStartModule(
+                    path.as_ptr(),
+                    std::mem::size_of::<*mut Bridge>() as sce::SceSize,
+                    (&mut table as *mut *mut Bridge).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut status,
+                )
+            };
+            log!("usb: load the bridge {BRIDGE_PATH}: {id:#010x} (start {status:#x}), ready {}", self.bridge.is_ready());
+            if id < 0 {
+                self.bridge.clear();
+                return Err(Failure::ModuleRefused);
+            }
+            self.bridge_id = Some(id);
+            if !self.bridge.is_ready() {
+                return Err(Failure::ModuleRefused);
+            }
+            Ok(())
+        }
+
+        /// The bridge's entry for marking the card exposed, once it's ready.
+        fn mark_exposed(&self, on: bool) {
+            if let Some(f) = self.bridge.exposed.filter(|_| self.bridge.is_ready()) {
+                // SAFETY: the bridge filled the table with vdsusb's syscalls.
+                unsafe { f(c_int::from(on)) };
+            }
         }
     }
 
@@ -223,18 +281,10 @@ mod real {
             let loaded = unsafe { sce::_vshKernelSearchModuleByName(own.as_ptr(), mine.as_ptr().cast()) };
             if loaded >= 0 {
                 log!("usb: {MODULE_NAME} is still loaded from an earlier session; using that copy");
-                return self.begin();
+                return self.bridge_and_begin();
             }
             // The module ships inside the app and goes to the card only now.
-            let same = std::fs::read(MODULE_PATH).is_ok_and(|b| b == MODULE);
-            if !same {
-                let written = std::fs::create_dir_all("ux0:data/VitDirStat/module")
-                    .and_then(|()| crate::store::write(&mut crate::store::Disk, MODULE_PATH, MODULE));
-                if let Err(e) = written {
-                    log!("usb: can't write {MODULE_PATH}: {e}");
-                    return Err(Failure::ModuleMissing);
-                }
-            }
+            put(MODULE_PATH, MODULE)?;
             let path = c(MODULE_PATH);
             let mut args = TaiModuleArgs::new();
             // SAFETY: the path is NUL-terminated and `args` is the struct taiHEN expects.
@@ -244,13 +294,23 @@ mod real {
                 return Err(Failure::ModuleRefused);
             }
             self.module = Some(id);
-            self.begin()
+            self.bridge_and_begin()
         }
 
         fn unload_module(&mut self) {
-            // SAFETY: plain syscall into the loaded module.
-            let r = unsafe { vdsusbEnd() };
-            log!("usb: end the module's session: {r:#010x}");
+            if let Some(end) = self.bridge.end.filter(|_| self.bridge.is_ready()) {
+                // SAFETY: the bridge filled the table with vdsusb's syscalls.
+                let r = unsafe { end() };
+                log!("usb: end the module's session: {r:#010x}");
+            }
+            // The bridge first: its code goes, so the table is emptied with it.
+            if let Some(id) = self.bridge_id.take() {
+                let mut status: c_int = 0;
+                // SAFETY: `id` came from the load; no arguments are passed.
+                let r = unsafe { sce::sceKernelStopUnloadModule(id, 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut status) };
+                log!("usb: unload the bridge: {r:#010x}");
+            }
+            self.bridge.clear();
             let Some(id) = self.module.take() else { return };
             let mut args = TaiModuleArgs::new();
             let mut res = 0;
@@ -260,7 +320,7 @@ mod real {
         }
 
         fn find_card(&mut self, device: &str) -> Result<(), Failure> {
-            let table = mounts().map_err(|e| {
+            let table = mounts(&self.bridge).map_err(|e| {
                 log!("usb: can't read the mount table: {e}");
                 Failure::UnknownCard
             })?;
@@ -282,7 +342,7 @@ mod real {
 
         fn card_free(&mut self) -> Result<(), Failure> {
             let Some(block) = self.block.as_deref() else { return Err(Failure::UnknownCard) };
-            let table = mounts().map_err(|e| {
+            let table = mounts(&self.bridge).map_err(|e| {
                 log!("usb: can't read the mount table after the unmount: {e}");
                 Failure::UnknownCard
             })?;
@@ -344,8 +404,7 @@ mod real {
             let (name, version, block) = (c(DISK_NAME), c(DISK_VERSION), c(&card));
             // Marked before the start, so an exit at any point after it
             // still takes the card back.
-            // SAFETY: plain syscall into the loaded module.
-            unsafe { vdsusbExposed(1) };
+            self.mark_exposed(true);
             // SAFETY: NUL-terminated strings that outlive the calls.
             let (a, b, s) = unsafe {
                 (
@@ -359,8 +418,7 @@ mod real {
                 if s >= 0 {
                     self.unexpose();
                 } else {
-                    // SAFETY: plain syscall into the loaded module.
-                    unsafe { vdsusbExposed(0) };
+                    self.mark_exposed(false);
                 }
                 return Err(Failure::Driver);
             }
@@ -369,8 +427,7 @@ mod real {
 
         fn unexpose(&mut self) {
             // First, so a suspend or an exit in between doesn't stop it twice.
-            // SAFETY: plain syscall into the loaded module.
-            unsafe { vdsusbExposed(0) };
+            self.mark_exposed(false);
             // SAFETY: plain call.
             let r = unsafe { sce::sceUsbstorVStorStop() };
             log!("usb: stop USB storage: {r:#010x}");
@@ -381,8 +438,9 @@ mod real {
         }
 
         fn slept(&mut self) -> bool {
-            // SAFETY: plain syscall into the loaded module.
-            let r = unsafe { vdsusbEnded() };
+            let Some(ended) = self.bridge.ended.filter(|_| self.bridge.is_ready()) else { return false };
+            // SAFETY: the bridge filled the table with vdsusb's syscalls.
+            let r = unsafe { ended() };
             if r == 1 {
                 log!("usb: the module took the card back for a suspend");
             }
@@ -461,7 +519,14 @@ impl Control {
             #[cfg(feature = "usb-stub")]
             let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
             #[cfg(not(feature = "usb-stub"))]
-            let mut b = real::Real { scan_running: Box::new(scan_running), device: exposable, module: None, block: None };
+            let mut b = real::Real {
+                scan_running: Box::new(scan_running),
+                device: exposable,
+                module: None,
+                block: None,
+                bridge: Box::new(super::bridge::Bridge::empty()),
+                bridge_id: None,
+            };
             #[cfg(feature = "usb-probe")]
             session::probe(device, &mut b, &shared);
             #[cfg(not(feature = "usb-probe"))]
