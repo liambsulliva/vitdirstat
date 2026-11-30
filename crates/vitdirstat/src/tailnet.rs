@@ -16,8 +16,15 @@ pub const API: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCAL
 pub const TOKEN_PATH: &str = "ux0:data/tailscale-vita-api/token";
 /// The daemon's app folder; the Tailnet row shows only when it exists.
 pub const DAEMON_APP: &str = "ux0:app/TVIT00013";
-/// Loopback answers in milliseconds; this only bounds a daemon that hangs.
-const TIMEOUT: Duration = Duration::from_millis(400);
+/// Where the forwarded port is kept while a session runs, so the next
+/// launch can take back a forward that a quit from the home screen left.
+pub const SAVED_FORWARD: &str = "ux0:data/VitDirStat/tailnet-forward";
+/// Loopback connects at once or not at all.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// The daemon answers a POST once the port is bound, waiting up to 3 s for
+/// the bind (API.md, "Answer time").
+const POST_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -74,9 +81,10 @@ impl Client {
     fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), Error> {
         let token = self.token()?;
         let send = || -> io::Result<(u16, String)> {
-            let mut s = TcpStream::connect_timeout(&self.addr, TIMEOUT)?;
-            s.set_read_timeout(Some(TIMEOUT))?;
-            s.set_write_timeout(Some(TIMEOUT))?;
+            let read = if method == "POST" { POST_TIMEOUT } else { READ_TIMEOUT };
+            let mut s = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)?;
+            s.set_read_timeout(Some(read))?;
+            s.set_write_timeout(Some(READ_TIMEOUT))?;
             let req = format!(
                 "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -121,10 +129,11 @@ impl Client {
         }
     }
 
-    /// Whether the daemon lists a forward for `port`.
+    /// Whether the daemon has a working forward for `port`: listed as
+    /// `listening` or `pending`. A `failed` one carries nothing.
     pub fn has(&self, port: u16) -> Result<bool, Error> {
         match self.request("GET", "/forward", "")? {
-            (200, body) => Ok(numbers(&body, "port").contains(&(port as u64))),
+            (200, body) => Ok(forward_state(&body, port).is_some_and(|s| s == "listening" || s == "pending")),
             (status, _) => Err(Error::Status(status)),
         }
     }
@@ -137,6 +146,13 @@ fn field(body: &str, key: &str) -> Option<String> {
     let rest = body[at + key.len() + 2..].trim_start().strip_prefix(':')?.trim_start();
     let rest = rest.strip_prefix('"')?;
     Some(rest[..rest.find('"')?].to_string())
+}
+
+/// The `state` of the forward for `port` in a `GET /forward` answer.
+fn forward_state(body: &str, port: u16) -> Option<String> {
+    body.split('{')
+        .find(|obj| numbers(obj, "port").first() == Some(&(port as u64)))
+        .and_then(|obj| field(obj, "state"))
 }
 
 /// Every number after `"key":` in `body`.
@@ -181,6 +197,11 @@ pub fn open(client: &Client, port: u16, start: impl FnOnce() -> io::Result<Serve
             Err("Tailnet offline".into())
         }
         Err(e) => {
+            // After a timeout or a broken connection the forward may exist
+            // anyway and hold one of the daemon's two places.
+            if !matches!(e, Error::Status(400 | 409)) {
+                let _ = client.remove(port);
+            }
             server.stop_in_background();
             Err(failure(&e).to_string())
         }
@@ -188,11 +209,43 @@ pub fn open(client: &Client, port: u16, start: impl FnOnce() -> io::Result<Serve
 }
 
 /// Puts the forward back if the daemon lost it, as it does when it
-/// restarts. Returns whether the forward is there now.
-pub fn keep(client: &Client, port: u16) -> bool {
-    match client.has(port) {
-        Ok(true) => true,
-        _ => client.add(port).is_ok(),
+/// restarts, or holds it as failed. Returns whether it's there now.
+/// `wanted` is asked again after an add: if the session stopped meanwhile,
+/// its DELETE may have come first, so the forward this added goes again.
+pub fn keep(client: &Client, port: u16, wanted: impl Fn() -> bool) -> bool {
+    if client.has(port) == Ok(true) {
+        return true;
+    }
+    let added = client.add(port).is_ok();
+    if !wanted() {
+        let _ = client.remove(port);
+        return false;
+    }
+    added
+}
+
+/// Notes `port` as forwarded, for [`clear_saved`] after a quit the app
+/// didn't see.
+pub fn save(path: &str, port: u16) {
+    let _ = std::fs::write(path, port.to_string());
+}
+
+/// Takes back a forward a previous run left, as noted at `path`, then
+/// forgets it. Leaves the note when the daemon can't be asked yet.
+pub fn clear_saved(client: &Client, path: &str) {
+    let Some(port) = std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse::<u16>().ok()) else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    match client.remove(port) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(path);
+        }
+        // The daemon restarted since, which dropped the forward already.
+        Err(Error::NotRunning) if std::fs::metadata(&client.token_path).is_ok() => {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(_) => {}
     }
 }
 
@@ -212,6 +265,12 @@ pub(crate) mod mock {
         pub forwards: Vec<u16>,
         /// Answer every request with this status instead.
         pub status: Option<u16>,
+        /// Answer POSTs only with this status, after adding the forward.
+        pub post_status: Option<u16>,
+        /// How long a POST takes, as a bind does.
+        pub post_delay: Option<std::time::Duration>,
+        /// Forwards listed as failed.
+        pub failed: Vec<u16>,
         pub requests: Vec<String>,
     }
 
@@ -286,13 +345,22 @@ pub(crate) mod mock {
             (_, "/node") => (405, "{}".into()),
             ("POST", "/forward") => {
                 let port: u16 = super::numbers(body, "port")[0] as u16;
+                if let Some(d) = s.post_delay {
+                    drop(s);
+                    std::thread::sleep(d);
+                    s = st.lock().unwrap();
+                }
                 if port < 1024 {
                     return (400, "{}".into());
                 }
+                s.failed.retain(|&p| p != port);
                 if s.forwards.contains(&port) {
                     return (200, "{}".into());
                 }
                 s.forwards.push(port);
+                if let Some(status) = s.post_status {
+                    return (status, "{}".into());
+                }
                 if s.up { (201, "{}".into()) } else { (202, "{}".into()) }
             }
             ("DELETE", path) => {
@@ -302,7 +370,14 @@ pub(crate) mod mock {
                 if had { (200, "{}".into()) } else { (404, "{}".into()) }
             }
             ("GET", "/forward") => {
-                let list: Vec<String> = s.forwards.iter().map(|p| format!("{{\"port\":{p},\"kind\":\"ftp\",\"state\":\"listening\"}}")).collect();
+                let list: Vec<String> = s
+                    .forwards
+                    .iter()
+                    .map(|p| {
+                        let state = if s.failed.contains(p) { "failed" } else { "listening" };
+                        format!("{{\"port\":{p},\"kind\":\"ftp\",\"state\":\"{state}\"}}")
+                    })
+                    .collect();
                 (200, format!("{{\"forwards\":[{}]}}", list.join(",")))
             }
             _ => (404, "{}".into()),
@@ -427,16 +502,84 @@ mod tests {
     #[test]
     fn keep_puts_a_lost_forward_back() {
         let m = Mock::start(Some("0123abcd"));
-        assert!(keep(&m.client, 2121));
+        assert!(keep(&m.client, 2121, || true));
         assert_eq!(m.state.lock().unwrap().forwards, vec![2121]);
         // The daemon restarted: new token, no forwards.
         m.state.lock().unwrap().forwards.clear();
         for f in ["token", "daemon-token"] {
             std::fs::write(m.dir.join(f), "restarted").unwrap();
         }
-        assert!(keep(&m.client, 2121));
+        assert!(keep(&m.client, 2121, || true));
         assert_eq!(m.state.lock().unwrap().forwards, vec![2121]);
         std::fs::remove_file(&m.client.token_path).unwrap();
-        assert!(!keep(&m.client, 2121));
+        assert!(!keep(&m.client, 2121, || true));
+    }
+
+    #[test]
+    fn a_slow_bind_still_gets_its_answer() {
+        let m = Mock::start(Some("0123abcd"));
+        m.state.lock().unwrap().post_delay = Some(Duration::from_millis(1500));
+        assert_eq!(m.client.add(2121), Ok(Added::Listening));
+    }
+
+    #[test]
+    fn a_failed_add_takes_the_forward_back() {
+        let m = Mock::start(Some("0123abcd"));
+        m.state.lock().unwrap().post_status = Some(500);
+        let port = free_port();
+        assert!(open(&m.client, port, || server(port)).is_err());
+        assert!(m.state.lock().unwrap().forwards.is_empty(), "the forward kept one of the two places");
+        let sent = m.state.lock().unwrap().requests.clone();
+        assert!(sent.iter().any(|r| r.starts_with("DELETE")), "{sent:?}");
+    }
+
+    #[test]
+    fn a_failed_forward_counts_as_missing() {
+        let m = Mock::start(Some("0123abcd"));
+        assert!(keep(&m.client, 2121, || true));
+        m.state.lock().unwrap().failed.push(2121);
+        assert_eq!(m.client.has(2121), Ok(false));
+        assert!(keep(&m.client, 2121, || true));
+        assert!(m.state.lock().unwrap().failed.is_empty(), "keep didn't ask again");
+    }
+
+    #[test]
+    fn keep_takes_its_add_back_when_the_session_stopped_meanwhile() {
+        let m = Mock::start(Some("0123abcd"));
+        assert!(!keep(&m.client, 2121, || false));
+        assert!(m.state.lock().unwrap().forwards.is_empty());
+    }
+
+    #[test]
+    fn a_saved_forward_is_cleared_at_the_next_start() {
+        let m = Mock::start(Some("0123abcd"));
+        let saved = m.dir.join("tailnet-forward").to_string_lossy().into_owned();
+        m.client.add(2122).unwrap();
+        save(&saved, 2122);
+        clear_saved(&m.client, &saved);
+        assert!(m.state.lock().unwrap().forwards.is_empty());
+        assert!(std::fs::metadata(&saved).is_err());
+        // Nothing to clear: no request, no error.
+        let before = m.state.lock().unwrap().requests.len();
+        clear_saved(&m.client, &saved);
+        assert_eq!(m.state.lock().unwrap().requests.len(), before);
+    }
+
+    #[test]
+    fn a_saved_forward_waits_while_the_daemon_is_off() {
+        let m = Mock::start(Some("0123abcd"));
+        let saved = m.dir.join("tailnet-forward").to_string_lossy().into_owned();
+        save(&saved, 2122);
+        std::fs::remove_file(&m.client.token_path).unwrap();
+        clear_saved(&m.client, &saved);
+        assert!(std::fs::metadata(&saved).is_ok(), "forgot a forward it couldn't take back");
+    }
+
+    #[test]
+    fn forward_states() {
+        let body = r#"{"forwards":[{"port":2121,"kind":"ftp","state":"failed","error":"x"},{"port":2122,"kind":"ftp","state":"pending"}]}"#;
+        assert_eq!(forward_state(body, 2121).as_deref(), Some("failed"));
+        assert_eq!(forward_state(body, 2122).as_deref(), Some("pending"));
+        assert_eq!(forward_state(body, 21), None);
     }
 }

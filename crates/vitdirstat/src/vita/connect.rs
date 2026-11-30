@@ -24,8 +24,8 @@ use crate::ftp::{self, FtpEntry, FtpFs, Server};
 use crate::log::log;
 use crate::{settings, store, tailnet};
 
-const WIFI_EVERY: Duration = Duration::from_secs(2);
-const TAILNET_EVERY: Duration = Duration::from_secs(3);
+/// How often the watch thread checks Wi-Fi, the daemon and the forward.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// Time each frame may spend filling the font cache.
 const WARM_BUDGET: Duration = Duration::from_millis(12);
 /// The network library's working memory.
@@ -36,23 +36,34 @@ pub struct Connections {
     devices: Vec<String>,
     rules: Arc<Rules>,
     net_ready: bool,
-    last_wifi: Option<Instant>,
     watched: Arc<Mutex<Watched>>,
     /// The start thread's answer, while a start runs.
     starting: Option<mpsc::Receiver<Result<(Server, FtpShown), String>>>,
 }
 
-/// What the Tailnet thread last saw, and the forward it keeps up.
+/// What the watch thread last saw, and the forward it keeps up. The frame
+/// only reads this; every network and daemon call runs on the thread.
 #[derive(Default)]
 struct Watched {
+    wifi: bool,
     /// `None` while the daemon isn't installed.
     tailnet: Option<Tailnet>,
     forward: Option<u16>,
 }
 
-fn watch(watched: Arc<Mutex<Watched>>) {
+fn lock_watched(w: &Mutex<Watched>) -> std::sync::MutexGuard<'_, Watched> {
+    w.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn watch(watched: Arc<Mutex<Watched>>, net_ready: bool) {
     let client = tailnet::Client::default();
+    // A forward a quit from the home screen left behind takes one of the
+    // daemon's two places until it's taken back.
+    if !crate::usb::lock::is_on_usb(tailnet::SAVED_FORWARD) {
+        tailnet::clear_saved(&client, tailnet::SAVED_FORWARD);
+    }
     loop {
+        let wifi = net_ready && wifi_ip().is_some();
         let installed = std::fs::metadata(tailnet::DAEMON_APP).is_ok();
         let state = installed.then(|| match client.node() {
             Ok(n) if n.up => Tailnet::Up,
@@ -60,17 +71,18 @@ fn watch(watched: Arc<Mutex<Watched>>) {
             Err(_) => Tailnet::NotRunning,
         });
         let forward = {
-            let mut w = watched.lock().unwrap_or_else(|e| e.into_inner());
-            w.tailnet = state;
+            let mut w = lock_watched(&watched);
+            (w.wifi, w.tailnet) = (wifi, state);
             w.forward
         };
         // A daemon restart drops its forwards and changes the token.
         if let Some(port) = forward.filter(|_| state == Some(Tailnet::Up)) {
-            if !tailnet::keep(&client, port) {
+            let wanted = || lock_watched(&watched).forward == Some(port);
+            if !tailnet::keep(&client, port, wanted) && wanted() {
                 log!("tailnet forward for {port} is gone and couldn't be added again");
             }
         }
-        thread::sleep(TAILNET_EVERY);
+        thread::sleep(WATCH_EVERY);
     }
 }
 
@@ -78,18 +90,19 @@ impl Connections {
     pub fn new(app: &mut App, devices: Vec<String>) -> Connections {
         settings::load(&mut store::Disk, settings::PATH, &mut app.settings);
         ui::warm_glyphs(app);
+        let net_ready = init_net();
         Connections {
             server: None,
             devices,
             rules: Arc::new(Rules::builtin()),
-            net_ready: init_net(),
-            last_wifi: None,
+            net_ready,
             starting: None,
             watched: {
                 let watched = Arc::new(Mutex::new(Watched::default()));
                 let w = Arc::clone(&watched);
-                if let Err(e) = thread::Builder::new().name("tailnet-watch".into()).stack_size(64 * 1024).spawn(move || watch(w)) {
-                    log!("can't start the tailnet thread: {e}");
+                let spawned = thread::Builder::new().name("connect-watch".into()).stack_size(64 * 1024).spawn(move || watch(w, net_ready));
+                if let Err(e) = spawned {
+                    log!("can't start the watch thread: {e}");
                 }
                 watched
             },
@@ -101,18 +114,17 @@ impl Connections {
         self.server.is_some() || self.starting.is_some()
     }
 
-    /// Checks Wi-Fi now and then. Returns true when the menu needs a redraw.
+    /// Takes what the watch thread saw, without any call of its own.
+    /// Returns true when the menu needs a redraw.
     pub fn tick(&mut self, app: &mut App) -> bool {
         ui::warm_step(app, WARM_BUDGET);
         if self.finish_start(app) {
             return true;
         }
-        if self.last_wifi.is_some_and(|t| t.elapsed() < WIFI_EVERY) {
-            return false;
-        }
-        self.last_wifi = Some(Instant::now());
-        let wifi = self.net_ready && wifi_ip().is_some();
-        let tailnet = self.watched.lock().unwrap_or_else(|e| e.into_inner()).tailnet;
+        let (wifi, tailnet) = {
+            let w = lock_watched(&self.watched);
+            (w.wifi, w.tailnet)
+        };
         let changed = wifi != app.connect.wifi || tailnet != app.connect.tailnet;
         (app.connect.wifi, app.connect.tailnet) = (wifi, tailnet);
         changed
@@ -181,7 +193,7 @@ impl Connections {
         match result {
             Ok((server, shown)) => {
                 if shown.via == Via::Tailnet {
-                    self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward = Some(server.port());
+                    lock_watched(&self.watched).forward = Some(server.port());
                 }
                 app.connect.ftp = Some(shown);
                 self.server = Some(server);
@@ -198,13 +210,41 @@ impl Connections {
 
     fn stop(&mut self, app: &mut App) -> Option<String> {
         let server = self.server.take()?;
-        if let Some(port) = self.watched.lock().unwrap_or_else(|e| e.into_inner()).forward.take() {
-            let _ = tailnet::Client::default().remove(port);
+        // Clearing the forward first tells the watch thread not to add it
+        // back; the DELETE runs on a thread of its own, off the frame.
+        if let Some(port) = lock_watched(&self.watched).forward.take() {
+            let spawned = thread::Builder::new().name("tailnet-stop".into()).stack_size(32 * 1024).spawn(move || {
+                take_back(port);
+            });
+            if spawned.is_err() {
+                take_back(port);
+            }
         }
         let changed = server.stats().changed.load(std::sync::atomic::Ordering::Acquire);
         server.stop_in_background();
         app.connect.ftp = None;
         Some(if changed { "FTP stopped. Files changed while it ran; rescan to see them." } else { "FTP stopped." }.into())
+    }
+}
+
+/// Removes the daemon's forward for `port` and the note of it.
+fn take_back(port: u16) {
+    if tailnet::Client::default().remove(port).is_ok() && !crate::usb::lock::is_on_usb(tailnet::SAVED_FORWARD) {
+        let _ = std::fs::remove_file(tailnet::SAVED_FORWARD);
+    }
+}
+
+impl Drop for Connections {
+    /// Quitting stops the server and takes the forward back, so it doesn't
+    /// hold one of the daemon's two places. A quit from the home screen
+    /// skips this; the next launch clears the saved forward instead.
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.stop_in_background();
+        }
+        if let Some(port) = lock_watched(&self.watched).forward.take() {
+            take_back(port);
+        }
     }
 }
 
@@ -239,6 +279,9 @@ fn open(via: Via, cfg: ftp::Config, rules: Arc<Rules>, net_ready: bool) -> Resul
             Ok((server, node)) => {
                 let host = node.host().unwrap_or_default();
                 let short = node.ip.map_or_else(|| format!("{host}:{port}"), |ip| format!("{ip}:{port}"));
+                if !crate::usb::lock::is_on_usb(tailnet::SAVED_FORWARD) {
+                    tailnet::save(tailnet::SAVED_FORWARD, port);
+                }
                 let s = shown(&server, host, short);
                 Ok((server, s))
             }
