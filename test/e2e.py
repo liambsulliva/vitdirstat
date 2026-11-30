@@ -319,7 +319,7 @@ def spam_section(s, h, log, seed):
     s.check("the app still answers", log.next_state(1) is not None)
     leftovers = [l for l in data_listing() if l.rstrip().endswith((".tmp", ".bak"))]
     s.check("no half-written files are left", not leftovers, "; ".join(leftovers))
-    new = [l for l in data_listing() if l not in before and not re.search(r"(log\.txt|\.md|\.csv|cache-\w+\.bin)$", l.rstrip())]
+    new = [l for l in data_listing() if l not in before and not re.search(r"(log(\.1)?\.txt|\.md|\.csv|cache-\w+\.bin)$", l.rstrip())]
     s.check("spam created nothing unexpected", not new, "; ".join(new))
     relaunch(h, log)
     lines = log.lines()

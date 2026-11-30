@@ -33,7 +33,7 @@ from e2e import Human, Log, Suite, vita  # noqa: E402
 # Listed before and after; none of them may change.
 WATCHED = ["ux0:", "ux0:data", "ux0:video", "ux0:music", "ux0:pictures", "uma0:", "ux0:data/VitDirStat"]
 # The app's own files that change on any run.
-OWN = re.compile(r"(log\.txt|cache-\w+\.bin|trace)\s*$")
+OWN = re.compile(r"(log(\.1)?\.txt|cache-\w+\.bin|trace)\s*$")
 
 
 def listing():

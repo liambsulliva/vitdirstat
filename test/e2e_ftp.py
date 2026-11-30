@@ -56,7 +56,7 @@ def sign_in(host, port, pin):
 
 def listing():
     """What the app's data folder holds, to show nothing changed."""
-    return sorted(l for l in vita("ls", "ux0:data/VitDirStat", check=False).splitlines() if "log.txt" not in l)
+    return sorted(l for l in vita("ls", "ux0:data/VitDirStat", check=False).splitlines() if not re.search(r"log(\.1)?\.txt\s*$", l))
 
 
 def to_row(s, h, row, name):
