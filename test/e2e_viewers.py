@@ -686,9 +686,9 @@ def _section(s, h, log):
         s.step("↓ scrolls a line", lambda: h.press("down"), viewer=lambda v: (v or "").startswith("Text:"))
         # A page down then a page up comes back to the same line; it doesn't
         # snap to the top (app/viewer.rs press, ← and →).
-        before = viewer_field(s.state.get("viewer"), "top")
+        top = viewer_field(s.state.get("viewer"), "top")
         s.step("→ pages down", lambda: h.press("right"), viewer=lambda v: (v or "").startswith("Text:"))
-        s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: viewer_field(v, "top") == before)
+        s.step("← pages back up", lambda: h.press("left"), viewer=lambda v: viewer_field(v, "top") == top)
         s.step("a double tap on the lower half pages twice", lambda: [h.tap(480, 420), h.tap(480, 420)],
                viewer=lambda v: (v or "").startswith("Text:"))
         s.step("L and R don't switch tabs under the viewer", lambda: [h.press("r"), h.press("l")], tab=tab,
