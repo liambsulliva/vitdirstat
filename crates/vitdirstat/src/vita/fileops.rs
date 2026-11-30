@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use vitdirstat_core::fileop::{
     Access, Choice, Hooks, Job, Op, Producer, Progress, Run, STAGING, Summary, device, join, keep_both_name, measure, names_in, remove_all,
 };
-use vitdirstat_core::{Rules, format, journal::DecodeError};
+use vitdirstat_core::{Rules, format};
 
 use super::card::{DryCard, VitaCard};
 use super::ime::Ime;
@@ -18,7 +18,7 @@ use crate::app::{App, ConflictView, JobView, Request, Side};
 use crate::log::log;
 use crate::store;
 
-const JOURNAL: &str = "ux0:data/VitDirStat/journal.bin";
+use crate::recovery::{AtLaunch, JOURNAL};
 /// How often the worker hands the screen new numbers.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const WORKER_STACK: usize = 256 * 1024;
@@ -71,23 +71,29 @@ impl FileOps {
         // Finds the mounted devices now, so the picker opens fast.
         let _ = crate::card::Card::devices(&mut VitaCard);
         let mut ops = FileOps { shared: Arc::default(), seen: 0, ime: Ime::new(), recovered: None, dry };
-        let valid = |b: &[u8]| Job::decode(b).is_ok();
-        match store::read(&mut store::Disk, JOURNAL, &valid).map(|b| Job::decode(&b)) {
-            Some(Ok(mut job)) => {
-                let unfinished = job.settle(&mut VitaCard);
-                log!("journal: {:?} job {} with {} items, unfinished {unfinished}", job.op, job.id, job.items.len());
-                if unfinished {
-                    let local = job.started_at.saturating_add_signed(utc_offset);
-                    let when = format!("{}, {}", format::date(local), clock(local));
-                    app.open_recovery(job.recovery(&when));
-                    ops.recovered = Some(job);
-                } else {
-                    clear_journal();
-                }
+        // The store's read tidies .tmp and .bak leftovers, which is a
+        // write; a dry run reads the file as it is.
+        let bytes = if dry {
+            std::fs::read(JOURNAL).ok()
+        } else {
+            let valid = |b: &[u8]| Job::decode(b).is_ok();
+            store::read(&mut store::Disk, JOURNAL, &valid).or_else(|| std::fs::read(JOURNAL).ok())
+        };
+        let had_journal = bytes.is_some();
+        match crate::recovery::at_launch(bytes.as_deref(), &mut VitaCard, dry) {
+            AtLaunch::Offer(job) => {
+                log!("journal: {:?} job {} with {} items left unfinished", job.op, job.id, job.items.len());
+                let local = job.started_at.saturating_add_signed(utc_offset);
+                let when = format!("{}, {}", format::date(local), clock(local));
+                app.open_recovery(job.recovery(&when));
+                ops.recovered = Some(job);
             }
-            Some(Err(DecodeError::Format | DecodeError::Corrupt)) => clear_journal(),
-            None if dry => {}
-            None => {
+            AtLaunch::Remove => {
+                log!("journal: finished or damaged, removed");
+                clear_journal();
+            }
+            AtLaunch::Leave if dry || had_journal => {}
+            AtLaunch::Leave => {
                 // No job is running, so anything in staging is left over.
                 if let Err(e) = remove_all(&mut VitaCard, STAGING) {
                     log!("can't clear {STAGING}: {:#010x}", e.0);
@@ -180,7 +186,7 @@ impl FileOps {
             let devices = touched(&job);
             // USB mode can't take a device while the job uses it; one it
             // already has fails the job's items there with the reason.
-            let _holds: Vec<_> = involved(&job).iter().filter_map(|d| crate::usb::lock::hold(&format!("{d}:")).ok()).collect();
+            let _holds: Vec<_> = job.devices().iter().filter_map(|d| crate::usb::lock::hold(&format!("{d}:")).ok()).collect();
             let summary = if dry { rehearse(&mut job, &shared) } else { work(&mut job, recover, &shared) };
             log!("{:?} job {} ended in {} ms: {}", job.op, job.id, started.elapsed().as_millis(), summary.counts);
             let (m, _) = &*shared;
@@ -193,18 +199,6 @@ impl FileOps {
             lock(&self.shared.0).running = false;
         }
     }
-}
-
-/// Every device a job reads or writes.
-fn involved(job: &Job) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for path in job.items.iter().map(|i| i.src.as_str()).chain(job.dest.as_deref()) {
-        let d = device(path).to_ascii_lowercase();
-        if !out.contains(&d) {
-            out.push(d);
-        }
-    }
-    out
 }
 
 /// The rules with the job's Expert mode, and USB mode's device out of

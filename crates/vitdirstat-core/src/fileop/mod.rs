@@ -26,7 +26,7 @@ mod tests;
 
 pub use access::{Access, Denied, OWN_DATA, READ_ONLY_DEVICE, Warning};
 pub use fs::{DirEntry, Fs, FsError, Meta, TEMP_SUFFIX};
-pub use job::{Choice, Failure, Hooks, Item, Job, Op, Phase, Producer, Progress, Run, STAGING, measure, names_in, remove_all};
+pub use job::{Choice, Failure, Hooks, Item, Job, Op, Phase, Producer, Progress, Run, STAGING, blocked_within, measure, names_in, remove_all};
 pub use names::{keep_both_name, name_error, same_name, stem};
 pub use paths::{device, file_name, is_inside, join, parent};
 pub use summary::{Recovery, Row, Section, Summary};

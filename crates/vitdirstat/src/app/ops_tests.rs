@@ -376,3 +376,28 @@ fn host_card_never_replaces() {
     assert_eq!(fs.rename("ux0:video/clip.mp4", "ux0:tai/config.txt"), Err(FsError::EXISTS));
     assert!(fs.stat("ux0:nothing").unwrap_err().is_not_found());
 }
+
+/// Renaming a folder moves everything in it, so a folder holding apps
+/// can't be renamed without Expert mode.
+#[test]
+fn rename_checks_what_a_folder_holds() {
+    let (card, tree, mut app) = setup("rename-holds");
+    let app_dir = card.dir.join("ux0/app/ABCD00001");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("eboot.bin"), b"x").unwrap();
+    app.open_rename("ux0:app", &tree);
+    assert_eq!(field(&app.trace(&tree), "ops"), "none");
+    assert!(field(&app.trace(&tree), "toast").starts_with("It holds ux0:app/ABCD00001. Uninstall only."), "{}", app.trace(&tree));
+    // A folder of plain files still renames.
+    app.open_rename("ux0:data/gamex", &tree);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Name:Rename"));
+    press(&mut app, &tree, &[Button::Back]);
+    // With Expert mode on, it asks with a caution line.
+    app.settings.set("expert_mode", "on");
+    app.open_rename("ux0:app", &tree);
+    assert!(field(&app.trace(&tree), "ops").starts_with("Name:Rename"), "{}", app.trace(&tree));
+    match app.ops.screens.last() {
+        Some(super::ops::Screen::Name { caution, .. }) => assert!(caution.as_deref().is_some_and(|c| c.starts_with("Uninstall only.")), "{caution:?}"),
+        _ => panic!("no name dialog"),
+    }
+}

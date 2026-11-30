@@ -301,15 +301,37 @@ impl App {
         self.ops.screens.push(Screen::Dest(Dest { op, sources, devices, device: d.unwrap(), folder, new_folder: None, folders, index: 0 }));
     }
 
+    /// Why `path` can't be renamed: the item itself, or anything inside
+    /// it, since renaming a folder moves everything in it. `expert` false
+    /// asks as if Expert mode were off.
+    fn rename_block(&mut self, path: &str, is_dir: bool, expert: bool) -> Option<Denied> {
+        let access = if expert { self.access() } else { self.access_without_expert() };
+        if let Err(d) = access.change(path, is_dir) {
+            return Some(d);
+        }
+        let mut card = self.ops.card.take()?;
+        let access = if expert { self.access() } else { self.access_without_expert() };
+        let inside = if is_dir { vitdirstat_core::fileop::blocked_within(card.as_mut(), &access, path) } else { None };
+        self.ops.card = Some(card);
+        inside
+    }
+
     pub(super) fn open_rename(&mut self, path: &str, tree: &Tree) {
-        let is_dir = find_path(tree, path).is_some_and(|id| tree.node(id).is_dir());
-        if let Err(d) = self.access().change(path, is_dir) {
+        let is_dir = find_path(tree, path).is_some_and(|id| tree.node(id).is_dir())
+            || self.ops.card.as_mut().is_some_and(|c| c.stat(path).is_ok_and(|m| m.is_dir));
+        if let Some(d) = self.rename_block(path, is_dir, self.expert()) {
             self.say(&d.sentence());
             return;
         }
-        let caution = (self.expert() && self.access_without_expert().change(path, is_dir).is_err())
-            .then(|| self.access().change(path, is_dir).ok().flatten().map(|w| w.text))
-            .flatten();
+        // What only Expert mode allows gets its caution line.
+        let caution = if self.expert() {
+            self.rename_block(path, is_dir, false).map(|d| match d {
+                Denied::Holds(_, why) => why.sentence(),
+                d => d.sentence(),
+            })
+        } else {
+            None
+        };
         let name = file_name(path).to_string();
         let taken: Vec<String> = self.names_in(parent(path).unwrap_or("")).into_iter().filter(|n| *n != name).collect();
         self.ops.screens.push(Screen::Name {
@@ -855,8 +877,9 @@ impl App {
     /// Renames in place. A change of case alone goes through a temporary
     /// name, since the card sees both spellings as one name.
     fn rename(&mut self, path: &str, name: &str, tree: &Tree) {
-        let is_dir = find_path(tree, path).is_some_and(|id| tree.node(id).is_dir());
-        if let Err(d) = self.access().change(path, is_dir) {
+        let is_dir = find_path(tree, path).is_some_and(|id| tree.node(id).is_dir())
+            || self.ops.card.as_mut().is_some_and(|c| c.stat(path).is_ok_and(|m| m.is_dir));
+        if let Some(d) = self.rename_block(path, is_dir, self.expert()) {
             self.say(&d.sentence());
             return;
         }
