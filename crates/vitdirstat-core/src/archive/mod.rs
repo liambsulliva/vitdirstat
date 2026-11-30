@@ -271,11 +271,18 @@ pub struct Extracted {
 
 /// Reads the archive's table of contents and its memory need.
 pub fn list<R: Read + Seek + Send + 'static>(format: Format, reader: R) -> Result<Listing, Error> {
+    list_with(format, reader, &Progress::default())
+}
+
+/// As [`list`], stopping with [`Error::Cancelled`] once `progress` is
+/// cancelled. Only tar needs it: zip, 7z and RAR keep a table of contents,
+/// while a compressed tar decodes all of its data to reach the last header.
+pub fn list_with<R: Read + Seek + Send + 'static>(format: Format, reader: R, progress: &Progress) -> Result<Listing, Error> {
     match format {
         Format::Zip => zip::list(reader),
         Format::SevenZ => sevenz::list(reader),
         Format::Rar => rar::list(reader),
-        Format::Tar | Format::TarGz | Format::TarBz2 => tar::list(format, reader),
+        Format::Tar | Format::TarGz | Format::TarBz2 => tar::list(format, reader, progress),
     }
 }
 

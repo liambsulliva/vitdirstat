@@ -166,11 +166,23 @@ fn bmp_header(b: &[u8]) -> Result<BmpHeader, Error> {
 }
 
 /// Uncompressed 24- and 32-bit BMPs, the kinds screenshots and tools write.
+/// Whether the pixel rows lie inside the file. In u64, because the Vita's
+/// usize is 32 bits and a pixel offset near 4 GiB would wrap the sum to a
+/// small number and pass.
+fn bmp_fits(len: u64, data: u64, stride: u64, height: u64) -> bool {
+    stride.checked_mul(height).and_then(|rows| rows.checked_add(data)).is_some_and(|end| end <= len)
+}
+
+#[cfg(test)]
+pub(super) fn bmp_fits_for_test(len: u64, data: u64, stride: u64, height: u64) -> bool {
+    bmp_fits(len, data, stride, height)
+}
+
 fn decode_bmp(b: &[u8]) -> Result<Image, Error> {
     let h = bmp_header(b)?;
     let bpp = h.bits as usize / 8;
     let stride = (h.width as usize * bpp).div_ceil(4) * 4;
-    if b.len() < h.data + stride * h.height as usize {
+    if !bmp_fits(b.len() as u64, h.data as u64, stride as u64, h.height as u64) {
         return Err(Error::Corrupt("BMP cut short".into()));
     }
     let mut rgba = alloc(h.width as usize * h.height as usize * 4)?;
