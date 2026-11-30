@@ -567,6 +567,14 @@ impl App {
     /// Handles a button. Returns true when the view changed and needs a
     /// new layout.
     pub fn press(&mut self, button: Button, tree: &Tree) -> bool {
+        // A file operation modal that this press opened needs a full
+        // compose to appear; the press's own redraw covers only the list.
+        let was_open = self.ops_open();
+        let changed = self.press_on(button, tree);
+        changed || (!was_open && self.ops_open())
+    }
+
+    fn press_on(&mut self, button: Button, tree: &Tree) -> bool {
         self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::press(self, button);
@@ -645,6 +653,12 @@ impl App {
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
     /// Tap a tile to select it; tap the selected tile again to go in.
     pub fn tap(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
+        let was_open = self.ops_open();
+        let changed = self.tap_on(x, y, tree);
+        changed || (!was_open && self.ops_open())
+    }
+
+    fn tap_on(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
         self.fit_to(tree);
         if self.viewers.is_open() {
             return viewer::tap(self, x, y);
@@ -1178,9 +1192,37 @@ impl App {
 
     fn text_on(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8, ground: u8) -> i32 {
         let t = std::time::Instant::now();
-        let end = font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x, y, colour, ground }, s, style);
+        // The system's Latin face has no ○, △ or □: a line such as "Press □
+        // to mark it" draws the button shapes between its runs of text.
+        let mut end = x;
+        let mut rest = s;
+        while let Some(i) = rest.find(['○', '△', '□']) {
+            end = font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x: end, y, colour, ground }, &rest[..i], style);
+            let ch = rest[i..].chars().next().unwrap();
+            end = self.button_shape(end, y, ch, colour, ground);
+            rest = &rest[i + ch.len_utf8()..];
+        }
+        if !rest.is_empty() || end == x {
+            end = font::draw(&mut self.pixels, SCREEN_W, self.font.as_mut(), font::Pen { x: end, y, colour, ground }, rest, style);
+        }
         self.text_ms += t.elapsed().as_secs_f64() * 1000.0;
         end
+    }
+
+    /// ○, △ or □ the size of a capital, standing on the baseline at `y`,
+    /// with a space's room either side. Returns the x after it.
+    fn button_shape(&mut self, x: i32, y: i32, ch: char, colour: u8, ground: u8) -> i32 {
+        let x0 = x + 1;
+        match ch {
+            '○' => self.ring_on(x0 + 5, y - 6, 5, colour, ground),
+            '△' => self.triangle_on(x0, y, 11, colour, ground),
+            _ => {
+                for r in [Rect::new(x0, y - 10, 10, 1), Rect::new(x0, y - 1, 10, 1), Rect::new(x0, y - 10, 1, 10), Rect::new(x0 + 9, y - 10, 1, 10)] {
+                    self.fill(r, colour);
+                }
+            }
+        }
+        x0 + 12
     }
 
     fn classify(&mut self, path: &str, is_dir: bool) -> Classification {
@@ -1515,13 +1557,17 @@ impl App {
 
     /// A 1 px circle outline of radius `r` around (`cx`, `cy`).
     fn ring(&mut self, cx: i32, cy: i32, r: i32) {
+        self.ring_on(cx, cy, r, palette::FG, palette::BG);
+    }
+
+    fn ring_on(&mut self, cx: i32, cy: i32, r: i32, colour: u8, ground: u8) {
         for dy in -r..=r {
             for dx in -r..=r {
                 let d = ((dx * dx + dy * dy) as f32).sqrt();
                 let a = (1.0 - (d - r as f32 + 0.5).abs()).clamp(0.0, 1.0);
                 if a > 0.0 {
                     let (px, py) = ((cx + dx) as usize, (cy + dy) as usize);
-                    self.pixels[py * SCREEN_W + px] = palette::text(palette::FG, (a * 255.0) as u8, palette::BG);
+                    self.pixels[py * SCREEN_W + px] = palette::text(colour, (a * 255.0) as u8, ground);
                 }
             }
         }
@@ -1530,6 +1576,10 @@ impl App {
     /// A 1 px outline of an upward triangle `size` px wide, standing on
     /// the baseline at `y`.
     fn triangle(&mut self, x: i32, y: i32, size: i32) {
+        self.triangle_on(x, y, size, palette::FG, palette::BG);
+    }
+
+    fn triangle_on(&mut self, x: i32, y: i32, size: i32, colour: u8, ground: u8) {
         let s = size as f32;
         let (l, r, top, bottom) = (x as f32 + 0.5, x as f32 + s - 0.5, y as f32 - s + 1.5, y as f32 - 0.5);
         let apex = ((l + r) / 2.0, top);
@@ -1540,8 +1590,7 @@ impl App {
                 let d = edges.iter().map(|&(a, b)| font::distance(p, a, b)).fold(f32::MAX, f32::min);
                 let a = (1.0 - d).clamp(0.0, 1.0);
                 if a > 0.0 {
-                    self.pixels[py as usize * SCREEN_W + px as usize] =
-                        palette::text(palette::FG, (a * 255.0) as u8, palette::BG);
+                    self.pixels[py as usize * SCREEN_W + px as usize] = palette::text(colour, (a * 255.0) as u8, ground);
                 }
             }
         }

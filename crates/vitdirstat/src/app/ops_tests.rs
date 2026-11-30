@@ -601,3 +601,36 @@ fn the_unfinished_move_asks_in_the_same_modal() {
     assert!(app.take_requests().iter().any(|r| matches!(r, Request::Recover(false))));
     assert!(field(&app.trace(&tree), "ops").starts_with("Progress"));
 }
+
+#[test]
+fn opening_a_modal_from_a_list_asks_for_a_compose() {
+    // Device run 1: × on the Marked view's Delete row opened the confirm,
+    // but only the list was redrawn, so the modal never appeared.
+    let (_card, tree, mut app) = setup("compose");
+    select(&mut app, &tree, "ux0:video/clip.mp4");
+    press(&mut app, &tree, &[Button::Mark, Button::View, Button::View]);
+    assert_eq!(field(&app.trace(&tree), "mode"), "Marked");
+    press(&mut app, &tree, &[Button::Down]);
+    assert!(app.press(Button::Open, &tree), "the press that opens the confirm must ask for a relayout");
+    assert_eq!(field(&app.trace(&tree), "ops"), "Confirm:1");
+}
+
+#[test]
+fn text_draws_the_button_shapes_the_font_lacks() {
+    // Device run 1: "Press □ on a tile…" showed "_" where the square goes.
+    let (_card, _tree, mut app) = setup("shapes");
+    let w = super::SCREEN_W as usize;
+    let (x, y) = (100, 200);
+    let at = |app: &App, px: i32, py: i32| app.pixels[py as usize * w + px as usize];
+    for px in 90..140 {
+        for py in 180..210 {
+            app.pixels[py * w + px] = vitdirstat_core::palette::BG;
+        }
+    }
+    let end = app.text(x, y, "□", vitdirstat_core::text::META, vitdirstat_core::palette::FG_MUTED);
+    // NoFont draws nothing, so the square starts one pixel in.
+    assert_eq!(at(&app, x + 1, y - 10), vitdirstat_core::palette::FG_MUTED, "top edge");
+    assert_eq!(at(&app, x + 10, y - 5), vitdirstat_core::palette::FG_MUTED, "right edge");
+    assert_eq!(at(&app, x + 5, y - 5), vitdirstat_core::palette::BG, "hollow inside");
+    assert_eq!(end, x + 13);
+}

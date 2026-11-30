@@ -81,10 +81,14 @@ def menu_to(s, h, item, tab="ux0"):
 
 
 def refused(s, h, item):
-    """After × on a menu row that didn't open its screen: the row refused,
-    so the menu is still open on it and a toast says why. ○ closes it."""
-    s.check(f"{item} says why it's refused", s.state.get("menu", "").startswith(f"{item}:") and bool(s.state.get("toast")), f"menu={s.state.get('menu')} toast={s.state.get('toast')!r}")
-    s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
+    """After × on a menu row that didn't open its screen, a toast says why.
+    A greyed row refuses with the menu still open on it, and ○ closes it.
+    Rename's deeper check of a folder runs once the menu has closed, so
+    its refusal leaves the menu closed."""
+    menu = s.state.get("menu", "")
+    s.check(f"{item} says why it's refused", (menu.startswith(f"{item}:") or menu == "closed") and bool(s.state.get("toast")), f"menu={menu} toast={s.state.get('toast')!r}")
+    if menu != "closed":
+        s.step("○ closes the menu", lambda: h.press("circle"), menu="closed")
 
 
 def fileops_section(s, h, log, seed):
@@ -246,9 +250,13 @@ def fileops_section(s, h, log, seed):
             # is pressed until it ends, since a press here would be Stop.
             s.check("the delete reached the worker", log.wait_for(r"dry run: Delete ", 180), "no dry run line")
             s.check("the job ended", log.wait_for(r"job done: Delete stopped", 30), "no job done line")
-            # A stop without a failure closes the modal with one line.
-            s.step("the modal closed with a line", lambda: h.press("up"), ops="none", mode="Marked", toast=lambda v: v.startswith("Delete stopped after "))
-            s.shot("fileops-toast")
+            # A stop without a failure closes the modal with one line. The
+            # toast lasts 4 s, less than the wait above, so the log line
+            # that ends the job carries it.
+            ended = [l for l in log.lines() if "job done: Delete stopped" in l]
+            s.check("the modal closes with a line", bool(ended) and 'toast="Delete stopped after ' in ended[-1], ended[-1] if ended else "no job done line")
+            s.step("the modal is closed", lambda: h.press("up"), ops="none", mode="Marked")
+            s.shot("fileops-closed")
         else:
             s.step("○ cancels", lambda: h.press("circle"), ops="none", mode="Marked")
         if s.state.get("marked") == "1":
