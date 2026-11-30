@@ -34,14 +34,35 @@ from e2e import Human, Log, Suite, vita  # noqa: E402
 WATCHED = ["ux0:", "ux0:data", "ux0:video", "ux0:music", "ux0:pictures", "uma0:", "ux0:data/VitDirStat"]
 # The app's own files that change on any run.
 OWN = re.compile(r"(log(\.1)?\.txt|cache-\w+\.bin|trace)\s*$")
+# Files other apps rewrite on their own during a run (VitaDB's updater
+# refreshes its list from the home screen), so a change there isn't ours.
+OTHER_APPS = {"ux0:data/vitadb.json"}
+
+
+def entry_path(folder, line):
+    """The full path of the entry an `ls -l` style line names."""
+    name = line.split(None, 8)[-1] if len(line.split(None, 8)) == 9 else line.split()[-1]
+    return folder + name if folder.endswith(":") else f"{folder}/{name}"
+
+
+def kept(folder, lines):
+    """The listing lines to compare: not the app's own files, not ones
+    other apps rewrite, not the tool's own notes."""
+    return sorted(
+        l.strip()
+        for l in lines
+        if l.strip() and not OWN.search(l) and not l.startswith("vita:") and entry_path(folder, l.strip()) not in OTHER_APPS
+    )
+
+
+def writes_to(log_lines, paths):
+    """The app's "dry run:" lines that name any of `paths`: a write the app
+    would have made there, which a skipped file must never hide."""
+    return [l for l in log_lines if "dry run:" in l and any(p in l for p in paths)]
 
 
 def listing():
-    out = {}
-    for folder in WATCHED:
-        text = vita("ls", folder, check=False)
-        out[folder] = sorted(l.strip() for l in text.splitlines() if l.strip() and not OWN.search(l) and not l.startswith("vita:"))
-    return out
+    return {folder: kept(folder, vita("ls", folder, check=False).splitlines()) for folder in WATCHED}
 
 
 def hold(h, ms):
@@ -268,6 +289,8 @@ def fileops_section(s, h, log, seed):
     after = listing()
     changed = [f for f in WATCHED if before[f] != after[f]]
     s.check("nothing on the card changed", not changed, "; ".join(f"{f}: {sorted(set(after[f]) ^ set(before[f]))}" for f in changed))
+    ours = writes_to(log.lines(), OTHER_APPS)
+    s.check("the app wrote none of the files other apps change", not ours, "; ".join(ours[:3]))
 
 
 def main():
