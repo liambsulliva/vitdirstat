@@ -304,6 +304,31 @@ pub fn run(device: &str, backend: &mut dyn Backend, shared: &Shared) {
     }
 }
 
+/// The `usb-probe` build's start: loads the module, finds the card behind
+/// `device` (the backend logs the mount table) and unloads the module again.
+/// Nothing is stopped, closed, unmounted or exposed. It ends like a failed
+/// start, with a line that says what the probe found, so the popup closes
+/// as usual.
+#[cfg_attr(not(feature = "usb-probe"), allow(dead_code))]
+pub fn probe(device: &str, backend: &mut dyn Backend, shared: &Shared) {
+    let device = device.trim_end_matches(':').to_ascii_lowercase();
+    shared.stop.store(false, Ordering::Release);
+    let line = Step::LoadModule.line(&device).unwrap_or_default();
+    shared.set(Some(View { device: device.clone(), phase: Phase::Starting(line) }));
+    let found = match backend.load_module() {
+        Err(f) => f.reason().to_string(),
+        Ok(()) => {
+            let card = backend.find_card(&device);
+            backend.unload_module();
+            match card {
+                Ok(()) => "Probe only: card found. See the log.".into(),
+                Err(f) => format!("Probe only: {}", f.reason()),
+            }
+        }
+    };
+    shared.set(Some(View { device, phase: Phase::Failed(found) }));
+}
+
 fn start(
     device: &str,
     scanning: bool,
@@ -828,6 +853,28 @@ pub(crate) mod tests {
         assert_eq!(scan.join().unwrap(), 0, "the scan read nothing once USB mode had the device");
         assert_eq!(live.fake.lines[0], "USB connecting…|Stopping scan…");
         assert!(live.fake.lines.contains(&"USB connected!|".to_string()), "{:?}", live.fake.lines);
+    }
+
+    #[test]
+    fn the_probe_loads_reads_the_table_and_unloads_and_touches_nothing_else() {
+        let _s = serial();
+        let shared = Arc::new(Shared::default());
+        let mut fake = Fake { connect_after: Some(0), shared: Some(Arc::clone(&shared)), ..Default::default() };
+        probe("ux0:", &mut fake, &shared);
+        assert_eq!(fake.calls, ["load_module", "find_card", "unload_module"]);
+        assert_eq!(shared.view().unwrap().line(), "Probe only: card found. See the log.");
+        assert!(!shared.view().unwrap().is_on());
+        assert!(lock::check("ux0:x").is_ok(), "the probe never claims the device");
+
+        let mut fake = Fake { fail: Some(("find_card", Failure::CardShared)), shared: Some(Arc::clone(&shared)), ..Default::default() };
+        probe("ux0", &mut fake, &shared);
+        assert_eq!(fake.calls, ["load_module", "find_card", "unload_module"]);
+        assert_eq!(shared.view().unwrap().line(), "Probe only: Another device is mounted from the same card.");
+
+        let mut fake = Fake { fail: Some(("load_module", Failure::ModuleRefused)), shared: Some(Arc::clone(&shared)), ..Default::default() };
+        probe("ux0", &mut fake, &shared);
+        assert_eq!(fake.calls, ["load_module"]);
+        assert_eq!(shared.view().unwrap().line(), Failure::ModuleRefused.reason());
     }
 
     #[test]

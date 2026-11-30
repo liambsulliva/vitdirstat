@@ -6,6 +6,9 @@
 //! the device tests never load the module, touch the USB driver or unmount
 //! anything.
 
+#[cfg(all(feature = "usb-stub", feature = "usb-probe"))]
+compile_error!("usb-probe needs the real backend; build it without usb-stub");
+
 use std::ffi::CString;
 #[cfg(not(feature = "usb-stub"))]
 use std::ffi::{c_char, c_int, c_void};
@@ -323,7 +326,13 @@ impl Control {
             "usb: real firmware {:#010x}, PS TV {is_pstv}, {}{}",
             real.version,
             if supported { "supported" } else { "hidden" },
-            if cfg!(feature = "usb-stub") { ", stub backend" } else { "" }
+            if cfg!(feature = "usb-stub") {
+                ", stub backend"
+            } else if cfg!(feature = "usb-probe") {
+                ", probe build"
+            } else {
+                ""
+            }
         );
         Control { shared: Arc::new(Shared::default()), thread: None, supported }
     }
@@ -352,6 +361,9 @@ impl Control {
             let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
             #[cfg(not(feature = "usb-stub"))]
             let mut b = real::Real { scan_running: Box::new(scan_running), device: exposable, module: None, block: None };
+            #[cfg(feature = "usb-probe")]
+            session::probe(device, &mut b, &shared);
+            #[cfg(not(feature = "usb-probe"))]
             session::run(device, &mut b, &shared);
             log!("usb: session over: {:?}", shared.view());
         });

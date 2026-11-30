@@ -404,6 +404,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 - Every box in the FTP and USB dialogs and their stop confirms has a 1 px border in the divider colour. None has a thick or white outline; the map's selection outline is the only one.
 - Supported firmware is 3.60 to 3.74. A version check hides USB on anything untested, and on PS TV. The check reads the real version (`_vshSblGetSystemSwVersion`): HENkaku setups often report a spoofed, newer one through `sceKernelGetSystemSwVersion`. The app logs both at startup.
 - Builds with the `usb-stub` feature swap in a stub backend for the device tests (`python3 test/e2e.py --usb`). It loads no module, leaves Sony's USB driver alone and unmounts nothing, but shows the same steps, timings and failures. Its starts cycle from each launch: connects, module fails, unmount fails, no computer.
+- Builds with the `usb-probe` feature are for checking a console's layout before a real run. A start loads the real module, logs the whole mount table and which card backs the device, and unloads it. It stops nothing, closes nothing, unmounts nothing and exposes nothing, then ends with a "Probe only: …" line. It can't be combined with `usb-stub`.
 - USB ships only after a hardware test that pulls the cable mid-copy and finds the card still mounts and reads cleanly, run with the owner's OK. If it can't be made safe, USB moves to the backlog rather than shipping read-only.
 
 ## Export
