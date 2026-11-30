@@ -25,6 +25,9 @@ pub struct Blocked {
 
 impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if state().stranded.as_deref() == Some(self.device.as_str()) {
+            return write!(f, "{} couldn't be mounted again. Restart the Vita.", self.device);
+        }
         write!(f, "{} is connected over USB.", self.device)
     }
 }
@@ -38,9 +41,12 @@ struct State {
     claimed: Option<String>,
     /// Open holds per device.
     holds: BTreeMap<String, usize>,
+    /// USB mode ended but couldn't mount the device again, so it stays
+    /// claimed until the Vita restarts.
+    stranded: Option<String>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { claimed: None, holds: BTreeMap::new() });
+static STATE: Mutex<State> = Mutex::new(State { claimed: None, holds: BTreeMap::new(), stranded: None });
 static RELEASED: Condvar = Condvar::new();
 
 fn state() -> MutexGuard<'static, State> {
@@ -131,6 +137,28 @@ pub struct Claim {
 impl Claim {
     pub fn device(&self) -> &str {
         &self.device
+    }
+}
+
+impl Claim {
+    /// Keeps the device claimed for the rest of the run: it couldn't be
+    /// mounted again, so nothing may touch it until the Vita restarts.
+    pub fn strand(self) {
+        let mut s = state();
+        s.stranded = Some(self.device.clone());
+        drop(s);
+        std::mem::forget(self);
+    }
+}
+
+/// Clears a stranded device between host tests, which share the state.
+#[cfg(test)]
+pub(crate) fn unstrand() {
+    let mut s = state();
+    if let Some(d) = s.stranded.take() {
+        if s.claimed.as_deref() == Some(d.as_str()) {
+            s.claimed = None;
+        }
     }
 }
 

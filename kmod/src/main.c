@@ -83,7 +83,14 @@ _Static_assert(sizeof(VdsMount) == 0xA4, "VdsMount is 0xA4 bytes");
 #define ERR_LOCK (-5)
 
 static IoMount mounts[MAX_MOUNTS];
-static IoMountInfo info;
+// The layout is the documented 3.60 one. A later firmware writing a longer
+// snapshot lands in the spare room instead of past the buffer, and a
+// shifted layout only gives the app strings it refuses.
+static union {
+  IoMountInfo info;
+  uint8_t room[0x1000];
+} snapshot;
+#define info (snapshot.info)
 static VdsMount out[MAX_MOUNTS];
 
 static void copy(char *dst, const char *src, unsigned int n) {

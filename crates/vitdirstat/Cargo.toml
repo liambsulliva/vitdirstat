@@ -34,6 +34,7 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceUdcd_stub",
   "SceUsbstorVStorDriver_stub",
   "SceSysmem_stub",
+  "SceShellSvc_stub",
   "SceAudio_stub",
   "SceCommonDialog_stub",
   "SceKernelThreadMgr_stub",
@@ -49,6 +50,10 @@ memprobe = ["dep:lzma-rust2"]
 # USB mode with the stub backend: the device tests' builds load no kernel
 # module and never touch the USB driver or unmount anything.
 usb-stub = []
+# USB mode as a probe only: a start loads the kernel module, logs the mount
+# table and which card backs the device, and unloads it. Nothing is stopped,
+# closed, unmounted or exposed.
+usb-probe = []
 
 [package.metadata.vita]
 title_id = "VDST00001"

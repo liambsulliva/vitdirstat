@@ -108,7 +108,15 @@ impl Backend for Stub {
         if self.outcome == Outcome::UnmountFails { Err(Failure::FileOpen) } else { Ok(()) }
     }
 
-    fn mount(&mut self, _device: &str) {}
+    fn mount(&mut self, _device: &str) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    // The device tests keep the PS button: the stub hands nothing over, so
+    // leaving the app strands nothing.
+    fn lock_shell(&mut self) {}
+
+    fn unlock_shell(&mut self) {}
 
     fn expose(&mut self, _device: &str) -> Result<(), Failure> {
         self.exposed_at = Some(Instant::now());
