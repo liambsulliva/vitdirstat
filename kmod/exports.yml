@@ -15,4 +15,3 @@ vdsusb:
         - vdsusbExposed
         - vdsusbEnded
         - vdsusbEnd
-        - vdsusbVersion

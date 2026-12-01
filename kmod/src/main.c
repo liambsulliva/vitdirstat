@@ -61,9 +61,14 @@ int ksceKernelUnregisterSysEventHandler(SceUID handler_id);
 // The layout of what the syscalls exchange with the app. Bump it whenever
 // that changes (VdsMount's size, a syscall's meaning). An app finding an
 // older copy still loaded from before an update refuses to use it, since a
-// loaded module only goes on a restart. 1 was b79faff, which had no
-// vdsusbVersion; 2 grew VdsMount to 0xBC bytes.
+// loaded module only goes on a restart. 1 was b79faff; 2 grew VdsMount to
+// 0xBC bytes.
 #define VDSUSB_ABI 2
+// vdsusbListMounts with this capacity answers VDSUSB_ABI. The question
+// rides on a syscall every copy since the bridge has, so asking can never
+// reach an unresolved import: copies older than 2 take the negative
+// capacity as too small and return ERR_TRUNCATED, before touching memory.
+#define VDSUSB_VERSION_QUERY (-0x5644)
 
 // vdsusbEnded's answers.
 #define ENDED_NONE 0
@@ -194,6 +199,7 @@ static int list_mounts(VdsMount *user, int capacity) {
 int vdsusbListMounts(VdsMount *user, int capacity) {
   uint32_t state;
   int r;
+  if (capacity == VDSUSB_VERSION_QUERY) return VDSUSB_ABI;
   ENTER_SYSCALL(state);
   if (ksceKernelLockMutex(lock, 1, NULL) < 0) {
     r = ERR_LOCK;
@@ -242,11 +248,6 @@ int vdsusbEnded(void) {
   r = __atomic_load_n(&ended, __ATOMIC_SEQ_CST);
   EXIT_SYSCALL(state);
   return r;
-}
-
-// Syscall: the ABI above. Copies without this syscall are older than 2.
-int vdsusbVersion(void) {
-  return VDSUSB_ABI;
 }
 
 // Syscall: the session ended normally; nothing is left for the handlers.

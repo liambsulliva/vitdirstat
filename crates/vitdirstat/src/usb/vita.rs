@@ -224,8 +224,8 @@ mod real {
         /// what this session loaded.
         fn bridge_and_begin(&mut self, reused: bool) -> Result<(), Failure> {
             // Before anything else calls vdsusb: a copy an older VitDirStat
-            // left loaded may speak another ABI, or lack a syscall the
-            // bridge imports, so the bridge doesn't load at all.
+            // left loaded may speak another ABI. The bridge asks through a
+            // syscall every bridge-era copy has, so asking is always safe.
             let loaded = self.load_bridge();
             let module = self.bridge.check_module(reused);
             log!("usb: the loaded {MODULE_NAME}: {module:?} (bridge {}, app ABI {})", if loaded.is_ok() { "ready" } else { "not loaded" }, bridge::ABI);
