@@ -34,9 +34,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/vitasdk
-          key: vitasdk-${{ env.VDPM_REF }}-sdl2
+          key: vitasdk-${{ env.VDPM_REF }}-sdl2-taihen
 
-      - name: VitaSDK and its SDL2
+      - name: VitaSDK with SDL2 and taiHEN
         if: steps.vitasdk.outputs.cache-hit != 'true'
         run: |
           set -eux
@@ -62,7 +62,7 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep 30 || exit 1
           done
           for attempt in 1 2 3; do
-            yes | "$VITASDK/bin/vdpm" install sdl2 && break
+            yes | "$VITASDK/bin/vdpm" install sdl2 taihen && break
             [ "$attempt" -lt 3 ] && sleep 30 || exit 1
           done
 
