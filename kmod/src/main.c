@@ -95,24 +95,45 @@ typedef struct {
   void *mnt;
   int vsh_mount_id;
   char assign_name[0x20];
-  uint8_t unused[0x4CC - 0x28];
+  uint32_t open_entry_count;
+  uint32_t state;
+  uint32_t dev_minor;
+  uint32_t dev_major;
+  void *mount_copy;
+  void *mountpoint;
+  SceUID pool_uid;
+  uint32_t reference_count;
+  uint32_t vnode_count;
+  uint8_t unused[0x4CC - 0x4C];
   char block_device_primary[0x40];
   char block_device_secondary[0x40];
 } IoMountInfo;
 _Static_assert(sizeof(IoMountInfo) == 0x54C, "SceIoMountInfo is 0x54C bytes");
+_Static_assert(__builtin_offsetof(IoMountInfo, state) == 0x2C, "state at 0x2C");
+_Static_assert(__builtin_offsetof(IoMountInfo, reference_count) == 0x44, "reference count at 0x44");
+_Static_assert(__builtin_offsetof(IoMountInfo, vnode_count) == 0x48, "vnode count at 0x48");
 _Static_assert(__builtin_offsetof(IoMountInfo, block_device_primary) == 0x4CC, "primary block device at 0x4CC");
 
 int vfsGetMntList(IoMount *mounts, SceSize capacity, SceSize *count);
 int vfsGetMntInfo(void *mnt, IoMountInfo *info);
 
-// One mount as the app reads it. Every string is NUL-terminated.
+// One mount as the app reads it. Every string is NUL-terminated. The
+// numbers after the strings say whether a mount the app unmounted is the
+// same mount still listed (same handle, perhaps still referenced) or a new
+// one something else made.
 typedef struct {
   int32_t mount_id;
   char name[0x20];
   char primary[0x40];
   char secondary[0x40];
+  uint32_t handle;  // the kernel's SceVfsMount address
+  uint32_t state;
+  uint32_t open_entries;
+  uint32_t refs;
+  uint32_t vnodes;
+  uint32_t is_pfs;
 } VdsMount;
-_Static_assert(sizeof(VdsMount) == 0xA4, "VdsMount is 0xA4 bytes");
+_Static_assert(sizeof(VdsMount) == 0xBC, "VdsMount is 0xBC bytes");
 
 #define MAX_MOUNTS 64
 #define ERR_TRUNCATED (-1)
@@ -150,6 +171,12 @@ static int list_mounts(VdsMount *user, int capacity) {
     copy(out[i].name, info.assign_name, sizeof(out[i].name));
     copy(out[i].primary, info.block_device_primary, sizeof(out[i].primary));
     copy(out[i].secondary, info.block_device_secondary, sizeof(out[i].secondary));
+    out[i].handle = (uint32_t)(uintptr_t)mounts[i].mnt;
+    out[i].state = info.state;
+    out[i].open_entries = info.open_entry_count;
+    out[i].refs = info.reference_count;
+    out[i].vnodes = info.vnode_count;
+    out[i].is_pfs = mounts[i].is_pfs_mount ? 1 : 0;
   }
   if (count > 0 && ksceKernelCopyToUser(user, out, count * sizeof(VdsMount)) < 0) return ERR_COPY;
   return (int)count;

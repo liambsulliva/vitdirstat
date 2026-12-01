@@ -5,14 +5,38 @@
 //! table doesn't settle that, it refuses; it never guesses.
 
 /// One entry of the mount table, as `vdsusb` copies it out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mount {
-    /// `SceVshMountId`, or -1 for a PFS mount such as app0:.
+    /// `SceVshMountId`; 0 on the Vita for PFS mounts and devices such as
+    /// tty, which have none.
     pub id: i32,
     /// Such as `ux0:`.
     pub name: String,
     pub primary: String,
     pub secondary: String,
+    /// The kernel's address for this mount: the same mount keeps it, and a
+    /// mount made again gets a new one.
+    pub handle: u32,
+    pub state: u32,
+    pub open: u32,
+    pub refs: u32,
+    pub vnodes: u32,
+    pub pfs: bool,
+}
+
+/// What the table shows once the device's own mount was unmounted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AfterUnmount {
+    /// Nothing uses the card any more.
+    Free,
+    /// The very mount that was unmounted (same handle) is still listed: the
+    /// unmount hasn't finished, or something still holds it.
+    Lingers,
+    /// A mount with the device's ID and a new handle uses the card:
+    /// something mounted it again straight away.
+    Remounted,
+    /// Another mount uses the card, or the table doesn't read right.
+    Shared(String),
 }
 
 /// Why the table didn't settle which card to hand over.
@@ -101,6 +125,19 @@ fn garbled(mounts: &[Mount]) -> Result<(), Refusal> {
     }
 }
 
+/// Reads the table after the unmount against `before`, the device's own
+/// entry from just before it.
+pub fn after_unmount(mounts: &[Mount], before: &Mount, block: &str) -> AfterUnmount {
+    let Some(with) = in_use(mounts, block) else { return AfterUnmount::Free };
+    let key = card(block);
+    let same_id = mounts.iter().find(|m| m.id == before.id && (card(&m.primary) == key || card(&m.secondary) == key));
+    match same_id {
+        Some(m) if m.handle == before.handle => AfterUnmount::Lingers,
+        Some(_) => AfterUnmount::Remounted,
+        None => AfterUnmount::Shared(with),
+    }
+}
+
 fn first_user<'a>(mut mounts: impl Iterator<Item = &'a Mount>, key: &str) -> Option<String> {
     mounts
         .find(|m| card(&m.primary) == Some(key) || card(&m.secondary) == Some(key))
@@ -112,7 +149,7 @@ mod tests {
     use super::*;
 
     fn m(id: i32, name: &str, primary: &str, secondary: &str) -> Mount {
-        Mount { id, name: name.into(), primary: primary.into(), secondary: secondary.into() }
+        Mount { id, name: name.into(), primary: primary.into(), secondary: secondary.into(), ..Mount::default() }
     }
 
     /// Sony's own layout: ux0 on the memory card, nothing else on it.
@@ -219,5 +256,42 @@ mod tests {
         let mut spaced = stock();
         spaced[0].name = "os0: ".into();
         assert!(matches!(backing(&spaced, 0x800), Err(Refusal::Garbled(_))));
+    }
+
+    /// The table the Vita showed on 1 December, with ux0 on the SD card
+    /// adapter as `ext`, and PFS mounts with no ID or block device.
+    fn seen(ux0_handle: u32) -> Vec<Mount> {
+        vec![
+            Mount { pfs: true, handle: 0x1000, ..m(0, "PDcfa78d40c2d1d0:", "", "") },
+            Mount { handle: 0x2000, ..m(0xF00, "uma0:", "sdstor0:xmc-lp-ign-userext", "sdstor0:xmc-lp-ign-userext") },
+            Mount { handle: ux0_handle, refs: 3, ..m(0x800, "ux0:", "sdstor0:ext-lp-act-entire", "") },
+            Mount { handle: 0x4000, ..m(0x600, "ur0:", "sdstor0:int-lp-ign-user", "") },
+            Mount { handle: 0x5000, ..m(0, "tty", "dummy_ttyp_dev_fs", "") },
+        ]
+    }
+
+    #[test]
+    fn the_vitas_own_layout_exposes_the_ext_card() {
+        assert_eq!(backing(&seen(0x3000), 0x800), Ok("sdstor0:ext-lp-act-entire".into()));
+    }
+
+    #[test]
+    fn after_the_unmount_the_handle_tells_a_lingering_mount_from_a_new_one() {
+        let block = "sdstor0:ext-lp-act-entire";
+        let before = seen(0x3000)[2].clone();
+        let gone: Vec<Mount> = seen(0x3000).into_iter().filter(|x| x.id != 0x800).collect();
+        assert_eq!(after_unmount(&gone, &before, block), AfterUnmount::Free);
+        // Still listed with the same handle: not finished, or still held.
+        assert_eq!(after_unmount(&seen(0x3000), &before, block), AfterUnmount::Lingers);
+        // Listed again with a new handle: mounted again by something else.
+        assert_eq!(after_unmount(&seen(0x9000), &before, block), AfterUnmount::Remounted);
+        // Another mount on the card.
+        let mut other = gone.clone();
+        other.push(Mount { handle: 0x6000, ..m(0xA00, "grw0:", "sdstor0:ext-lp-act-gamerw", "") });
+        assert_eq!(after_unmount(&other, &before, block), AfterUnmount::Shared("grw0:".into()));
+        // A garbled table never reads as free.
+        let mut garbled = gone;
+        garbled[0].name = "\u{1}".into();
+        assert!(matches!(after_unmount(&garbled, &before, block), AfterUnmount::Shared(_)));
     }
 }

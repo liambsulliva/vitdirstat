@@ -20,6 +20,9 @@ const DRAIN_WAIT: Duration = Duration::from_secs(3);
 const CONNECT_POLLS: u32 = 120;
 /// Tries at mounting the device again, a poll apart.
 const MOUNT_TRIES: u32 = 4;
+/// Looks again at a mount still listed after its unmount, a poll apart:
+/// 2 s, in case the unmount finishes late.
+const LINGER_POLLS: u32 = 8;
 
 /// One line of the popup. Closing other apps runs with no line of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +76,12 @@ pub enum Failure {
     Crashed,
     /// Mounting the device again failed (only from [`Backend::mount`]).
     Remount,
+    /// The mount the unmount took down is still listed (only from
+    /// [`Backend::card_free`]); the session looks again before refusing.
+    CardLingers,
+    /// Right after the unmount, the device was mounted again with a new
+    /// handle, by something outside VitDirStat.
+    Remounted,
 }
 
 impl Failure {
@@ -93,6 +102,8 @@ impl Failure {
             Failure::CardShared => "Another device is mounted from the same card.",
             Failure::Crashed => "Something went wrong in USB mode.",
             Failure::Remount => "The device couldn't be mounted again.",
+            Failure::CardLingers => "The card didn't let go after the unmount.",
+            Failure::Remounted => "The card was mounted again by something else.",
         }
     }
 }
@@ -428,7 +439,17 @@ fn start(
     }
     backend.unmount(device).map_err(Stop::Failed)?;
     done.push(Done::Unmounted);
-    backend.card_free().map_err(Stop::Failed)?;
+    let mut lingered = 0;
+    loop {
+        match backend.card_free() {
+            Ok(()) => break,
+            Err(Failure::CardLingers) if lingered < LINGER_POLLS => {
+                lingered += 1;
+                backend.sleep(POLL);
+            }
+            Err(f) => return Err(Stop::Failed(f)),
+        }
+    }
     check(shared)?;
     shared.set(Some(starting(Step::Connect)));
     backend.expose(device).map_err(Stop::Failed)?;
@@ -512,6 +533,8 @@ pub(crate) mod tests {
         pub panic_on: Option<&'static str>,
         /// The kernel reports a suspend after this many polls.
         pub sleep_after: Option<u32>,
+        /// card_free answers that the mount lingers this many times first.
+        pub lingers: u32,
         polls: u32,
     }
 
@@ -562,7 +585,12 @@ pub(crate) mod tests {
             self.call("find_card")
         }
         fn card_free(&mut self) -> Result<(), Failure> {
-            self.call("card_free")
+            self.call("card_free")?;
+            if self.lingers > 0 {
+                self.lingers -= 1;
+                return Err(Failure::CardLingers);
+            }
+            Ok(())
         }
         fn stop_mtp(&mut self) -> Result<(), Failure> {
             self.note_line();
@@ -1183,5 +1211,34 @@ pub(crate) mod tests {
         drop(held);
         assert!(fake.shell.is_empty());
         assert_eq!(shared.view().unwrap().line(), Failure::Running.reason());
+    }
+
+    #[test]
+    fn a_mount_that_lingers_briefly_is_waited_for_then_the_card_goes_out() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { lingers: 3, connect_after: Some(5), stop_after: Some(7), ..Default::default() });
+        assert_eq!(fake.calls.iter().filter(|c| *c == "card_free").count(), 4);
+        assert!(fake.calls.contains(&"expose".to_string()));
+        assert_eq!(shared.take_ending(), Some(Ending::Stopped { device: "ux0".into() }));
+    }
+
+    #[test]
+    fn a_mount_that_never_lets_go_refuses_after_the_wait_and_mounts_again() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { lingers: 100, connect_after: Some(0), ..Default::default() });
+        assert_eq!(fake.calls.iter().filter(|c| *c == "card_free").count(), LINGER_POLLS as usize + 1);
+        assert!(!fake.calls.contains(&"expose".to_string()), "nothing reaches the computer");
+        assert!(fake.calls.ends_with(&["mount".to_string(), "start_mtp".to_string(), "unload_module".to_string()]), "{:?}", fake.calls);
+        assert_eq!(shared.view().unwrap().line(), "The card didn't let go after the unmount.");
+        assert!(lock::check("ux0:x").is_ok());
+    }
+
+    #[test]
+    fn a_card_mounted_again_by_something_else_refuses_at_once_with_its_reason() {
+        let _s = serial();
+        let (fake, shared) = session(Fake { fail: Some(("card_free", Failure::Remounted)), connect_after: Some(0), ..Default::default() });
+        assert_eq!(fake.calls.iter().filter(|c| *c == "card_free").count(), 1, "no wait for a remount");
+        assert!(!fake.calls.contains(&"expose".to_string()));
+        assert_eq!(shared.view().unwrap().line(), "The card was mounted again by something else.");
     }
 }

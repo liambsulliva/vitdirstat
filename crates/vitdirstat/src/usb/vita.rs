@@ -94,8 +94,14 @@ mod real {
         name: [u8; 0x20],
         primary: [u8; 0x40],
         secondary: [u8; 0x40],
+        handle: u32,
+        state: u32,
+        open_entries: u32,
+        refs: u32,
+        vnodes: u32,
+        is_pfs: u32,
     }
-    const _: () = assert!(std::mem::size_of::<VdsMount>() == 0xA4);
+    const _: () = assert!(std::mem::size_of::<VdsMount>() == 0xBC);
     const MAX_MOUNTS: usize = 64;
 
     fn text(bytes: &[u8]) -> String {
@@ -127,7 +133,18 @@ mod real {
         unsafe { out.set_len((n as usize).min(MAX_MOUNTS)) };
         Ok(out
             .iter()
-            .map(|m| Mount { id: m.mount_id, name: text(&m.name), primary: text(&m.primary), secondary: text(&m.secondary) })
+            .map(|m| Mount {
+                id: m.mount_id,
+                name: text(&m.name),
+                primary: text(&m.primary),
+                secondary: text(&m.secondary),
+                handle: m.handle,
+                state: m.state,
+                open: m.open_entries,
+                refs: m.refs,
+                vnodes: m.vnodes,
+                pfs: m.is_pfs != 0,
+            })
             .collect())
     }
 
@@ -149,6 +166,27 @@ mod real {
         /// while the bridge has it.
         pub bridge: Box<Bridge>,
         pub bridge_id: Option<sce::SceUID>,
+        /// The device's own entry just before the unmount, to tell a mount
+        /// that lingers from one made again.
+        pub before: Option<Mount>,
+        /// The tries since the unmount, so the whole table is logged once.
+        pub looks: u32,
+    }
+
+    fn log_mount(m: &Mount) {
+        log!(
+            "usb: mount {:#x} {} on {:?} / {:?}: handle {:#010x}, state {:#x}, open {}, refs {}, vnodes {}{}",
+            m.id,
+            m.name,
+            m.primary,
+            m.secondary,
+            m.handle,
+            m.state,
+            m.open,
+            m.refs,
+            m.vnodes,
+            if m.pfs { ", pfs" } else { "" }
+        );
     }
 
     impl Real {
@@ -325,12 +363,14 @@ mod real {
                 Failure::UnknownCard
             })?;
             for m in &table {
-                log!("usb: mount {:#x} {} on {:?} / {:?}", m.id, m.name, m.primary, m.secondary);
+                log_mount(m);
             }
             match backing::backing(&table, self.device.mount_id) {
                 Ok(block) => {
                     log!("usb: {device} is on {block}");
                     self.block = Some(block);
+                    self.before = table.iter().find(|m| m.id == self.device.mount_id).cloned();
+                    self.looks = 0;
                     Ok(())
                 }
                 Err(why) => {
@@ -341,14 +381,29 @@ mod real {
         }
 
         fn card_free(&mut self) -> Result<(), Failure> {
-            let Some(block) = self.block.as_deref() else { return Err(Failure::UnknownCard) };
+            let (Some(block), Some(before)) = (self.block.clone(), self.before.clone()) else { return Err(Failure::UnknownCard) };
             let table = mounts(&self.bridge).map_err(|e| {
                 log!("usb: can't read the mount table after the unmount: {e}");
                 Failure::UnknownCard
             })?;
-            match backing::in_use(&table, block) {
-                None => Ok(()),
-                Some(with) => {
+            self.looks += 1;
+            let after = backing::after_unmount(&table, &before, &block);
+            // The whole table on the first look that isn't free, then only
+            // the device's own entry, so the log shows what changed.
+            if after != backing::AfterUnmount::Free {
+                if self.looks == 1 {
+                    log!("usb: the mount table after the unmount:");
+                    table.iter().for_each(log_mount);
+                } else if let Some(m) = table.iter().find(|m| m.id == before.id) {
+                    log_mount(m);
+                }
+            }
+            log!("usb: after the unmount, look {}: {after:?} (handle before {:#010x})", self.looks, before.handle);
+            match after {
+                backing::AfterUnmount::Free => Ok(()),
+                backing::AfterUnmount::Lingers => Err(Failure::CardLingers),
+                backing::AfterUnmount::Remounted => Err(Failure::Remounted),
+                backing::AfterUnmount::Shared(with) => {
                     log!("usb: {block} is still used by {with} after the unmount");
                     Err(Failure::CardShared)
                 }
@@ -526,6 +581,8 @@ impl Control {
                 block: None,
                 bridge: Box::new(super::bridge::Bridge::empty()),
                 bridge_id: None,
+                before: None,
+                looks: 0,
             };
             #[cfg(feature = "usb-probe")]
             session::probe(device, &mut b, &shared);
