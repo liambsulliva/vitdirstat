@@ -25,7 +25,7 @@ use super::devices::Exposable;
 #[cfg(not(feature = "usb-stub"))]
 use super::backing::{self, Mount, Refusal};
 #[cfg(not(feature = "usb-stub"))]
-use super::bridge::Bridge;
+use super::bridge::{self, Bridge};
 #[cfg(not(feature = "usb-stub"))]
 use super::session::{Backend, Failure};
 use super::session::{self, Ending, Shared, View};
@@ -222,10 +222,23 @@ mod real {
         /// the syscalls resolve, and checks it filled the whole table. Then
         /// tells the module the session began. On any refusal, unloads
         /// what this session loaded.
-        fn bridge_and_begin(&mut self) -> Result<(), Failure> {
-            if let Err(f) = self.load_bridge() {
-                self.unload_module();
-                return Err(f);
+        fn bridge_and_begin(&mut self, reused: bool) -> Result<(), Failure> {
+            // Before anything else calls vdsusb: a copy an older VitDirStat
+            // left loaded may speak another ABI, or lack a syscall the
+            // bridge imports, so the bridge doesn't load at all.
+            let loaded = self.load_bridge();
+            let module = self.bridge.check_module(reused);
+            log!("usb: the loaded {MODULE_NAME}: {module:?} (bridge {}, app ABI {})", if loaded.is_ok() { "ready" } else { "not loaded" }, bridge::ABI);
+            match module {
+                bridge::Module::Matches => {}
+                bridge::Module::Outdated => {
+                    self.unload_module();
+                    return Err(Failure::ModuleOutdated);
+                }
+                bridge::Module::Refused => {
+                    self.unload_module();
+                    return Err(loaded.err().unwrap_or(Failure::ModuleRefused));
+                }
             }
             let begin = self.bridge.begin.filter(|_| self.bridge.is_ready());
             // SAFETY: the bridge filled the table with vdsusb's syscalls.
@@ -318,8 +331,8 @@ mod real {
             // SAFETY: as above.
             let loaded = unsafe { sce::_vshKernelSearchModuleByName(own.as_ptr(), mine.as_ptr().cast()) };
             if loaded >= 0 {
-                log!("usb: {MODULE_NAME} is still loaded from an earlier session; using that copy");
-                return self.bridge_and_begin();
+                log!("usb: {MODULE_NAME} is still loaded from an earlier session; checking it");
+                return self.bridge_and_begin(true);
             }
             // The module ships inside the app and goes to the card only now.
             put(MODULE_PATH, MODULE)?;
@@ -332,7 +345,7 @@ mod real {
                 return Err(Failure::ModuleRefused);
             }
             self.module = Some(id);
-            self.bridge_and_begin()
+            self.bridge_and_begin(false)
         }
 
         fn unload_module(&mut self) {

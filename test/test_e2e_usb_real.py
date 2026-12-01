@@ -30,6 +30,7 @@ def setup(begin=OK, unmount=OK, start=OK):
         f"usb: close other apps: {OK}",
         "usb: load ux0:data/VitDirStat/module/vdsusb.skprx: 0x400101db",
         "usb: load the bridge ux0:data/VitDirStat/module/vdsbridge.suprx: 0x400a0123 (start 0x0), ready true",
+        "usb: the loaded vdsusb: Matches (bridge ready, app ABI 2)",
         f"usb: begin the module's session: {begin}",
         f'usb: mount 0x800 ux0: on "{CARD}" / ""',
         'usb: mount 0xf00 uma0: on "sdstor0:xmc-lp-ign-userext" / ""',
@@ -40,6 +41,13 @@ def setup(begin=OK, unmount=OK, start=OK):
         f"usb: expose ux0 as {CARD}: info {OK}, path {OK}, start {start}",
         "usb: USB connected! | ",
     ]
+
+
+def until_unmount():
+    """What reaches the log before the unmount; the rest is held in memory
+    and lost if the app dies."""
+    log = setup()
+    return log[: next(i for i, l in enumerate(log) if l.startswith("usb: unmount"))]
 
 
 def undo(mount=OK, ending='Stopped { device: "ux0" }'):
@@ -59,6 +67,7 @@ PROBE_LOG = [
     "usb: start on ux0",
     "usb: load ux0:data/VitDirStat/module/vdsusb.skprx: 0x400101db",
     "usb: load the bridge ux0:data/VitDirStat/module/vdsbridge.suprx: 0x400a0123 (start 0x0), ready true",
+    "usb: the loaded vdsusb: Matches (bridge ready, app ABI 2)",
     f"usb: begin the module's session: {OK}",
     f'usb: mount 0x800 ux0: on "{CARD}" / ""',
     f"usb: ux0 is on {CARD}",
@@ -224,7 +233,7 @@ class Stages(unittest.TestCase):
 
     def test_a_probe_with_vdsusb_already_loaded_proves_nothing_and_stops(self):
         log = list(PROBE_LOG)
-        log[1] = "usb: vdsusb is still loaded from an earlier session; using that copy"
+        log[1] = "usb: vdsusb is still loaded from an earlier session; checking it"
         rn, code = run(FakeVita(log, kind="probe"), ["probe"])
         self.assertEqual(code, 1)
         self.assertNotIn("the probe loaded vdsusb after the app's launch", rn.passed)
@@ -235,6 +244,14 @@ class Stages(unittest.TestCase):
         for log in (PROBE_LOG[:2], PROBE_LOG[:2] + ["usb: load the bridge x: 0x400a0123 (start 0x0), ready false"]):
             rn, code = run(FakeVita(log, kind="probe"), ["probe"])
             self.assertEqual(code, 1)
+
+    def test_an_outdated_module_stops_the_start_before_anything_is_unmounted(self):
+        log = setup()
+        i = next(n for n, l in enumerate(log) if "the loaded vdsusb" in l)
+        log = log[:i] + ["usb: the loaded vdsusb: Outdated (bridge not loaded, app ABI 2)", "usb: session over: None"]
+        rn, code = run(FakeVita(log, out_polls=0), ["start"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("the log shows every start step in order", rn.passed)
 
     def test_a_probe_that_unmounts_is_a_surprise(self):
         log = PROBE_LOG[:5] + [f"usb: unmount ux0: {OK}"] + PROBE_LOG[5:]
@@ -293,12 +310,12 @@ class Stages(unittest.TestCase):
 
     def test_quit_needs_the_module_to_give_ux0_back(self):
         # The app dies before its held lines reach the card.
-        v = FakeVita(setup()[:10])
+        v = FakeVita(until_unmount())
         rn, code = run(v, ["quit"])
         self.assertEqual(code, 0, rn.passed)
         self.assertIn("quit", v.events)
         self.assertEqual(v.events.count("launch"), 2)
-        v = FakeVita(setup()[:10], out_polls=10**12)
+        v = FakeVita(until_unmount(), out_polls=10**12)
         self.assertEqual(run(v, ["quit"])[1], 1)
 
     def test_files_the_computer_changed_are_a_surprise(self):

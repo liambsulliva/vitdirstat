@@ -58,6 +58,13 @@ int ksceKernelUnregisterSysEventHandler(SceUID handler_id);
 // The mount ID and permission the app's own remount uses (read-write).
 #define MOUNT_READ_WRITE 2
 
+// The layout of what the syscalls exchange with the app. Bump it whenever
+// that changes (VdsMount's size, a syscall's meaning). An app finding an
+// older copy still loaded from before an update refuses to use it, since a
+// loaded module only goes on a restart. 1 was b79faff, which had no
+// vdsusbVersion; 2 grew VdsMount to 0xBC bytes.
+#define VDSUSB_ABI 2
+
 // vdsusbEnded's answers.
 #define ENDED_NONE 0
 #define ENDED_BY_SLEEP 1
@@ -235,6 +242,11 @@ int vdsusbEnded(void) {
   r = __atomic_load_n(&ended, __ATOMIC_SEQ_CST);
   EXIT_SYSCALL(state);
   return r;
+}
+
+// Syscall: the ABI above. Copies without this syscall are older than 2.
+int vdsusbVersion(void) {
+  return VDSUSB_ABI;
 }
 
 // Syscall: the session ended normally; nothing is left for the handlers.

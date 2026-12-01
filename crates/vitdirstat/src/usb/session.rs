@@ -82,6 +82,9 @@ pub enum Failure {
     /// Right after the unmount, the device was mounted again with a new
     /// handle, by something outside VitDirStat.
     Remounted,
+    /// vdsusb is still loaded from an older VitDirStat and speaks another
+    /// ABI; only a restart replaces it.
+    ModuleOutdated,
 }
 
 impl Failure {
@@ -104,6 +107,7 @@ impl Failure {
             Failure::Remount => "The device couldn't be mounted again.",
             Failure::CardLingers => "The card didn't let go after the unmount.",
             Failure::Remounted => "The card was mounted again by something else.",
+            Failure::ModuleOutdated => "Restart the Vita to update the USB module.",
         }
     }
 }

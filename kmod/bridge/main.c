@@ -4,7 +4,9 @@
 // resolved once, when it starts, and vdsusb loads later, so an import made
 // then would stay unresolved and the first call would jump to address 0.
 // This small user module is loaded after vdsusb, so its own imports
-// resolve. Its module_start writes their addresses into a table the app
+// resolve. They're ordinary imports, not weak ones: against an older vdsusb
+// that lacks a syscall (vdsusbVersion, say), the bridge fails to load,
+// cleanly, instead of leaving an entry that would jump to address 0. Its module_start writes their addresses into a table the app
 // passes in argp, and the app calls only through that table.
 
 #include <psp2/kernel/modulemgr.h>
@@ -15,8 +17,9 @@ int vdsusbBegin(int mount_id);
 int vdsusbExposed(int on);
 int vdsusbEnded(void);
 int vdsusbEnd(void);
+int vdsusbVersion(void);
 
-#define BRIDGE_VERSION 1
+#define BRIDGE_VERSION 2
 
 // Shared with the app (crates/vitdirstat/src/usb/bridge.rs): same fields,
 // same order. The app fills `size`; the bridge fills the rest, `version`
@@ -29,8 +32,9 @@ typedef struct {
   int (*exposed)(int on);
   int (*ended)(void);
   int (*end)(void);
+  int (*module_version)(void);
 } VdsBridge;
-_Static_assert(sizeof(VdsBridge) == 0x1C, "VdsBridge is 0x1C bytes");
+_Static_assert(sizeof(VdsBridge) == 0x20, "VdsBridge is 0x20 bytes");
 
 int module_start(SceSize args, void *argp) {
   VdsBridge *b;
@@ -42,6 +46,7 @@ int module_start(SceSize args, void *argp) {
   b->exposed = vdsusbExposed;
   b->ended = vdsusbEnded;
   b->end = vdsusbEnd;
+  b->module_version = vdsusbVersion;
   __atomic_store_n(&b->version, BRIDGE_VERSION, __ATOMIC_SEQ_CST);
   return SCE_KERNEL_START_SUCCESS;
 }

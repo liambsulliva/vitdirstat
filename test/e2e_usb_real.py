@@ -54,6 +54,7 @@ L = {
     "apps": ("usb: close other apps: ", r"usb: close other apps: "),
     "load": ("usb: load {MODULE_PATH}: ", r"usb: (load \S+: 0x[0-9a-f]{8}|vdsusb is still loaded from an earlier session)"),
     "bridge": ("usb: load the bridge {BRIDGE_PATH}: ", r"usb: load the bridge \S+: 0x[0-9a-f]{8} \(start 0x0\), ready true$"),
+    "module": ("usb: the loaded {MODULE_NAME}: ", r"usb: the loaded vdsusb: Matches "),
     "begin": ("usb: begin the module's session: ", rf"usb: begin the module's session: {OK}"),
     "table": ("usb: mount {:#x} {} on ", r"usb: mount 0x[0-9a-f]+ \S*:? on "),
     "card": ("usb: {device} is on {block}", rf"usb: {DEVICE} is on sdstor0:\S+$"),
@@ -75,11 +76,11 @@ ENDINGS = {
     "unplug": r"usb: Unplugged \{ device: \"ux0\" \}",
     "suspend": r"usb: Slept \{ device: \"ux0\" \}",
 }
-SETUP = ["start", "lock", "apps", "load", "bridge", "begin", "table", "card", "mtp_off", "unmount", "expose"]
+SETUP = ["start", "lock", "apps", "load", "bridge", "module", "begin", "table", "card", "mtp_off", "unmount", "expose"]
 UNDO = ["vstor_off", "remount", "mtp_on", "end", "unlock", "over"]
 # The popup's line comes from the frame loop and "session over" from the
 # session thread, so neither is held to an order against the other.
-PROBE = ["start", "load", "bridge", "begin", "table", "card", "end"]
+PROBE = ["start", "load", "bridge", "module", "begin", "table", "card", "end"]
 # A probe must load vdsusb itself, after the app's launch: with a copy left
 # loaded from earlier, the bridge's imports would resolve either way and the
 # probe couldn't tell a fixed build from a broken one.
