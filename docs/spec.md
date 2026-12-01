@@ -394,7 +394,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - Stopping scan…
   - Closing Tailnet… (this also stops FTP over Tailnet, if it ran)
   - Loading kernel module…
-  - Stopping MTP driver…
+  - Stopping MTP driver… (then up to 5 s for the USB controller to read deactivated: the stop returns before MTP's driver is off it)
   - Unmounting ux0… (after the app closes every file it holds on it; the unmount is forced, since the system keeps the app's own folder mounted as app0:)
   - Waiting for the computer… (up to 30 seconds)
 
@@ -409,6 +409,8 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - The handlers only change plain flags with atomics, so they never wait on a lock that a dead thread may hold.
 - If `vdsusb` is still loaded from an earlier session, the start uses that copy instead of loading a second one, which would refuse to start on the bytes the first copy already cleared.
 - Before anything calls `vdsusb`, the app checks which build it is. `VDSUSB_ABI` names the layout of what the syscalls exchange (2 since `VdsMount` grew to 0xBC bytes). The bridge asks for it by calling `vdsusbListMounts` with a special capacity, which a copy that knows the question answers with its ABI. A copy older than 2 takes the question for a too-small array and returns an error, without touching memory, and asking never reaches an import that could be unresolved. A copy that answers anything but the app's ABI, if it was left loaded from earlier, makes USB mode refuse before it unmounts anything: "Restart the Vita to update the USB module." A copy this session loaded itself always matches; if it doesn't, the start fails as "This USB driver isn't supported."
+- Starting USB storage is tried again every quarter second for up to 5 s while the controller answers `SCE_UDCD_ERROR_DRIVER_IN_PROGRESS` (0x80243006), which it did 52 ms after MTP stopped. Each try is logged. Any other error, or 5 s of in-progress, fails as "The USB driver didn't start." The undo restarts MTP the same way, retrying 0x80243006 and 0x80543602 (seen right after USB storage stopped and undocumented in VitaSDK), so Content Manager's link comes back without a restart. The log says whether it did.
+- `vdsusb` doesn't unload: the module manager answers `SCE_KERNEL_ERROR_MODULEMGR_IN_USE` (0x8002d002) for a module that exports a syscall library. It stays loaded until a restart, with its session ended, and the next start finds it and checks its ABI. The log line says so.
 - The mount table must read as plain text: every name and block device printable, and the device's own entry a mount name ending in `:`. A table read with the wrong layout for the firmware fails that, and USB mode refuses to start. `vdsusb` gives the snapshot 4 KiB of room, so a longer layout can't write past it.
 - While USB mode runs or starts, the footer shows "USB ux0" ("USB starting" until the computer answers). Tapping it reopens the popup.
 - While the computer has a device, the app doesn't touch it at all. `usb::lock` in the app crate is the one check every feature uses: `check(path)` fails with "ux0 is connected over USB." from the first step until the device is mounted again, and `hold(path)` keeps USB mode from taking a device while a file there is open. Blocked with that line:

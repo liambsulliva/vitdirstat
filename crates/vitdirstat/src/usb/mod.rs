@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod devices;
 pub mod firmware;
 pub mod lock;
+pub mod retry;
 pub mod session;
 pub mod spool;
 pub mod stub;

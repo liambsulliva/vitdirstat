@@ -45,7 +45,7 @@ T0 runs one stage at a time and reads the result before the next. Each stage lis
 
 Each question waits for Liam's answer. On a terminal it's typed there. Otherwise T0 relays it by creating `<confirm-dir>/<key>.yes` or `.no`; the script prints the exact path. The script's host tests are `python3 test/test_e2e_usb_real.py`.
 
-Stage 5 leaves `vdsusb` loaded until the next restart. That is expected: the next start reuses that copy.
+Every stage leaves `vdsusb` loaded until the next restart. Its unload answers 0x8002d002 (`SCE_KERNEL_ERROR_MODULEMGR_IN_USE`), because a module that exports a syscall library doesn't unload, and the log line says so. That is expected: the session is ended, and the next start reuses that copy after checking its ABI.
 
 ### If ux0 stays unmounted
 

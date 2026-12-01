@@ -27,6 +27,8 @@ use super::backing::{self, Mount, Refusal};
 #[cfg(not(feature = "usb-stub"))]
 use super::bridge::{self, Bridge};
 #[cfg(not(feature = "usb-stub"))]
+use super::retry;
+#[cfg(not(feature = "usb-stub"))]
 use super::session::{Backend, Failure};
 use super::session::{self, Ending, Shared, View};
 use super::firmware;
@@ -367,7 +369,14 @@ mod real {
             let mut res = 0;
             // SAFETY: `id` came from the load; the pointers are valid for the call.
             let r = unsafe { taiStopUnloadKernelModuleForUser(id, &mut args, std::ptr::null_mut(), &mut res) };
-            log!("usb: unload module: {r:#010x} ({res:#x})");
+            // SCE_KERNEL_ERROR_MODULEMGR_IN_USE: a module that exports a
+            // syscall library doesn't unload. It stays until a restart, and
+            // the next start finds it and checks its ABI (see bridge.rs).
+            if r as u32 == 0x8002_D002 {
+                log!("usb: unload module: {r:#010x} (in use: it stays loaded until a restart, and the next start reuses it)");
+            } else {
+                log!("usb: unload module: {r:#010x} ({res:#x})");
+            }
         }
 
         fn find_card(&mut self, device: &str) -> Result<(), Failure> {
@@ -427,13 +436,42 @@ mod real {
             // SAFETY: plain call. An error here usually means MTP wasn't running.
             let r = unsafe { sce::sceMtpIfStopDriver(1) };
             log!("usb: stop MTP: {r:#010x}");
+            // The stop returns before MTP's driver is off the controller,
+            // and USB storage can't start until it is: wait for the
+            // controller to read deactivated, then go on either way, since
+            // the start retries too.
+            let activated = sce::SCE_UDCD_STATUS_ACTIVATED as i32;
+            let mut last = 0;
+            let (r, tries) = retry::retry(
+                retry::TRIES,
+                |_| {
+                    last = Real::udcd().map_or(-1, |s| s.state);
+                    if last >= 0 && last & activated != 0 { retry::DRIVER_IN_PROGRESS } else { 0 }
+                },
+                |r| r == retry::DRIVER_IN_PROGRESS,
+                || thread::sleep(session::POLL),
+            );
+            log!("usb: the USB controller after MTP: state {last:#x}, {} after {tries} looks", if r >= 0 { "free" } else { "still active" });
             Ok(())
         }
 
         fn start_mtp(&mut self) {
-            // SAFETY: plain call.
-            let r = unsafe { sce::sceMtpIfStartDriver(1) };
-            log!("usb: start MTP: {r:#010x}");
+            // Right after USB storage stops, the controller can still be
+            // busy; Content Manager's link needs MTP back without a restart.
+            let (r, tries) = retry::retry(
+                retry::TRIES,
+                |n| {
+                    // SAFETY: plain call.
+                    let r = unsafe { sce::sceMtpIfStartDriver(1) };
+                    if r < 0 && n < retry::TRIES {
+                        log!("usb: start MTP, try {n}: {r:#010x}");
+                    }
+                    r
+                },
+                |r| r == retry::DRIVER_IN_PROGRESS || r == retry::MTP_NOT_READY,
+                || thread::sleep(session::POLL),
+            );
+            log!("usb: start MTP: {r:#010x} after {tries} tries");
         }
 
         fn unmount(&mut self, device: &str) -> Result<(), Failure> {
@@ -474,12 +512,28 @@ mod real {
             // still takes the card back.
             self.mark_exposed(true);
             // SAFETY: NUL-terminated strings that outlive the calls.
-            let (a, b, s) = unsafe {
-                (
-                    sce::sceUsbstorVStorSetDeviceInfo(name.as_ptr(), version.as_ptr()),
-                    sce::sceUsbstorVStorSetImgFilePath(block.as_ptr()),
-                    sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT),
+            let (a, b) = unsafe {
+                (sce::sceUsbstorVStorSetDeviceInfo(name.as_ptr(), version.as_ptr()), sce::sceUsbstorVStorSetImgFilePath(block.as_ptr()))
+            };
+            // Only once both are set, and again while another driver is
+            // still coming off the controller.
+            let s = if a < 0 || b < 0 {
+                -1
+            } else {
+                retry::retry(
+                    retry::TRIES,
+                    |n| {
+                        // SAFETY: plain call.
+                        let s = unsafe { sce::sceUsbstorVStorStart(sce::SCE_USBSTOR_VSTOR_TYPE_FAT) };
+                        if s < 0 {
+                            log!("usb: start USB storage, try {n}: {s:#010x}");
+                        }
+                        s
+                    },
+                    |s| s == retry::DRIVER_IN_PROGRESS,
+                    || thread::sleep(session::POLL),
                 )
+                .0
             };
             log!("usb: expose {device} as {card}: info {a:#010x}, path {b:#010x}, start {s:#010x}");
             if a < 0 || b < 0 || s < 0 {
