@@ -46,7 +46,7 @@ const OLD_CACHE: &str = "ux0:data/VitDirStat/cache.bin";
 const DEVICES: [&str; 6] = ["ux0:", "uma0:", "imc0:", "xmc0:", "grw0:", "ur0:"];
 const REPORTS_DIR: &str = "ux0:data/VitDirStat/reports";
 /// While this file exists, the log gets a line of interface state after
-/// every input, for the end-to-end tests in `test/e2e.py`.
+/// every input, for the end-to-end tests in `test/e2e.mts`.
 const TRACE_FLAG: &str = "ux0:data/VitDirStat/trace";
 /// Older inputs are dropped rather than acted on late.
 const STALE_INPUT_MS: u32 = 400;

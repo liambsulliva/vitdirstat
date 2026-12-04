@@ -1,3 +1,9 @@
+// Saves the app's trace flag before a suite and puts it back afterwards.
+// A suite writes ux0:data/VitDirStat/trace to turn on tracing, and "dry" to
+// make file operations only log their writes. Left behind, that flag would
+// keep the app tracing, or quietly turn Liam's real file operations into dry
+// runs. So each suite restores the flag as it found it: the old content if it
+// existed, or no flag if this run created it.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -37,9 +43,13 @@ export function setTrace(content: string | Buffer) {
   });
 }
 
+// Every button a suite or `vita screenshot --system` (PS + START) can hold,
+// PS first: a held PS makes the real PS button do nothing.
+const BUTTONS = ["ps", "start", "select", "cross", "circle", "triangle", "square", "up", "down", "left", "right", "l", "r"];
+export const RELEASE_ALL = BUTTONS.map(b => "release " + b).join("; ");
+
 export function releaseButtons() {
-  const buttons = ["ps", "start", "select", "cross", "circle", "triangle", "square", "up", "down", "left", "right", "l", "r"];
-  vita(["cmd", buttons.map(b => "release " + b).join(";")], false);
+  vita(["cmd", RELEASE_ALL], false);
 }
 
 export function protect() {
@@ -49,7 +59,7 @@ export function protect() {
     try {
       releaseButtons();
     } finally {
-      if (before === null) vita(["rm", flag]);
+      if (before === null) vita(["rm", flag], false);
       else setTrace(before);
     }
   });

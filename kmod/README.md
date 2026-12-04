@@ -21,7 +21,7 @@ The app's `build.rs` does this for every Vita build, from an empty folder each t
 
 ## Real USB runbook
 
-This is the one device session that loads the real module and gives ux0 to a computer. It runs only with Liam's OK. Everything else uses the `usb-stub` build (`python3 test/e2e.py --usb`).
+This is the one device session that loads the real module and gives ux0 to a computer. It runs only with Liam's OK. Everything else uses the `usb-stub` build (`node test/e2e.mts --usb`).
 
 ### Before
 
@@ -37,13 +37,13 @@ T0 runs one stage at a time and reads the result before the next. Each stage lis
 
 | Stage | T0 runs | Liam does by hand |
 |---|---|---|
-| 1, probe | `python3 test/e2e_usb_real.py --i-have-liams-ok --probe` | Nothing. Read the mount table it prints: ux0 should be on `sdstor0:gcd-…` and uma0 on `sdstor0:xmc-…`. |
+| 1, probe | `node test/e2e_usb_real.mts --i-have-liams-ok --probe` | Nothing. Read the mount table it prints: ux0 should be on `sdstor0:gcd-…` and uma0 on `sdstor0:xmc-…`. |
 | 2, start | `… --i-have-liams-ok --start` | Confirm "USB connected!" and a "PS Vita" disk on the computer, press PS once (nothing should happen), then eject the disk on the computer. The script stops USB mode. |
 | 3, cable | `… --i-have-liams-ok --unplug` | As stage 2 and eject, then pull the cable. Plug it back in afterwards. |
 | 4, suspend | `… --i-have-liams-ok --suspend` | As stage 2 and eject, then press the power button once, wait ten seconds, press it again and unlock. |
 | 5, quit | `… --i-have-liams-ok --quit` | As stage 2 and eject. The script quits VitDirStat itself (PS is locked), and the module's exit handler has to give ux0 back. |
 
-Each question waits for Liam's answer. On a terminal it's typed there. Otherwise T0 relays it by creating `<confirm-dir>/<key>.yes` or `.no`; the script prints the exact path. The script's host tests are `python3 test/test_e2e_usb_real.py`.
+Each question waits for Liam's answer. On a terminal it's typed there. Otherwise T0 relays it by creating `<confirm-dir>/<key>.yes` or `.no`; the script prints the exact path. The script's host tests are `node --test test/e2e_usb_real.test.mts`.
 
 Every stage leaves `vdsusb` loaded until the next restart. Its unload answers 0x8002d002 (`SCE_KERNEL_ERROR_MODULEMGR_IN_USE`), because a module that exports a syscall library doesn't unload, and the log line says so. That is expected: the session is ended, and the next start reuses that copy after checking its ABI.
 

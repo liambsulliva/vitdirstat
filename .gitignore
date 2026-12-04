@@ -11,6 +11,4 @@ mockup/data/local/
 treemap.ppm
 vitdirstat.log
 
-# Python
-__pycache__/
 
