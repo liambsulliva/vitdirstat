@@ -6,7 +6,7 @@
 </script>
 
 <Panel label="Stop USB mode?">
-	<div class="flex flex-col gap-2 px-6 py-5">
+	<div class="flex flex-col gap-2 px-6 py-4">
 		<h2 class="text-heading font-bold tracking-[-0.02em]">Stop USB mode?</h2>
 		<p class="text-meta leading-snug">
 			Eject {device} on the computer first.

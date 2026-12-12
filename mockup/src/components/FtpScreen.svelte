@@ -11,26 +11,17 @@
 	const ftp = $derived(app.ftp);
 	const title = $derived(via === 'lan' ? 'FTP server' : 'FTP over Tailnet');
 	const network = $derived(via === 'lan' ? 'this Wi-Fi network' : 'your tailnet');
+	const usbDevice = $derived(app.usb && app.usb.state !== 'failed' ? app.usb.device : null);
 </script>
 
 <Panel label={title} width={520}>
 	{#if !ftp}
-		<div class="flex flex-col gap-2 px-6 py-5">
-			<h2 class="text-heading font-bold tracking-[-0.02em]">Connect to Wi-Fi first</h2>
-			<p class="text-meta leading-snug text-muted">
-				Wi-Fi is off, so the server didn't start. Turn it on in the system Settings under Network,
-				then start FTP again.
-			</p>
-		</div>
+		<h2 class="px-6 py-4 text-heading font-bold tracking-[-0.02em]">Connect to Wi-Fi first</h2>
 	{:else}
-		<div class="flex flex-col gap-4 px-6 py-5">
-			<div class="flex items-baseline justify-between">
+		<div class="flex flex-col gap-4 px-6 py-4">
+			<div class="flex flex-col gap-3">
 				<h2 class="text-heading font-bold tracking-[-0.02em]">{title}</h2>
-				<p class="text-small text-muted">Running</p>
-			</div>
-			<div class="flex flex-col gap-0.5">
-				<p class="text-small text-muted">Address</p>
-				<p class="text-body font-bold break-all">{ftp.address}</p>
+				<p class="truncate text-body font-bold">{ftp.address}</p>
 			</div>
 			{#if ftp.pin}
 				<div class="flex flex-col gap-1.5">
@@ -49,21 +40,11 @@
 			{:else}
 				<div class="flex flex-col gap-1 border border-line px-4 py-3">
 					<p class="text-body font-bold">Open mode, no PIN</p>
-					<p class="text-meta leading-snug">
-						Anyone on {network} can read and change everything on the card. Turn on the PIN in Settings
-						under FTP sign-in.
-					</p>
+					<p class="text-meta leading-snug">Anyone on {network} can change the card.</p>
 				</div>
 			{/if}
-			{#if app.usb && app.usb.state !== 'failed'}
-				<p class="text-meta leading-snug">
-					{app.usb.device} is connected over USB, so FTP can't reach it until USB mode stops.
-				</p>
-			{/if}
-			{#if via === 'tailnet'}
-				<p class="text-meta leading-snug text-muted">
-					Only devices on your tailnet can reach this address, from anywhere.
-				</p>
+			{#if usbDevice}
+				<p class="truncate text-meta">{usbDevice} is connected over USB, so FTP can't reach it.</p>
 			{/if}
 		</div>
 	{/if}

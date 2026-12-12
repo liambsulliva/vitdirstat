@@ -306,7 +306,7 @@ impl App {
         let y = self.baseline(panel.y + 1 + 12, 22.5, META.bold());
         let name = self.truncate(&name, META.bold(), w);
         let mut end = self.text(x, y, &name, META.bold(), palette::FG);
-        for part in &detail {
+        for part in detail.iter().filter(|p| !p.is_empty()) {
             let room = x + w - end - 12;
             if room <= 0 {
                 break;

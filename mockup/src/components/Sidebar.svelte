@@ -17,7 +17,7 @@
 				return {
 					name: d.tree.name[tile.node],
 					size: `${formatSize(d.sizes.value[tile.node])} (${formatShare(d.sizes.value[tile.node], whole)})`,
-					category: 'Shrinks as the scan reaches more files',
+					category: null,
 					owner: null,
 					note: null
 				};
@@ -26,7 +26,7 @@
 			return {
 				name: formatCount(tile.small.count, 'small file', 'small files'),
 				size: `${formatSize(tile.small.size)} (${formatShare(tile.small.size, whole)})`,
-				category: 'Too small to draw one by one',
+				category: null,
 				owner: null,
 				note: null
 			};
@@ -60,7 +60,9 @@
 				{details.name}
 			</h2>
 			<p class="text-body leading-snug">{details.size}</p>
-			<p class="truncate text-meta text-muted">{details.category}</p>
+			{#if details.category}
+				<p class="truncate text-meta text-muted">{details.category}</p>
+			{/if}
 			{#if details.owner}
 				<p class="truncate text-meta text-muted">{details.owner}</p>
 			{/if}

@@ -12,10 +12,10 @@ use super::{Action, App, Button, SCREEN_H, SCREEN_W};
 use crate::settings::{Event, Section, Settings};
 
 const TITLE: Style = Style::new(28);
-const BAR_H: i32 = 64;
+const BAR_H: i32 = 48;
 const HINTS_H: i32 = 1 + 12 + 23 + 12;
 const ROW_H: i32 = 44;
-const HEADING_H: i32 = 20 + 21 + 4;
+const HEADING_H: i32 = 16 + 21 + 4;
 const PAD_X: i32 = 24;
 const VALUE_W: i32 = 140;
 const LIST: Rect = Rect::new(0, BAR_H, SCREEN_W as i32, SCREEN_H as i32 - BAR_H - HINTS_H);
@@ -167,7 +167,7 @@ pub(super) fn draw(app: &mut App) {
         }
         match index {
             None => {
-                let y = app.baseline(top + 20, 21.0, META.bold());
+                let y = app.baseline(top + 16, 21.0, META.bold());
                 app.text(PAD_X, y, section.title(), META.bold(), palette::FG);
             }
             Some(i) => {
@@ -195,10 +195,6 @@ pub(super) fn draw(app: &mut App) {
     app.fill(Rect::new(0, 0, SCREEN_W as i32, BAR_H), palette::BG);
     let y = app.baseline(BAR_H - 12 - 28, 28.0, TITLE.bold());
     app.text(PAD_X, y, "Settings", TITLE.bold(), palette::FG);
-    let saved = format!("Saved to {}", crate::settings::PATH);
-    let w = app.width(&saved, META);
-    let y = app.baseline(BAR_H - 12 - 21, 21.0, META);
-    app.text(right - w, y, &saved, META, palette::FG_MUTED);
     app.fill(Rect::new(0, BAR_H - 1, SCREEN_W as i32, 1), palette::BORDER);
 
     let bar = LIST.bottom();

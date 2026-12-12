@@ -15,7 +15,7 @@
 
 <Panel label="USB mode" width={520}>
 	{#if status}
-		<div class="flex flex-col gap-1 px-6 py-5" aria-live="polite">
+		<div class="flex flex-col gap-1 px-6 py-4" aria-live="polite">
 			<p class="text-heading font-bold tracking-[-0.02em]">{status.heading}</p>
 			{#if status.line}
 				<p class="text-meta text-muted">{status.line}</p>

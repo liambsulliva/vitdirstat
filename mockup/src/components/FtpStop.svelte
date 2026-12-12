@@ -5,22 +5,17 @@
 	const clients = $derived(app.ftp?.clients.length ?? 0);
 	const active = $derived(app.ftp?.transfers.filter((t) => t.done < t.bytes).length ?? 0);
 	const note = $derived.by(() => {
-		if (clients === 0) return 'Nobody is connected.';
-		const who = clients === 1 ? 'The connected client is' : `The ${clients} connected clients are`;
-		const what =
-			active === 0
-				? ''
-				: active === 1
-					? ' The transfer in progress stops, and its partial file is removed.'
-					: ` The ${active} transfers in progress stop, and their partial files are removed.`;
-		return `${who} disconnected.${what}`;
+		if (clients === 0) return '';
+		const who = clients === 1 ? '1 client disconnects' : `${clients} clients disconnect`;
+		if (active === 0) return `${who}.`;
+		return `${who} and ${active === 1 ? '1 transfer stops' : `${active} transfers stop`}.`;
 	});
 </script>
 
 <Panel label="Stop the FTP server?">
-	<div class="flex flex-col gap-2 px-6 py-5">
+	<div class="flex flex-col gap-2 px-6 py-4">
 		<h2 class="text-heading font-bold tracking-[-0.02em]">Stop the FTP server?</h2>
-		<p class="text-meta leading-snug">{note}</p>
+		{#if note}<p class="truncate text-meta">{note}</p>{/if}
 	</div>
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
 		<button class="hover:text-fg" onclick={() => app.stopFtp()}>

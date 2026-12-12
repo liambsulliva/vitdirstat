@@ -35,6 +35,7 @@ use std::io;
 
 use crate::store::{self, Fs};
 
+#[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub const PATH: &str = "ux0:data/VitDirStat/settings.toml";
 
 /// The screen's sections, in the order it lists them.

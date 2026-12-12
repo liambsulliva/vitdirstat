@@ -20,7 +20,7 @@ use crate::ftp::Stats;
 const DIALOG_W: i32 = 520;
 const STOP_W: i32 = 480;
 const PAD_X: i32 = 24;
-const PAD_Y: i32 = 20;
+const PAD_Y: i32 = 16;
 const DISPLAY: Style = Style::new(40);
 const BOX_W: i32 = 52;
 const BOX_H: i32 = 64;
@@ -433,21 +433,14 @@ fn draw_dialog(app: &mut App) {
     };
     let pin_block = if pin.is_some() { 18 + 6 + BOX_H } else { 1 + 12 + 24 + 4 + 21 + 12 + 1 };
     let usb_block = if usb.is_some() { 16 + 21 } else { 0 };
-    let tailnet_block = if tailnet { 16 + 21 } else { 0 };
-    let body = 28 + 16 + 18 + 2 + 24 + 16 + pin_block + usb_block + tailnet_block;
+    let body = 28 + 12 + 24 + 16 + pin_block + usb_block;
     let inside = panel(app, DIALOG_W, 2 + PAD_Y + body + PAD_Y + HINTS_H);
     let (x, right) = (inside.x + PAD_X, inside.right() - PAD_X);
     let mut top = inside.y + PAD_Y;
 
     let y = app.baseline(top, 28.0, HEADING.bold());
     app.text(x, y, if tailnet { "FTP over Tailnet" } else { "FTP server" }, HEADING.bold(), palette::FG);
-    let w = app.width("Running", SMALL);
-    app.text(right - w, y, "Running", SMALL, palette::FG_MUTED);
-    top += 28 + 16;
-
-    let y = app.baseline(top, 18.0, SMALL);
-    app.text(x, y, "Address", SMALL, palette::FG_MUTED);
-    top += 18 + 2;
+    top += 28 + 12;
     let y = app.baseline(top, 24.0, BODY.bold());
     let address = app.truncate(&address, BODY.bold(), right - x);
     app.text(x, y, &address, BODY.bold(), palette::FG);
@@ -489,11 +482,6 @@ fn draw_dialog(app: &mut App) {
         let line = app.truncate(&line, META, right - x);
         app.text(x, y, &line, META, palette::FG);
     }
-    if tailnet {
-        top += 16;
-        let y = app.baseline(top, 21.0, META);
-        app.text(x, y, "Only devices on your tailnet can reach this address.", META, palette::FG_MUTED);
-    }
     hints(app, inside, &[("×", "Done")]);
     app.dirty = true;
 }
@@ -504,7 +492,8 @@ fn draw_stop(app: &mut App) {
         (f.stats.clients.load(Ordering::Acquire), f.stats.transfers.load(Ordering::Acquire))
     });
     let note = stop_note(clients, transfers);
-    let inside = panel(app, STOP_W, 2 + PAD_Y + 28 + 8 + 21 + PAD_Y + HINTS_H);
+    let note_h = if note.is_empty() { 0 } else { 8 + 21 };
+    let inside = panel(app, STOP_W, 2 + PAD_Y + 28 + note_h + PAD_Y + HINTS_H);
     let x = inside.x + PAD_X;
     let y = app.baseline(inside.y + PAD_Y, 28.0, HEADING.bold());
     let title = match running(app) {
@@ -512,17 +501,20 @@ fn draw_stop(app: &mut App) {
         _ => "Stop the FTP server?",
     };
     app.text(x, y, title, HEADING.bold(), palette::FG);
-    let y = app.baseline(inside.y + PAD_Y + 28 + 8, 21.0, META);
-    let note = app.truncate(&note, META, inside.w - 2 * PAD_X);
-    app.text(x, y, &note, META, palette::FG);
+    if !note.is_empty() {
+        let y = app.baseline(inside.y + PAD_Y + 28 + 8, 21.0, META);
+        let note = app.truncate(&note, META, inside.w - 2 * PAD_X);
+        app.text(x, y, &note, META, palette::FG);
+    }
     hints(app, inside, &[("×", "Stop"), ("○", "Keep running")]);
     app.dirty = true;
 }
 
-/// One line on who and what the stop cuts off.
+/// One line on who and what the stop cuts off, empty when nobody is
+/// connected.
 pub(super) fn stop_note(clients: usize, transfers: usize) -> String {
     let who = match clients {
-        0 => return "Nobody is connected.".into(),
+        0 => return String::new(),
         1 => "1 client disconnects".to_string(),
         n => format!("{n} clients disconnect"),
     };
@@ -711,7 +703,7 @@ mod tests {
 
     #[test]
     fn stop_note_counts() {
-        assert_eq!(stop_note(0, 0), "Nobody is connected.");
+        assert_eq!(stop_note(0, 0), "");
         assert_eq!(stop_note(1, 0), "1 client disconnects.");
         assert_eq!(stop_note(2, 1), "2 clients disconnect and 1 transfer stops.");
         assert_eq!(stop_note(3, 2), "3 clients disconnect and 2 transfers stop.");

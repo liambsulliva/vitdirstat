@@ -170,9 +170,9 @@ export async function fileopsSection(s: Suite, h: Hands, log: Log, seed: number)
   await s.step("○ cancels it", () => h.press("circle"), { ops: starts("Dest:Copy:") });
   // A finger: tap the first folder row, which opens it. The picker is a
   // 520 px modal centred on the screen. With five folder rows and no refusal
-  // line it is 426 px tall, so it starts at y 59 and its first folder row
-  // (under the heading, the device line and New folder here) runs from y 228
-  // to 268.
+  // line it is 422 px tall, so it starts at y 61 and its first folder row
+  // (under the heading, the device line and New folder here) runs from y 226
+  // to 266.
   await s.step("tapping a folder row opens it", () => h.tap(480, 248), {
     ops: v => starts("Dest:Copy:")(v) && (v ?? "").endsWith(":0"),
   });

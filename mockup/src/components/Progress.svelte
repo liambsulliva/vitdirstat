@@ -40,7 +40,7 @@
 		{#if conflict}
 			<Conflict overlay={conflict} />
 		{:else}
-			<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+			<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 				<p class="truncate text-heading font-bold tracking-[-0.02em]">{job.title}…</p>
 				{#if job.dest}<p class="truncate text-meta text-muted">To {job.dest}</p>{/if}
 			</div>

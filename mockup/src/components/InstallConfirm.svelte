@@ -27,7 +27,7 @@
 
 <Panel label="Install" width={520} isDismissable={overlay.stage.state !== 'running'}>
 	{#if overlay.stage.state === 'confirm'}
-		<div class="flex flex-col gap-4 px-6 py-5">
+		<div class="flex flex-col gap-4 px-6 py-4">
 			<div class="flex flex-col gap-0.5">
 				<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Install {info.title}</h2>
 				<p class="truncate text-small text-muted">{app.model.tree.path(overlay.target)}</p>
@@ -56,7 +56,7 @@
 			</button>
 		</p>
 	{:else if overlay.stage.state === 'running'}
-		<div class="flex flex-col gap-4 px-6 py-5">
+		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Installing {info.title}</h2>
 			<ModalProgress {share} line={app.jobFile()} />
 		</div>
@@ -66,7 +66,7 @@
 			</button>
 		</p>
 	{:else}
-		<div class="flex flex-col gap-1 px-6 py-5">
+		<div class="flex flex-col gap-1 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				{info.title} didn't install
 			</h2>

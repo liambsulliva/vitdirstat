@@ -14,6 +14,8 @@ pub(super) const MODAL_W: i32 = 520;
 /// The tallest a modal gets; a longer list scrolls inside it.
 pub(super) const MODAL_MAX_H: i32 = 496;
 const PAD: i32 = 24;
+/// Above a heading's title.
+const HEAD_TOP: i32 = 16;
 const LINE_H: i32 = 23;
 const SMALL_H: i32 = 18;
 const ROW_H: i32 = 40;
@@ -93,7 +95,7 @@ pub(super) enum Block {
 impl Block {
     fn height(&self) -> i32 {
         match self {
-            Block::Heading { line, .. } => 20 + 28 + line.as_ref().map_or(0, |_| 4 + LINE_H) + 12,
+            Block::Heading { line, .. } => HEAD_TOP + 28 + line.as_ref().map_or(0, |_| 4 + LINE_H) + 12,
             Block::Rule => 1,
             Block::Row(r) => match (&r.detail, r.tall) {
                 (Some(_), _) => 8 + 25 + SMALL_H + 8,
@@ -129,11 +131,11 @@ impl App {
             match b {
                 Block::Heading { title, line } => {
                     let t = self.truncate(title, HEADING.bold(), inner);
-                    let y = self.baseline(top + 20, 28.0, HEADING.bold());
+                    let y = self.baseline(top + HEAD_TOP, 28.0, HEADING.bold());
                     self.text(x, y, &t, HEADING.bold(), palette::FG);
                     if let Some(line) = line {
                         let l = self.truncate(line, META, inner);
-                        let y = self.baseline(top + 20 + 28 + 4, LINE_H as f32, META);
+                        let y = self.baseline(top + HEAD_TOP + 28 + 4, LINE_H as f32, META);
                         self.text(x, y, &l, META, palette::FG_MUTED);
                     }
                 }

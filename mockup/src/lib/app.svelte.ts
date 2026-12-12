@@ -2377,8 +2377,7 @@ class App {
 				key: 'ftpport',
 				kind: 'choice',
 				label: 'FTP port',
-				value: String(this.ftpPort),
-				hint: 'Used on Wi-Fi and on Tailnet'
+				value: String(this.ftpPort)
 			}
 		];
 		if (!this.sim.isPstv)

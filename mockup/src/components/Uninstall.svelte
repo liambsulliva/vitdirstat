@@ -33,7 +33,7 @@
 
 <Panel label="Uninstall" width={520} isDismissable={overlay.stage.state !== 'running'}>
 	{#if overlay.stage.state === 'confirm'}
-		<div class="flex shrink-0 flex-col gap-0.5 px-6 pt-5 pb-3">
+		<div class="flex shrink-0 flex-col gap-0.5 px-6 pt-4 pb-3">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Uninstall {overlay.name}</h2>
 		</div>
 		<ul class="no-scrollbar max-h-[220px] min-h-0 overflow-y-auto border-y border-line">
@@ -87,14 +87,14 @@
 			</p>
 		</div>
 	{:else if overlay.stage.state === 'running'}
-		<div class="flex flex-col gap-4 px-6 py-5">
+		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				Uninstalling {overlay.name}
 			</h2>
 			<ModalProgress share={overlay.share} line={step} />
 		</div>
 	{:else}
-		<div class="flex flex-col gap-1 px-6 py-5">
+		<div class="flex flex-col gap-1 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				{overlay.name} didn't uninstall
 			</h2>

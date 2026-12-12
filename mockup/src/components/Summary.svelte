@@ -27,7 +27,7 @@
 </script>
 
 <Panel label={overlay.title} width={520} isDismissable={!overlay.recovery}>
-	<div class="flex flex-col gap-1 px-6 pt-5 pb-3" aria-live="polite">
+	<div class="flex flex-col gap-1 px-6 pt-4 pb-3" aria-live="polite">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{overlay.title}</p>
 		{#if overlay.lead}<p class="truncate text-meta text-muted">{overlay.lead}</p>{/if}
 	</div>

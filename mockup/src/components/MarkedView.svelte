@@ -32,12 +32,7 @@
 		</span>
 	</div>
 	{#if rows.length === 0}
-		<div class="flex flex-col gap-2 px-6 py-6">
-			<p class="text-body">Nothing marked.</p>
-			<p class="max-w-[520px] text-meta text-muted">
-				Press □ on a tile or a row to mark it for deletion.
-			</p>
-		</div>
+		<p class="px-6 py-6 text-body">Nothing marked.</p>
 	{:else}
 		<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 			{#each rows as row, i (row.id)}

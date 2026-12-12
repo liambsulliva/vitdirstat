@@ -1328,10 +1328,12 @@ impl App {
         let size = self.truncate(&d.size, BODY, w);
         self.text(x, y, &size, BODY, palette::FG);
         top += 25 + 4;
-        let y = self.baseline(top, 22.5, META);
-        let category = self.truncate(&d.category, META, w);
-        self.text(x, y, &category, META, palette::FG_MUTED);
-        top += 23 + 4;
+        if !d.category.is_empty() {
+            let y = self.baseline(top, 22.5, META);
+            let category = self.truncate(&d.category, META, w);
+            self.text(x, y, &category, META, palette::FG_MUTED);
+            top += 23 + 4;
+        }
         if let Some((lead, rest)) = d.note {
             let spans = [Span { text: lead.to_string(), style: SMALL.bold() }, Span { text: rest, style: SMALL }];
             let lines = text::wrap(&mut Shapes(self.font.as_mut()), &spans, w);
@@ -1359,13 +1361,13 @@ impl App {
             TileKind::SmallFiles { count, bytes, .. } => Details {
                 name: format!("{count} small {}", if count == 1 { "file" } else { "files" }),
                 size: share(bytes),
-                category: "Too small to draw one by one".into(),
+                category: String::new(),
                 note: None,
             },
             TileKind::Node(id) if tree.node(id).kind == NodeKind::Unscanned => Details {
                 name: "Not scanned yet".into(),
                 size: share(tree.node(id).size),
-                category: "Shrinks as the scan reaches more files".into(),
+                category: String::new(),
                 note: None,
             },
             TileKind::Node(id) => {
@@ -1412,7 +1414,7 @@ impl App {
         let (title, caption) = if marked {
             ("Marked in Folders".to_string(), format!("{count}, {}", format::size(total)))
         } else {
-            (format!("Largest in {}", display_name(tree, self.view)), "Files and folders by size".to_string())
+            (format!("Largest in {}", display_name(tree, self.view)), String::new())
         };
         let caption_x = MAIN.w - MARGIN - self.width(&caption, META);
         self.text(caption_x, y, &caption, META, palette::FG_MUTED);
@@ -1422,14 +1424,6 @@ impl App {
             if marked {
                 let y = self.baseline(LIST_TOP + 24, 24.75, BODY);
                 self.text(MARGIN, y, "Nothing marked.", BODY, palette::FG);
-                let help = "Press □ on a tile or a row to mark it for deletion.";
-                let spans = [Span { text: help.into(), style: META }];
-                let lines = text::wrap(&mut Shapes(self.font.as_mut()), &spans, 520);
-                for (i, line) in lines.iter().enumerate() {
-                    let y = self.baseline(LIST_TOP + 24 + 25 + 8 + i as i32 * 23, 22.5, META);
-                    let line: String = line.iter().map(|s| s.text.as_str()).collect();
-                    self.text(MARGIN, y, &line, META, palette::FG_MUTED);
-                }
             } else {
                 let y = self.baseline(LIST_TOP + 16, 22.5, META);
                 self.text(MARGIN, y, "Nothing here yet.", META, palette::FG_MUTED);

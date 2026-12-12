@@ -29,7 +29,7 @@
 
 <Panel label="Extract here" width={520} isDismissable={overlay.stage.state !== 'running'}>
 	{#if overlay.stage.state === 'confirm'}
-		<div class="flex flex-col gap-4 px-6 py-5">
+		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				Extract {tree.name[target]}
 			</h2>
@@ -67,7 +67,7 @@
 			</button>
 		</p>
 	{:else if overlay.stage.state === 'running'}
-		<div class="flex flex-col gap-4 px-6 py-5">
+		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				Extracting {tree.name[target]}
 			</h2>
@@ -83,7 +83,7 @@
 			</button>
 		</p>
 	{:else}
-		<div class="flex flex-col gap-1 px-6 py-5">
+		<div class="flex flex-col gap-1 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				{tree.name[target]} didn't extract
 			</h2>

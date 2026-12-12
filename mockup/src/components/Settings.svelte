@@ -31,15 +31,14 @@
 </script>
 
 <Panel label="Settings" isFull>
-	<div class="flex h-[64px] shrink-0 items-end justify-between border-b border-line px-6 pb-3">
+	<div class="flex h-[48px] shrink-0 items-end border-b border-line px-6 pb-3">
 		<h2 class="text-title leading-none font-bold tracking-[-0.03em]">Settings</h2>
-		<p class="text-meta text-muted">Saved to ux0:data/VitDirStat/settings.toml</p>
 	</div>
 	<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-2">
 		{#each rows as row, i (row.key)}
 			<li bind:this={items[i]}>
 				{#if row.kind === 'heading'}
-					<h3 class="px-6 pt-5 pb-1 text-meta font-bold">{row.label}</h3>
+					<h3 class="px-6 pt-4 pb-1 text-meta font-bold">{row.label}</h3>
 				{:else}
 					<div
 						class="flex h-[44px] items-center gap-4 px-6 {overlay.index === i
@@ -67,9 +66,6 @@
 								}}
 							>
 								{row.label}
-								{#if row.kind === 'category'}<span class="text-small text-muted">
-										Press × to rename
-									</span>{/if}
 								{#if row.hint}<span class="text-small text-muted">{row.hint}</span>{/if}
 								{#if row.kind === 'rule'}<span class="text-small text-muted">
 										{row.key.slice(5)}

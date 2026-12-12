@@ -14,7 +14,7 @@
 </script>
 
 <Panel label={title ?? 'Locked'} width={520}>
-	<div class="flex flex-col gap-3 px-6 py-5">
+	<div class="flex flex-col gap-3 px-6 py-4">
 		{#if note && target !== undefined}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{app.tree().name[target]} is locked</h2>
 			<p class="text-body leading-snug"><span class="font-bold">{note.lead}</span> {note.text}</p>

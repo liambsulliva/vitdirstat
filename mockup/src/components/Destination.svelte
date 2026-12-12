@@ -38,7 +38,7 @@
 </script>
 
 <Panel label="{verb} to" width={520}>
-	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+	<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{verb} {what} to</p>
 		<p class="truncate text-meta text-muted">{path}</p>
 	</div>
@@ -78,12 +78,6 @@
 						</span>{/if}
 				</button>
 			</li>
-		{:else}
-			{#if overlay.newFolder !== null}
-				<li class="border-t border-line px-6 py-2 text-meta text-muted">
-					New. VitDirStat makes it when the {verb.toLowerCase()} starts.
-				</li>
-			{/if}
 		{/each}
 	</ul>
 	<div

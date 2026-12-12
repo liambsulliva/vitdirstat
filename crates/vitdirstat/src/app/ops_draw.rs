@@ -17,7 +17,7 @@ const TITLE: Style = Style::new(28);
 const W: i32 = SCREEN_W as i32;
 const H: i32 = SCREEN_H as i32;
 const PAD: i32 = 24;
-const TITLE_H: i32 = 64;
+const TITLE_H: i32 = 48;
 /// Folder rows the picker shows at once, as the mockup's 200 px list.
 const DEST_ROWS: usize = 5;
 /// Rows the delete confirm and the summary show before they scroll.
@@ -83,7 +83,7 @@ impl App {
         let block = self.dest_block(d);
         let path = Self::dest_path(d);
         let space = d.devices[d.device].clone();
-        let (device, devices, index, folders, new_folder, op) = (d.device, d.devices.len(), d.index, d.folders.clone(), d.new_folder.clone(), d.op);
+        let (device, devices, index, folders, op) = (d.device, d.devices.len(), d.index, d.folders.clone(), d.op);
         let sources: Vec<String> = d.sources.iter().map(|(s, _)| s.clone()).collect();
         let locked = space.device == "ur0";
         let room = if locked {
@@ -122,10 +122,6 @@ impl App {
             };
             row_blocks.push((blocks.len(), r));
             blocks.push(Block::Row(spec));
-        }
-        if folders.is_empty() && new_folder.is_some() {
-            blocks.push(Block::Rule);
-            blocks.push(Block::Note { text: format!("VitDirStat makes it when the {} starts.", verb.to_lowercase()), bold: false, muted: true });
         }
         let action = rows;
         let action_block = blocks.len();
@@ -248,15 +244,13 @@ impl App {
         let Some(c) = self.ops.job.as_ref().and_then(|j| j.conflict.clone()) else { return };
         let index = self.ops.conflict_index;
         let for_all = self.ops.conflict_for_all;
-        let replace = c.replace_block.clone().unwrap_or_else(|| {
-            if c.there.is_dir { "Deletes the folder there and everything in it first.".into() } else { "Deletes the file there, then writes this one.".into() }
-        });
-        let options = [("Replace", replace), ("Keep both", format!("Saves this one as {}.", c.both)), ("Skip", "Leaves the one there and moves on.".into())];
+        let replace = c.replace_block.clone().or_else(|| c.there.is_dir.then(|| "Deletes the folder there and everything in it first.".into()));
+        let options = [("Replace", replace), ("Keep both", Some(format!("Saves this one as {}.", c.both))), ("Skip", None)];
         let line = format!("The one in {} is {}, and this one is {}.", c.dest, format::size(c.there.bytes), format::size(c.this.bytes));
         let mut blocks = vec![Block::Heading { title: format!("{} is already there", c.name), line: Some(line) }];
         for (i, (label, detail)) in options.iter().enumerate() {
             let off = i == 0 && c.replace_block.is_some();
-            blocks.push(Block::Row(RowSpec { rule: true, focused: i == index, muted: off, detail: Some(detail.clone()), ..RowSpec::new(*label) }));
+            blocks.push(Block::Row(RowSpec { rule: true, focused: i == index, muted: off, detail: detail.clone(), ..RowSpec::new(*label) }));
         }
         let all = blocks.len();
         blocks.push(Block::Row(RowSpec {
@@ -323,25 +317,18 @@ impl App {
         let full = Rect::new(0, 0, W, H);
         self.panel = Some(full);
         self.fill(full, palette::BG);
-        let caption = "ur0 stays read-only";
-        let cap_w = self.width(caption, META);
-        let y = TITLE_H - 14;
-        self.text(W - PAD - cap_w, y, caption, META, palette::FG_MUTED);
+        let y = self.baseline(TITLE_H - 12 - 28, 28.0, TITLE.bold());
         self.text(PAD, y, "Turn on Expert mode", TITLE.bold(), palette::FG);
         self.fill(Rect::new(0, TITLE_H - 1, W, 1), palette::BORDER);
         let w = 720.min(W - 2 * PAD);
-        let mut top = TITLE_H + 20;
-        top = self.para(PAD, top, w, "Expert mode lets you move, rename, delete and replace what VitDirStat locks, such as ux0:tai, id.dat, licence files and app folders.", palette::FG, 4) + 12;
-        top = self.para(
+        self.para(
             PAD,
-            top,
+            TITLE_H + 16,
             w,
-            "Those items then show a caution line instead of a lock. A wrong change can stop your plugins from loading, make games ask for a licence, or leave bubbles on the home screen that don't open. There is no undo.",
-            palette::FG_MUTED,
+            "Expert mode lets you move, rename and delete what VitDirStat locks, such as ux0:tai, id.dat, licences and app folders. A wrong change can stop plugins loading, make games ask for a licence or break bubbles on the home screen, and there's no undo.",
+            palette::FG,
             5,
-        ) + 12;
-        let y_ = self.baseline(top, 22.5, META);
-        self.text(PAD, y_, "Turn it off again in Settings.", META, palette::FG_MUTED);
+        );
         let bar = Rect::new(PAD, H - 12 - 22 - 8 - 56, W - 2 * PAD, 56);
         let keep = Rect::new(PAD, bar.y - 8 - 48, W - 2 * PAD, 48);
         self.fill(Rect::new(0, keep.y - 12, W, 1), palette::BORDER);
@@ -363,7 +350,7 @@ impl App {
         let sy = self.baseline(bar.y, bar.h as f32, META);
         self.text_on(bar.right() - 20 - sw, sy, &seconds, META, palette::FG_MUTED, ground(bar.right() - 20 - sw));
         self.ops.hits.push((bar, Hit::Hold));
-        let _ = self.hints(PAD, H - 14, &[("↓", "Go to the hold bar"), ("×", "OK"), ("○", "Cancel")]);
+        let _ = self.hints(PAD, H - 14, &[("↑ ↓", "Choose"), ("×", "OK"), ("○", "Cancel")]);
     }
 
     /// Wrapped body text from `top`, at most `max_lines` lines. Returns

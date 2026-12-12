@@ -348,7 +348,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 
 - Started from the Start menu's Connect group with "Start FTP server". The row shows the sign-in mode at its right edge ("PIN" or "Open, no PIN"), or "Wi-Fi off".
 - Starting it opens a small dialog with the address and the PIN, one digit per box. The boxes have a 1 px border in the divider colour (`--border`, the mockup's `border-line`) with square corners; the Vita port uses the same palette entry. × closes the dialog and the server keeps running in the background while the rest of the app works as usual.
-- While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" with one line on how many clients disconnect and how many transfers stop. × stops it; ○ keeps it running. The toast after a stop says to rescan when files changed.
+- While it runs, the menu item reads "Stop FTP server". Selecting it asks "Stop the FTP server?" with one line on how many clients disconnect and how many transfers stop, and no line when nobody is connected. × stops it; ○ keeps it running. The toast after a stop says to rescan when files changed.
 - With Wi-Fi off, the dialog reads "Connect to Wi-Fi first" and nothing starts. If the port is taken, it reads "Port 2121 is busy". In open mode the dialog shows a warning box in place of the PIN.
 - A random 6-digit PIN from `sceKernelGetRandomNumber`, new each session, is the password, with any username. Each wrong PIN waits a second, and the fifth on one connection drops it. Wrong PINs also count across connections: every fifth one locks sign-in for everyone, even with the right PIN, for 30 s, then 60 s, doubling up to 15 minutes. If the system's random numbers fail, FTP doesn't start. Open mode (no PIN, like VitaShell) is a setting.
 - Settings has three rows under Connections: FTP sign-in (PIN or open), FTP port (2121, 2122 or 21; 1337 stays free for VitaCompanion) and ur0 over FTP (Hidden by default, or Read-only). They apply the next time FTP starts.
@@ -370,7 +370,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
   - "Port 21 can't go over Tailnet.": the daemon only forwards ports from 1024 up.
 - Either start row reads "Wait for FTP to start." while a start is under way. The server starts on its own thread, so the dialog opens at once and reads "Starting…" until the address and PIN are ready.
 - Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
-- The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name) and the line "Only devices on your tailnet can reach this address." The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
+- The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name). The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
 - The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.
 - One watch thread does every network and daemon call: Wi-Fi state, `/node`, and keeping the forward. Starting runs on its own thread and stopping sends its `DELETE` from another, so the frame never waits on the daemon.
 - While the session runs, the watch thread checks `GET /forward` and posts the forward again when it's missing or listed as `failed`, as after a daemon restart. If the session stopped while that post was in flight, it removes the forward again.
@@ -434,7 +434,7 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 
 ## Settings
 
-The Settings screen fills the screen, as in the mockup: a title bar that names `ux0:data/VitDirStat/settings.toml`, rows under section headings, and a bar of button hints. ↑ and ↓ move, ← and → change the value, × steps it forward and ○ closes. A tap selects a row; a second tap, or a tap on its value, changes it.
+The Settings screen fills the screen, as in the mockup: a 48 px title bar, rows under section headings, and a bar of button hints. ↑ and ↓ move, ← and → change the value, × steps it forward and ○ closes. A tap selects a row; a second tap, or a tap on its value, changes it.
 
 - Each feature registers its own rows (`settings.rs`, `Settings::register`): a key, a section, a label, an optional hint, and choices with the default first. A row can ask its owner to confirm a change first, as Expert mode does.
 - The file holds one `key = "value"` line per setting. Lines the app doesn't know stay as they are, and a value that isn't one of the row's choices reads as the default.
@@ -469,6 +469,8 @@ Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded car
 - Hierarchy comes from size and weight, not caps or tracking. Text is flush left and ragged right; sizes and dates hang at the right edge.
 - 1px hairlines in the border colour. Square corners on tiles and panels.
 - Spacing scale 4, 8, 12, 16, 24, 32, 48 px. 24 px outer margins. Touch targets at least 44 px.
+- Panels are as tall as what they hold: a modal's heading starts 16 px below its top edge, and a full-screen title bar (Settings, Expert mode) is 48 px, the same as the header.
+- Copy carries only what the screen can't show: labels, values, warnings before a destructive step, and how to recover from a failure. No captions that restate a label, no helper lines under empty lists, and no line that explains a choice whose label already says it (Skip in a name conflict, Replace for a single file).
 - Type scale at 960×544: display 40, title 28, heading 22, body 18, meta 15, small 13.
 - Motion: 150 ms for selection, 200 ms for zoom, eased `cubic-bezier(0.22, 1, 0.36, 1)`. A setting turns motion off.
 

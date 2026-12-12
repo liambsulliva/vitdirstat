@@ -45,7 +45,7 @@
 </script>
 
 <Panel label={title} width={520}>
-	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+	<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{title}</p>
 		<p class="truncate text-meta text-muted">{where}</p>
 	</div>

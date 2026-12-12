@@ -16,7 +16,7 @@
 	const isLockedThere = $derived(
 		!!item && !replaceBlock && app.isExpertMode && app.sourceNote(item.conflict).level !== 'caution'
 	);
-	const options = $derived.by((): { id: ConflictChoice; label: string; detail: string }[] => {
+	const options = $derived.by((): { id: ConflictChoice; label: string; detail?: string }[] => {
 		if (!item) return [];
 		const isDir = tree.isDir[item.conflict];
 		const both = keepBothName(item.name, app.liveNames(tree.parent[item.conflict]));
@@ -24,14 +24,12 @@
 			{
 				id: 'replace',
 				label: 'Replace',
-				detail: replaceBlock
-					? replaceBlock
-					: isDir
-						? 'Deletes the folder there and everything in it first.'
-						: 'Deletes the file there, then writes this one.'
+				detail:
+					replaceBlock ??
+					(isDir ? 'Deletes the folder there and everything in it first.' : undefined)
 			},
 			{ id: 'both', label: 'Keep both', detail: `Saves this one as ${both}.` },
-			{ id: 'skip', label: 'Skip', detail: 'Leaves the one there and moves on.' }
+			{ id: 'skip', label: 'Skip' }
 		];
 	});
 
@@ -58,7 +56,7 @@
 
 <!-- Shown inside the progress modal while the job waits on a conflict. -->
 {#if item && job}
-	<div class="flex flex-col gap-1 px-6 pt-5 pb-3">
+	<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{item.name} is already there</p>
 		<p class="truncate text-meta text-muted">
 			The one in {job.dest} is {describe(item.conflict)[0][1]}, and this one is {describe(
@@ -82,7 +80,9 @@
 					}}
 				>
 					<span class="text-body {isOff ? 'text-muted' : ''}">{option.label}</span>
-					<span class="truncate text-small text-muted">{option.detail}</span>
+					{#if option.detail}
+						<span class="truncate text-small text-muted">{option.detail}</span>
+					{/if}
 					{#if option.id === 'replace' && isLockedThere}
 						<span class="text-small">{app.sourceNote(item.conflict).text}</span>
 					{/if}
