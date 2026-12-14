@@ -944,25 +944,32 @@ pub(crate) mod tests {
     /// Reads "folders" of ux0 one at a time, each under `lock::hold`, until
     /// USB mode takes the device; returns how many it read.
     fn scanner(scanning: Arc<AtomicBool>) -> std::thread::JoinHandle<u32> {
-        scanner_after(scanning, Duration::ZERO)
+        let (scan, first) = scanner_after(scanning, Duration::ZERO);
+        first.recv().expect("the scanner must read a folder");
+        scan
     }
 
     /// The same, with the thread's first folder `delay` after the scan is
     /// marked as running, as when a rescan swaps in an empty tree on one
     /// frame and its thread starts after.
-    fn scanner_after(scanning: Arc<AtomicBool>, delay: Duration) -> std::thread::JoinHandle<u32> {
+    fn scanner_after(scanning: Arc<AtomicBool>, delay: Duration) -> (std::thread::JoinHandle<u32>, std::sync::mpsc::Receiver<()>) {
+        let (ready, first) = std::sync::mpsc::channel();
         scanning.store(true, Ordering::Release);
-        std::thread::spawn(move || {
+        let scan = std::thread::spawn(move || {
             std::thread::sleep(delay);
             let mut folders = 0;
             while let Ok(held) = lock::hold(&format!("ux0:app/folder{folders}")) {
                 std::thread::sleep(Duration::from_millis(1));
                 drop(held);
                 folders += 1;
+                if folders == 1 {
+                    ready.send(()).unwrap();
+                }
             }
             scanning.store(false, Ordering::Release);
             folders
-        })
+        });
+        (scan, first)
     }
 
     #[test]
@@ -970,7 +977,6 @@ pub(crate) mod tests {
         let _s = serial();
         let scanning = Arc::new(AtomicBool::new(false));
         let scan = scanner(Arc::clone(&scanning));
-        std::thread::sleep(Duration::from_millis(20));
         assert!(!scan.is_finished(), "the scan still runs when USB mode starts");
         let shared = Arc::new(Shared::default());
         let fake = Fake { connect_after: Some(1), stop_after: Some(3), shared: Some(Arc::clone(&shared)), ..Default::default() };
@@ -991,7 +997,7 @@ pub(crate) mod tests {
         let scanning = Arc::new(AtomicBool::new(false));
         // The thread reaches its first folder only after USB mode has
         // claimed the device, so that first hold fails and the scan stops.
-        let scan = scanner_after(Arc::clone(&scanning), Duration::from_millis(60));
+        let (scan, _first) = scanner_after(Arc::clone(&scanning), Duration::from_millis(60));
         let shared = Arc::new(Shared::default());
         let fake = Fake { connect_after: Some(1), stop_after: Some(60), shared: Some(Arc::clone(&shared)), ..Default::default() };
         let mut live = Live { fake, scanning: Arc::clone(&scanning) };
