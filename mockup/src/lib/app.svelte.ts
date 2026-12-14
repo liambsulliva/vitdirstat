@@ -2139,13 +2139,7 @@ class App {
 						: 'PIN'
 		});
 		if (!this.sim.isPstv) {
-			const isUsbOn = !!this.usb && this.usb.state !== 'failed';
-			global.push({
-				id: 'usb',
-				label: isUsbOn ? 'Stop USB mode' : 'Start USB mode',
-				group: 'Connect',
-				detail: isUsbOn ? this.usb!.device : this.usbDevice
-			});
+			global.push({ id: 'usb', label: 'Start USB mode', group: 'Connect', isDisabled: true });
 		}
 		if (this.sim.tailnet !== 'none') {
 			const block = ftpVia === 'tailnet' ? null : this.tailnetBlock();
@@ -2255,8 +2249,7 @@ class App {
 				this.openFtp('tailnet');
 				break;
 			case 'usb':
-				this.toggleUsb();
-				break;
+				return;
 			case 'reclassify':
 				this.openOverlay({ kind: 'reclassify', index: 0, target: id });
 				break;
@@ -2380,8 +2373,6 @@ class App {
 				value: String(this.ftpPort)
 			}
 		];
-		if (!this.sim.isPstv)
-			rows.push({ key: 'usbdevice', kind: 'choice', label: 'USB exposes', value: this.usbDevice });
 		rows.push({ key: 'h-categories', kind: 'heading', label: 'Categories', value: '' });
 		CATEGORIES.forEach((c, ci) =>
 			rows.push({

@@ -581,6 +581,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         toast_at = Some(Instant::now());
                         needs_layout = true;
                     }
+                    #[cfg(not(any(feature = "usb-real", feature = "usb-stub")))]
+                    Action::UsbStart => {}
+                    #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
                     Action::UsbStart => {
                         let scanned: Vec<Arc<Device>> = devices.to_vec();
                         usb.start(&app.usb_exposes(), move |name| scanned.iter().any(|d| d.label() == name && !lock(&d.scan).done));

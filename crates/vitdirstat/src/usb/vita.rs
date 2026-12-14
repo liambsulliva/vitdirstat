@@ -6,42 +6,47 @@
 //! the device tests never load the module, touch the USB driver or unmount
 //! anything.
 
-#[cfg(all(feature = "usb-stub", feature = "usb-probe"))]
-compile_error!("usb-probe needs the real backend; build it without usb-stub");
+#[cfg(all(feature = "usb-stub", feature = "usb-real"))]
+compile_error!("build usb-real and usb-probe without usb-stub");
 
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 use std::ffi::CString;
-#[cfg(not(feature = "usb-stub"))]
+#[cfg(feature = "usb-real")]
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::Arc;
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 use std::thread::{self, JoinHandle};
-#[cfg(not(feature = "usb-stub"))]
+#[cfg(feature = "usb-real")]
 use std::time::Duration;
 
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 use vitasdk_sys as sce;
 
-use super::devices;
-#[cfg(not(feature = "usb-stub"))]
-use super::devices::Exposable;
-#[cfg(not(feature = "usb-stub"))]
-use super::backing::{self, Mount, Refusal};
-#[cfg(not(feature = "usb-stub"))]
-use super::bridge::{self, Bridge};
-#[cfg(not(feature = "usb-stub"))]
-use super::retry;
-#[cfg(not(feature = "usb-stub"))]
-use super::session::{Backend, Failure};
-use super::session::{self, Ending, Shared, View};
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
+use super::{devices, session};
+#[cfg(feature = "usb-real")]
+use super::{
+    backing::{self, Mount, Refusal},
+    bridge::{self, Bridge},
+    devices::Exposable,
+    retry,
+    session::{Backend, Failure},
+};
+use super::session::{Ending, Shared, View};
 use super::firmware;
 #[cfg(feature = "usb-stub")]
 use super::stub;
 use crate::log::log;
 
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 const TAILNET_DAEMON: &str = "TVIT00013";
 
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
 
+#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 fn tailnet_running() -> bool {
     let mut pid: sce::SceUID = 0;
     let name = c(TAILNET_DAEMON);
@@ -51,7 +56,7 @@ fn tailnet_running() -> bool {
 
 /// The real backend. Stub builds leave it out, so they can't load the
 /// module or reach the USB driver.
-#[cfg(not(feature = "usb-stub"))]
+#[cfg(feature = "usb-real")]
 mod real {
     use super::*;
 
@@ -584,6 +589,7 @@ mod real {
 /// The frontend's handle on USB mode.
 pub struct Control {
     shared: Arc<Shared>,
+    #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
     thread: Option<JoinHandle<()>>,
     /// Whether this console gets USB mode at all.
     pub supported: bool,
@@ -607,19 +613,27 @@ impl Control {
                 ", stub backend"
             } else if cfg!(feature = "usb-probe") {
                 ", probe build"
+            } else if !cfg!(feature = "usb-real") {
+                ", disabled"
             } else {
                 ""
             }
         );
-        #[cfg(not(feature = "usb-stub"))]
+        #[cfg(feature = "usb-real")]
         if supported {
             real::unlock_at_launch();
         }
-        Control { shared: Arc::new(Shared::default()), thread: None, supported }
+        Control {
+            shared: Arc::new(Shared::default()),
+            #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
+            thread: None,
+            supported,
+        }
     }
 
     /// Starts a session on `device` (the "USB exposes" setting) on its own
     /// thread. `scan_running` says whether the app still scans a device.
+    #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
     pub fn start(&mut self, device: &str, scan_running: impl FnMut(&str) -> bool + Send + 'static) {
         if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
@@ -640,7 +654,7 @@ impl Control {
             log!("usb: start on {device}");
             #[cfg(feature = "usb-stub")]
             let mut b = stub::Stub::new(stub::next_outcome(), scan_running, tailnet_running);
-            #[cfg(not(feature = "usb-stub"))]
+            #[cfg(feature = "usb-real")]
             let mut b = real::Real {
                 scan_running: Box::new(scan_running),
                 device: exposable,
@@ -675,7 +689,7 @@ impl Control {
         self.shared.view()
     }
 
-    pub fn take_ending(&self) -> Option<Ending> {
+    pub fn take_ending(&mut self) -> Option<Ending> {
         self.shared.take_ending()
     }
 

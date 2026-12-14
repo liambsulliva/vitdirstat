@@ -4,7 +4,7 @@
 
 A disk usage analyzer for the PS Vita that draws your storage as a block treemap, in the tradition of WinDirStat and GrandPerspective. Written in Rust.
 
-Work in progress. The design is in [docs/spec.md](docs/spec.md) and the research behind it in [docs/research.md](docs/research.md).
+[Download the latest VPK](https://github.com/liambsulliva/vitdirstat/releases/latest).
 
 ## What it does
 
@@ -15,8 +15,19 @@ Work in progress. The design is in [docs/spec.md](docs/spec.md) and the research
 - Opens the last scan straight away and rescans when you ask.
 - Exports a report of every device to `ux0:data/VitDirStat/reports/` as Markdown and CSV.
 - Works with buttons and touch, and tells you why a locked file can't be deleted.
+- Copies, moves, renames and deletes files and folders.
+- Shows text, images and `param.sfo` details, plays audio and lets you inspect files in hex.
+- Extracts ZIP, 7z, RAR and tar archives.
+- Installs apps from VPKs and unpacked folders. You can choose which files to keep when you uninstall an app.
+- Runs an FTP server over Wi-Fi or through the Tailnet Daemon.
+
+## Roadmap
+
+- USB mode will let a computer mount the Vita as a drive. For now, "Start USB mode" is greyed out.
 
 ## Layout
+
+See the [design](docs/spec.md) and [research](docs/research.md).
 
 - `crates/vitdirstat-core`: layout, rules and parsing in plain Rust, tested on the host.
 - `crates/vitdirstat`: the Vita app.

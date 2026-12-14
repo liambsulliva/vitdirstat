@@ -380,6 +380,8 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 
 ### USB
 
+Release builds show "Start USB mode" in grey on supported Vitas. Buttons and touch leave it inactive. Settings omits "USB exposes". The VPK includes neither the kernel module nor its bridge. USB remains on the roadmap. The behaviour below applies to development builds with `usb-real`, `usb-probe` or `usb-stub`.
+
 - USB mass storage needs a small kernel module that patches Sony's USB storage driver. VitDirStat writes its own, in C, under its own licence: `vdsusb` in `kmod/`. It zeroes the check in `SceUsbstorVStorDriver` that only accepts images under `ux0:/umass/` (segment 0, offset 0x1738, 0x6E bytes of Thumb code that compare the path one character at a time), so the driver accepts an `sdstor0:` block device as its image. It patches nothing unless that code still compares against `ux0:/umass/`, and stopping the module restores it. The app's `build.rs` builds it with VitaSDK's CMake, from an empty folder each time, and the app embeds it in `eboot.bin`. Only a real (non-stub) build carries it. USB mode writes it to `ux0:data/VitDirStat/module/vdsusb.skprx` just before loading it, so the VPK itself has no extra file.
 - USB is read-write or nothing; there is no read-only stage. The device it exposes is a setting ("USB exposes"), shown next to the menu item. Until the Settings screen exists, it is ux0. The choices are ux0, uma0, imc0 and grw0.
 - Which card to hand over comes from the kernel's own mount table, never from a fixed list, because storage plugins move mounts between cards (an SD card adapter in the game-card slot as ux0, with the memory card as uma0). `vdsusb`'s syscall `vdsusbListMounts` copies out every mount's ID, name and block devices (SceIofilemgr's `vfsGetMntList` and `vfsGetMntInfo`). The app reaches it, and the module's other syscalls, only through the table that `vdsbridge.suprx` fills once it is loaded after `vdsusb`; the app imports none of them, since imports are resolved at launch, before the module exists. The app decides (`usb::backing`), right after the module loads and while the device is still mounted:
@@ -450,7 +452,7 @@ The Settings screen fills the screen, as in the mockup: a 48 px title bar, rows 
 - Clear cache.
 - Expert mode: Locked becomes Caution, behind a deliberate confirm. ur0 stays read-only.
 - FTP sign-in (PIN or open), FTP port (2121, 2122 or 21) and ur0 over FTP (hidden or read-only).
-- Which device USB exposes.
+- Which device USB exposes, in USB development builds only.
 
 ## Visual design
 
@@ -487,17 +489,17 @@ Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded car
 
 ## Milestones
 
-Each 0.x tag publishes a GitHub pre-release. 1.0 is the first full release.
+Every version tag publishes a full GitHub release. The tag must match the workspace version with a leading `v`. GitHub uses the notes in `docs/releases/<tag>.md` and attaches the VPK and its SHA-256 checksum.
 
 | Milestone | Scope |
 |---|---|
 | 0.1 Scan and treemap | Device list and free space, scanner, cache, Folders tab with Map and Largest, D-pad and touch navigation, export. Read-only. |
 | 0.2 Library and rules | Rules engine and default rules, categories and legend highlight, Show only, Library tab, ownership pass, settings. |
 | 0.3 Delete | Protection levels, lock explanations, Marked view, delete flow, hatched freed space, cache updates. |
-| 0.4 Uninstall | Promoter-based uninstall with checklist and leftover report, after the hardware test. Tag 1.0 once it passes on hardware. |
+| 0.4 Uninstall | Promoter-based uninstall with a checklist and leftover report. |
 | Wasm mockup | Compile `vitdirstat-core` to WebAssembly and drive the mockup's layout and classification from it. |
 
-After 0.4, VitaShell parity lands in the order under "File management and connections": file operations, FTP, Tailnet, archives and installs, viewers, then USB.
+Version 1.0 ships file operations, FTP, Tailnet, archive extraction, app installs and viewers. USB mode stays on the roadmap until it passes the hardware checks above.
 
 ## Open questions for hardware
 

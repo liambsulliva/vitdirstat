@@ -28,6 +28,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check for release notes
+        run: test -s "docs/releases/$GITHUB_REF_NAME.md"
+
   vpk:
     name: VPK
     needs: check
@@ -42,20 +45,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
         with:
           name: vitdirstat-${{ github.ref_name }}
           path: dist/
 
-      # Every 0.x tag is a pre-release, and so is any tag with a suffix
-      # such as v1.0.0-rc1. Full releases start at v1.0.0.
       - name: Publish the release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: VitDirStat ${{ github.ref_name }}
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
-          generate_release_notes: true
+          prerelease: false
+          body_path: docs/releases/${{ github.ref_name }}.md
           fail_on_unmatched_files: true
           files: |
             dist/vitdirstat-${{ github.ref_name }}.vpk

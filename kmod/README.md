@@ -17,7 +17,7 @@ Build it with VitaSDK:
 cmake -S kmod -B kmod/build && cmake --build kmod/build
 ```
 
-The app's `build.rs` does this for every Vita build, from an empty folder each time. Real (non-stub) builds embed `vdsusb.skprx` and `vdsbridge.suprx` in `eboot.bin`, and USB mode writes them to `ux0:data/VitDirStat/module/` just before loading them. The app links no stub of either; only the bridge links `libvdsusb_stub.a`.
+The app's `build.rs` builds both modules in an empty folder for `usb-real` and `usb-probe` only. Those builds embed `vdsusb.skprx` and `vdsbridge.suprx` in `eboot.bin`, and USB mode writes them to `ux0:data/VitDirStat/module/` just before loading them. The app links no stub of either; only the bridge links `libvdsusb_stub.a`.
 
 ## Real USB runbook
 
@@ -26,7 +26,7 @@ This is the one device session that loads the real module and gives ux0 to a com
 ### Before
 
 - Build both VPKs on the Mac from the same commit:
-  - real: `cargo vita build vpk --release -p vitdirstat`, copied to `t5.vpk`
+  - real: `cargo vita build vpk --release -p vitdirstat --features usb-real`, copied to `t5.vpk`
   - probe: `cargo vita build vpk --release -p vitdirstat --features usb-probe`, copied to `t5-probe.vpk`
 - Each VPK lists 6 files with `unzip -l`. The module is inside `eboot.bin`, not a file of its own.
 - The Vita is charged, on the home screen, and connected to the computer by USB. USB mode closes other apps and the Tailnet Daemon.

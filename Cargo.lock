@@ -747,7 +747,7 @@ checksum = "665d8a491ad572e0ebc103846c4a51e66b641c942391b7241f91c413a3a301a9"
 
 [[package]]
 name = "vitdirstat"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lzma-rust2",
  "sdl2",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "vitdirstat-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bzip2",
  "flate2",

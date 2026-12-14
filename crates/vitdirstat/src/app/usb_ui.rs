@@ -32,7 +32,9 @@ const EXPOSES: Row = Row {
 
 /// Adds the USB row to Settings.
 pub fn register(settings: &mut Settings) {
-    settings.register(EXPOSES);
+    if cfg!(any(feature = "usb-real", feature = "usb-stub")) {
+        settings.register(EXPOSES);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub(super) struct UsbUi {
     pub(super) panel: Option<Panel>,
     /// Whether this console gets USB mode.
     supported: bool,
+    pub(super) enabled: bool,
     footer: Option<Rect>,
     buttons: Vec<(Rect, Button)>,
     /// A usb-stub build: nothing reaches a computer, and the popup and the
@@ -70,6 +73,7 @@ impl App {
     /// Whether the Start menu offers USB mode.
     pub fn set_usb_support(&mut self, supported: bool) {
         self.usb.supported = supported;
+        self.usb.enabled = supported && cfg!(any(feature = "usb-real", feature = "usb-stub"));
         self.usb.test_build = cfg!(feature = "usb-stub");
     }
 
@@ -134,6 +138,9 @@ impl App {
 
     /// × on the Start menu's USB row: start the mode, or ask before stopping it.
     pub(super) fn toggle_usb(&mut self) {
+        if !self.usb.enabled {
+            return;
+        }
         if self.usb.is_on() {
             self.usb.panel = Some(Panel::StopConfirm);
         } else {
@@ -323,6 +330,8 @@ mod tests {
         let mut app = App::new(&tree, Box::new(NoFont));
         app.set_tabs(vec!["ux0".into(), "uma0".into(), "All".into()], 0);
         app.set_usb_support(supported);
+        app.usb.enabled = supported;
+        app.settings.register(EXPOSES);
         (app, tree)
     }
 

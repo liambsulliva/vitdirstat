@@ -38,8 +38,8 @@ jobs:
       - name: Build the core for wasm32
         run: cargo build -p vitdirstat-core --target wasm32-unknown-unknown
 
-      - name: Build the app for the host
-        run: cargo build -p vitdirstat
+      - name: Test the app on the host
+        run: cargo test -p vitdirstat
 
   vpk:
     name: VPK

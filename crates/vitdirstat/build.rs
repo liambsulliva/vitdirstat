@@ -10,6 +10,9 @@ fn main() {
         println!("cargo::rustc-link-arg=-Wl,--defsym,__sce_headroom=0x1000");
         let sdk = std::env::var("VITASDK").expect("VITASDK must point to VitaSDK");
         println!("cargo::rustc-link-search=native={sdk}/arm-vita-eabi/lib");
+        if !cfg!(feature = "usb-real") {
+            return;
+        }
         // vitasdk-sys has no taiHEN feature; USB mode loads its kernel
         // module through taiHEN's user library.
         println!("cargo::rustc-link-lib=static=taihen_stub");

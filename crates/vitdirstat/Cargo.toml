@@ -30,9 +30,6 @@ vitasdk-sys = { version = "0.3.3", features = [
   "SceKernelModulemgr_stub",
   "SceVshBridge_stub",
   "SceAppMgr_stub",
-  "SceMtpIfDriver_stub",
-  "SceUdcd_stub",
-  "SceUsbstorVStorDriver_stub",
   "SceSysmem_stub",
   "SceShellSvc_stub",
   "SceAudio_stub",
@@ -50,10 +47,15 @@ memprobe = ["dep:lzma-rust2"]
 # USB mode with the stub backend: the device tests' builds load no kernel
 # module and never touch the USB driver or unmount anything.
 usb-stub = []
+usb-real = [
+  "vitasdk-sys/SceMtpIfDriver_stub",
+  "vitasdk-sys/SceUdcd_stub",
+  "vitasdk-sys/SceUsbstorVStorDriver_stub",
+]
 # USB mode as a probe only: a start loads the kernel module, logs the mount
 # table and which card backs the device, and unloads it. Nothing is stopped,
 # closed, unmounted or exposed.
-usb-probe = []
+usb-probe = ["usb-real"]
 
 [package.metadata.vita]
 title_id = "VDST00001"
@@ -63,4 +65,4 @@ assets = "static"
 # are restricted APIs.
 vita_make_fself_flags = []
 # Raises the main memory budget to 365 MiB.
-vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12"]
+vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.00", "-s", "VERSION=01.00"]

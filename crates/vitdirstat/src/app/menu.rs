@@ -156,7 +156,8 @@ impl App {
         global.extend(super::connect::menu_items(self).into_iter().map(|item| Row::new(item, "").blocked(super::connect::note(self, item))));
         if self.has_usb_item() {
             // In the Connect group, after FTP and Tailnet and before Settings.
-            let mut usb = Row::new(MenuItem::Usb, "");
+            let mut usb = Row::new(MenuItem::Usb, "Start USB mode");
+            usb.disabled = !self.usb.enabled;
             usb.note = self.usb_note().map(String::from);
             global.insert(global.len() - 1, usb);
         }
@@ -375,7 +376,7 @@ impl App {
             }
             return;
         }
-        if row.item == MenuItem::Usb {
+        if row.item == MenuItem::Usb && !row.disabled {
             self.draw_usb_row(x, r.right() - 20, r.y, ROW_H, ground);
         } else if matches!(row.item, MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) {
             super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
@@ -404,4 +405,30 @@ impl App {
         }
         out
     }
+}
+
+#[cfg(all(test, not(any(feature = "usb-real", feature = "usb-stub"))))]
+#[test]
+fn usb_is_disabled_for_buttons_and_touch_in_release_builds() {
+    use super::{Button, usb_ui::EXPOSES_KEY};
+    use crate::font::NoFont;
+
+    let tree = Tree::new("ux0:", 32 * 1024);
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.set_tabs(vec!["ux0".into()], 0);
+    app.set_usb_support(true);
+    assert!(!app.settings.rows().iter().any(|row| row.key == EXPOSES_KEY));
+    app.press(Button::Start, &tree);
+    let (context, global) = app.menu_rows(&tree);
+    let i = global.iter().position(|row| row.item == MenuItem::Usb).unwrap();
+    assert_eq!(global[i].label, "Start USB mode");
+    assert!(global[i].disabled);
+    let index = context.len() + i;
+    let (r, _) = *app.menu_hits.rows.iter().find(|(_, n)| *n == index).unwrap();
+    app.tap(r.x + r.w / 2, r.y + r.h / 2, &tree);
+    assert_eq!(app.menu.unwrap().index, index);
+    app.press(Button::Open, &tree);
+    assert!(app.menu.is_some());
+    assert!(app.usb.panel.is_none());
+    assert!(app.take_actions().is_empty());
 }
