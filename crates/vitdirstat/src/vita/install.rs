@@ -185,11 +185,14 @@ fn write_head_bin(fs: &mut dyn Fs, staged: &str) -> Result<(), String> {
 /// the one pkgj (BSD-2) uses.
 fn with_promoter(call: impl FnOnce() -> i32) -> Result<(), String> {
     use vitasdk_sys::{
-        SCE_SYSMODULE_INTERNAL_PAF, SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL, scePromoterUtilityExit, scePromoterUtilityInit,
+        SCE_SYSMODULE_INTERNAL_PAF, SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL, SceSysmoduleOpt, scePromoterUtilityExit, scePromoterUtilityInit,
         sceSysmoduleLoadModuleInternal, sceSysmoduleLoadModuleInternalWithArg, sceSysmoduleUnloadModuleInternal,
         sceSysmoduleUnloadModuleInternalWithArg,
     };
     let mut paf_args: [u32; 5] = [0x40_0000, 0xEA60, 0x4_0000, 0, 0];
+    // Without these options the load fails with 0x80022005, a bad address.
+    let mut started = -1;
+    let opt = SceSysmoduleOpt { flags: 0, result: &mut started, unused: [0; 2] };
     // SAFETY: plain module loads and calls in the documented order; the
     // arguments live until the calls return.
     unsafe {
@@ -197,7 +200,7 @@ fn with_promoter(call: impl FnOnce() -> i32) -> Result<(), String> {
             SCE_SYSMODULE_INTERNAL_PAF,
             std::mem::size_of_val(&paf_args) as u32,
             paf_args.as_mut_ptr().cast(),
-            std::ptr::null(),
+            &opt,
         );
         if r < 0 {
             return Err(format!("The system's PAF module didn't load, with error {:#010x}.", r as u32));
@@ -217,7 +220,10 @@ fn with_promoter(call: impl FnOnce() -> i32) -> Result<(), String> {
             sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
             out
         };
-        sceSysmoduleUnloadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, 0, std::ptr::null_mut(), std::ptr::null());
+        let r = sceSysmoduleUnloadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, 0, std::ptr::null_mut(), &opt);
+        if r < 0 {
+            log!("PAF didn't unload: {:#010x}", r as u32);
+        }
         out
     }
 }
