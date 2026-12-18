@@ -228,6 +228,32 @@ fn uploads_land_whole_and_leave_no_partial() {
 }
 
 #[test]
+fn a_client_that_quits_mid_upload_leaves_the_old_file() {
+    let card = Card::new(Some("123456"), Ur0Access::Hidden);
+    let path = card.path("ux0/data/keep.bin");
+    for abort in [false, true] {
+        std::fs::write(&path, b"the old file").unwrap();
+        let mut c = card.signed_in();
+        let mut d = c.data();
+        assert_eq!(c.cmd("STOR /ux0:/data/keep.bin").0, 150);
+        d.write_all(&[7u8; 100_000]).unwrap();
+        if abort {
+            c.w.write_all(b"ABOR\r\n").unwrap();
+            drop(d);
+            assert_eq!(c.read().0, 426);
+            assert_eq!(c.read().0, 226);
+        } else {
+            drop(d);
+            drop(c);
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"the old file");
+        let names: Vec<String> = std::fs::read_dir(card.path("ux0/data")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        assert!(!names.iter().any(|n| n.contains("vdst-")), "{names:?}");
+    }
+}
+
+#[test]
 fn stopping_mid_upload_removes_the_partial() {
     let mut card = Card::new(Some("123456"), Ur0Access::Hidden);
     let mut c = card.signed_in();

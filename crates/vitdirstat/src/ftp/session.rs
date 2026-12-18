@@ -22,6 +22,8 @@ const UNSIGNED_IDLE_LIMIT: Duration = Duration::from_secs(30);
 const DATA_ACCEPT_LIMIT: Duration = Duration::from_secs(15);
 /// A transfer that moves nothing for this long fails.
 const DATA_STALL_LIMIT: Duration = Duration::from_secs(30);
+/// How long an upload that ended waits for a sign that the client is gone.
+const GONE_WAIT: Duration = Duration::from_millis(50);
 const MAX_LINE: usize = 4096;
 const CHUNK: usize = 64 * 1024;
 const MAX_WRONG_PINS: u32 = 5;
@@ -441,6 +443,7 @@ impl Session<'_> {
         self.ctx.stats.transfers.fetch_sub(1, Ordering::AcqRel);
         drop(file);
         drop(data);
+        let received = received.and_then(|_| if self.client_gone() { Err(io::ErrorKind::ConnectionAborted.into()) } else { Ok(()) });
         let placed = received.and_then(|_| self.place(&partial, &real, existing.is_some(), seq));
         match placed {
             Ok(()) => {
@@ -452,6 +455,22 @@ impl Session<'_> {
                 let _ = self.ctx.fs.remove_file(&partial);
                 self.reply(426, "The upload stopped, so nothing was saved.")
             }
+        }
+    }
+
+    /// Whether the client closed its control connection or sent ABOR. FTP
+    /// ends a whole upload and a cut one the same way, by closing the data
+    /// connection, but a client that sent everything waits for the reply.
+    fn client_gone(&self) -> bool {
+        let mut next = [0u8; 4];
+        let _ = self.out.set_read_timeout(Some(GONE_WAIT));
+        let seen = self.out.peek(&mut next);
+        let _ = self.out.set_read_timeout(Some(POLL));
+        match seen {
+            Ok(0) => true,
+            // Telnet's interrupt bytes come before an ABOR.
+            Ok(n) => next[0] == 0xff || next[..n].eq_ignore_ascii_case(b"ABOR"),
+            Err(e) => !is_timeout(&e),
         }
     }
 
