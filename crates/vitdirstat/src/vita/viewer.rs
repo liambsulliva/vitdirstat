@@ -329,12 +329,12 @@ impl Io {
                 .map_err(|e| log!("can't start reading the title: {e}"))
                 .ok();
             }
-            Request::Uninstall { title_id, paths, expert } => {
+            Request::Uninstall { title_id, paths, keep, expert } => {
                 let step = Arc::new(std::sync::atomic::AtomicU8::new(0));
                 let s = Arc::clone(&step);
                 let dry = std::fs::read_to_string(super::TRACE_FLAG).is_ok_and(|t| t.contains("dry"));
                 match crate::background::Background::start("uninstall", move |_| {
-                    super::install::uninstall(&title_id, &paths, expert, &s, dry)
+                    super::install::uninstall(&title_id, &paths, &keep, expert, &s, dry)
                 }) {
                     Ok(work) => self.uninstalling = Some(Uninstalling { work, step, shown: 0 }),
                     Err(e) => ui::uninstall_ended(app, Err(format!("The uninstall couldn't start: {e}."))),

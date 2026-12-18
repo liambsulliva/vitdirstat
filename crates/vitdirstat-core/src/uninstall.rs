@@ -2,7 +2,7 @@
 //! mockup's `openUninstall` groups them. The base app always goes; data
 //! folders start ticked only on a sure match, and saves start unticked.
 
-use crate::fileop::{Access, Denied};
+use crate::fileop::{Access, Denied, Fs, FsError, parent};
 use crate::owner::{Attribution, Part, SURE, TitleTable, attribute};
 use crate::rules::DataEntry;
 use crate::tree::{Metric, NodeId, Tree};
@@ -50,6 +50,69 @@ pub fn recheck(rules: &crate::Rules, expert: bool, unavailable: Vec<(String, Str
     let mut access = Access::new(rules, expert);
     access.unavailable = unavailable;
     paths.iter().try_for_each(|p| removable(&access, p).map_err(|d| d.sentence()))
+}
+
+/// What a kept folder is called while the promoter runs.
+const ASIDE: &str = ".vdst-kept";
+
+/// The folders to set aside while the promoter runs, which removes a
+/// title's saves, update and DLC along with the app: every unticked
+/// folder, and any of the usual ones on the card that the last scan didn't
+/// know. The promoter leaves `ux0:data` and other devices alone.
+pub fn kept(fs: &mut dyn Fs, title_id: &str, ticked: &[String], unticked: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = unticked.to_vec();
+    out.extend(["patch", "addcont", "rePatch", "reAddcont"].iter().map(|d| format!("ux0:{d}/{title_id}")));
+    let mut users = Vec::new();
+    let _ = fs.list("ux0:user", &mut users);
+    out.extend(users.iter().map(|u| format!("ux0:user/{}/savedata/{title_id}", u.name)));
+    let mut seen: Vec<String> = ticked.iter().map(|p| p.to_ascii_lowercase()).collect();
+    out.retain(|p| {
+        let key = p.to_ascii_lowercase();
+        if !key.starts_with("ux0:") || key.starts_with("ux0:data/") || seen.contains(&key) || fs.stat(p).is_err() {
+            return false;
+        }
+        seen.push(key);
+        true
+    });
+    out
+}
+
+/// Renames each of `paths` so the promoter doesn't find it. On an error
+/// the ones already renamed go back, and the error names the folder.
+pub fn set_aside(fs: &mut dyn Fs, paths: &[String]) -> Result<(), (String, FsError)> {
+    for (i, p) in paths.iter().enumerate() {
+        if let Err(e) = fs.rename(p, &format!("{p}{ASIDE}")) {
+            put_back(fs, &paths[..i]);
+            return Err((p.clone(), e));
+        }
+    }
+    Ok(())
+}
+
+/// Puts folders from [`set_aside`] back, after the uninstall or after a
+/// crash in the middle of one. Returns those still aside.
+pub fn put_back(fs: &mut dyn Fs, paths: &[String]) -> Vec<String> {
+    let mut left = Vec::new();
+    for p in paths {
+        let aside = format!("{p}{ASIDE}");
+        match fs.stat(&aside) {
+            Err(e) if e.is_not_found() => continue,
+            _ => {}
+        }
+        // Something new at the old name is never overwritten.
+        if fs.stat(p).is_err() {
+            if let Some(up) = parent(p) {
+                if fs.stat(up).is_err() {
+                    let _ = fs.make_dir(up);
+                }
+            }
+            if fs.rename(&aside, p).is_ok() {
+                continue;
+            }
+        }
+        left.push(p.clone());
+    }
+    left
 }
 
 /// `rows` with every path Uninstall may not remove left out, and rows left
@@ -139,6 +202,7 @@ pub fn checklist(tree: &Tree, titles: &TitleTable, data: &[DataEntry], title_id:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fileop::memfs::MemFs;
     use crate::owner::{OwnerKind, Title};
 
     fn tree() -> Tree {
@@ -257,5 +321,68 @@ mod tests {
         assert_eq!(r.line(), "ux0:data/p4g, likely match, 62%");
         r.confidence = None;
         assert_eq!(r.line(), "ux0:data/p4g");
+    }
+
+    fn titled() -> MemFs {
+        let mut fs = MemFs::new(&["ux0:", "uma0:"]);
+        fs.file("ux0:app/PCSE00120/eboot.bin", 10);
+        fs.file("ux0:patch/PCSE00120/eboot.bin", 10);
+        fs.file("ux0:addcont/PCSE00120/a/dlc.bin", 10);
+        fs.file("ux0:user/00/savedata/PCSE00120/slot.dat", 10);
+        fs.file("ux0:user/01/savedata/PCSE00120/slot.dat", 10);
+        fs.file("ux0:user/00/savedata/PCSE00999/slot.dat", 10);
+        fs.file("ux0:data/PCSE00120/mod.bin", 10);
+        fs
+    }
+
+    fn strings(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn saves_the_scan_missed_are_kept_too() {
+        let mut fs = titled();
+        let kept = kept(
+            &mut fs,
+            "PCSE00120",
+            &strings(&["ux0:patch/PCSE00120"]),
+            &strings(&["ux0:user/00/savedata/PCSE00120", "ux0:data/PCSE00120", "uma0:rePatch/PCSE00120"]),
+        );
+        assert_eq!(kept, ["ux0:user/00/savedata/PCSE00120", "ux0:addcont/PCSE00120", "ux0:user/01/savedata/PCSE00120"]);
+    }
+
+    /// The promoter takes everything under the title's name; the kept
+    /// folders come back whole, and a cut at any step loses nothing.
+    #[test]
+    fn kept_folders_survive_the_promoter_and_a_cut_at_any_step() {
+        let keep = strings(&["ux0:user/00/savedata/PCSE00120", "ux0:addcont/PCSE00120"]);
+        for cut in 0..=2 {
+            let mut fs = titled();
+            let before: Vec<_> = keep.iter().map(|p| fs.below(p)).collect();
+            if cut == 2 {
+                set_aside(&mut fs, &keep).unwrap();
+                fs.nodes.retain(|k, _| !k.contains("/pcse00120/") && !k.ends_with("/pcse00120"));
+            } else {
+                set_aside(&mut fs, &keep[..cut]).unwrap();
+            }
+            assert!(put_back(&mut fs, &keep).is_empty());
+            assert!(put_back(&mut fs, &keep).is_empty(), "a second try changes nothing");
+            let after: Vec<_> = keep.iter().map(|p| fs.below(p)).collect();
+            assert_eq!(before, after, "cut {cut}");
+            assert!(!fs.paths().iter().any(|p| p.contains(ASIDE)));
+        }
+    }
+
+    #[test]
+    fn a_failed_set_aside_puts_the_rest_back_and_new_files_are_never_overwritten() {
+        let mut fs = titled();
+        let before = fs.paths();
+        assert!(set_aside(&mut fs, &strings(&["ux0:patch/PCSE00120", "ux0:patch/MISSING00"])).is_err());
+        assert_eq!(fs.paths(), before);
+        let keep = strings(&["ux0:patch/PCSE00120"]);
+        set_aside(&mut fs, &keep).unwrap();
+        fs.file("ux0:patch/PCSE00120/new.bin", 5);
+        assert_eq!(put_back(&mut fs, &keep), keep);
+        assert!(fs.exists("ux0:patch/PCSE00120/new.bin") && fs.exists("ux0:patch/PCSE00120.vdst-kept/eboot.bin"));
     }
 }

@@ -364,9 +364,11 @@ impl App {
         let Some(Confirm::Uninstall { title_id, rows, .. }) = self.viewers.confirm.clone() else { return false };
         // The promoter removes the base app; the rest goes first, file by file.
         let paths: Vec<String> = rows.iter().filter(|r| r.checked && !r.locked).flat_map(|r| r.paths.clone()).collect();
+        // The promoter would take these too, so they're set aside for it.
+        let keep: Vec<String> = rows.iter().filter(|r| !r.checked).flat_map(|r| r.paths.clone()).collect();
         self.viewers.stage = Stage::Running { step: 0 };
         let expert = self.expert();
-        self.actions.push(Action::View(Request::Uninstall { title_id, paths, expert }));
+        self.actions.push(Action::View(Request::Uninstall { title_id, paths, keep, expert }));
         draw_confirm(self);
         true
     }
@@ -1074,6 +1076,7 @@ mod tests {
             asked.contains(&Action::View(Request::Uninstall {
                 title_id: "PCSE00120".into(),
                 paths: vec!["ux0:patch/PCSE00120".into()],
+                keep: vec!["ux0:user/00/savedata/PCSE00120".into()],
                 expert: false,
             })),
             "{asked:?}"

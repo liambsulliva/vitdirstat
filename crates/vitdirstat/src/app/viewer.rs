@@ -55,7 +55,7 @@ pub enum Request {
     /// Close the app, remove `paths`, then have the promoter remove the
     /// title's app folder and LiveArea bubble.
     /// `expert` is the person's Expert setting, for the last check.
-    Uninstall { title_id: String, paths: Vec<String>, expert: bool },
+    Uninstall { title_id: String, paths: Vec<String>, keep: Vec<String>, expert: bool },
     /// Play (true) or pause, or seek by seconds. The viewer shows the new
     /// state at once, so the frame that took the press draws and traces it.
     AudioPlay(bool),

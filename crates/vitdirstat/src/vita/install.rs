@@ -12,6 +12,7 @@ use vitdirstat_core::install::Resume;
 use vitdirstat_core::sfo::Sfo;
 
 use crate::log::log;
+use crate::store;
 
 use super::card::VitaCard;
 use super::produce::VitaFiles;
@@ -258,12 +259,14 @@ pub fn title(title_id: &str) -> Option<vitdirstat_core::owner::Title> {
 
 /// Uninstalls `title_id`: closes any other app that's running, removes
 /// `paths` (the update, DLC, mods, data and saves the person ticked), then
-/// has the promoter remove the app folder and its LiveArea bubble.
+/// has the promoter remove the app folder and its LiveArea bubble. `keep`
+/// and whatever else the person didn't tick is set aside meanwhile.
 /// `step` follows along for the modal. A dry run walks the steps and
 /// changes nothing.
 pub fn uninstall(
     title_id: &str,
     paths: &[String],
+    keep: &[String],
     expert: bool,
     step: &std::sync::atomic::AtomicU8,
     dry: bool,
@@ -299,6 +302,53 @@ pub fn uninstall(
     // SAFETY: a plain call with no arguments.
     let r = unsafe { vitasdk_sys::sceAppMgrDestroyOtherApp() };
     log!("uninstall {title_id}: closed other apps ({r:#010x})");
+    // A folder still aside from before needs its line in the list.
+    if !put_back_kept() {
+        return Err("Files from the last uninstall couldn't be put back, so nothing was removed.".into());
+    }
+    let kept = vitdirstat_core::uninstall::kept(&mut VitaCard, title_id, paths, keep);
+    if !kept.is_empty() {
+        log!("uninstall {title_id}: keeping {}", kept.join(", "));
+        if let Err(e) = store::write(&mut store::Disk, KEPT, kept.join("\n").as_bytes()) {
+            log!("uninstall {title_id}: can't write {KEPT}: {e}");
+            return Err("The files to keep couldn't be protected, so nothing was removed.".into());
+        }
+        if let Err((path, e)) = vitdirstat_core::uninstall::set_aside(&mut VitaCard, &kept) {
+            log!("uninstall {title_id}: can't set {path} aside: {}", e.describe());
+            put_back_kept();
+            return Err(format!("{} couldn't be protected, so nothing was removed.", file_name_of(&path)));
+        }
+    }
+    let result = remove_title(title_id, &tid, paths, step);
+    if !put_back_kept() {
+        return Err("The files to keep couldn't be put back yet. Restart VitDirStat to try again.".into());
+    }
+    result
+}
+
+/// The folders an uninstall has set aside, one a line, while it runs.
+const KEPT: &str = "ux0:data/VitDirStat/kept.txt";
+
+/// Puts back what an uninstall set aside, at its end or at the next launch
+/// after a crash. False when a folder is still aside.
+pub fn put_back_kept() -> bool {
+    let Some(bytes) = store::read(&mut store::Disk, KEPT, &|b| std::str::from_utf8(b).is_ok()) else { return true };
+    let paths: Vec<String> = String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect();
+    let left = vitdirstat_core::uninstall::put_back(&mut VitaCard, &paths);
+    if !left.is_empty() {
+        log!("kept folders still aside: {}", left.join(", "));
+        return false;
+    }
+    log!("kept folders are in place: {}", paths.join(", "));
+    if let Err(e) = VitaCard.remove_file(KEPT) {
+        log!("can't remove {KEPT}: {}", e.describe());
+    }
+    true
+}
+
+/// Removes the ticked folders, then the app through the promoter.
+fn remove_title(title_id: &str, tid: &std::ffi::CStr, paths: &[String], step: &std::sync::atomic::AtomicU8) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     step.store(1, Ordering::Release);
     for path in paths {
         match vitdirstat_core::fileop::remove_all(&mut VitaCard, path) {

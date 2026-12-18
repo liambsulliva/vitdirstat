@@ -70,6 +70,9 @@ impl FileOps {
         }
         // Finds the mounted devices now, so the picker opens fast.
         let _ = crate::card::Card::devices(&mut VitaCard);
+        if !dry {
+            super::install::put_back_kept();
+        }
         let mut ops = FileOps { shared: Arc::default(), seen: 0, ime: Ime::new(), recovered: None, dry };
         // The store's read tidies .tmp and .bak leftovers, which is a
         // write; a dry run reads the file as it is.
