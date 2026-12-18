@@ -31,9 +31,7 @@
 			{formatCount(rows.length, 'item', 'items')}, {formatSize(total)}
 		</span>
 	</div>
-	{#if rows.length === 0}
-		<p class="px-6 py-6 text-body">Nothing marked.</p>
-	{:else}
+	{#if rows.length > 0}
 		<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 			{#each rows as row, i (row.id)}
 				<NodeRow

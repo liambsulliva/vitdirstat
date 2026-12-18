@@ -46,8 +46,8 @@
 			out.push(['Owner', `${title.name}${title.titleId ? ` (${title.titleId})` : ''}${match}`]);
 			if (title.devices.length > 1) out.push(['Devices', title.devices.join(', ')]);
 		}
-		const note = app.note(target);
-		out.push(['Protection', noteSentence(note)]);
+		const note = noteSentence(app.note(target));
+		if (note) out.push(['Protection', note]);
 		return out;
 	});
 </script>

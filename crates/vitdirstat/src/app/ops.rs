@@ -1033,7 +1033,7 @@ const EXPERT: SettingRow = SettingRow {
     key: "expert_mode",
     section: Section::FileOperations,
     label: "Expert mode",
-    hint: Some("Lets you change locked items, but ur0 stays read-only."),
+    hint: None,
     choices: &[SettingChoice::new("off", "Off"), SettingChoice::new("on", "On")],
     confirm: true,
 };

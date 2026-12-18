@@ -240,7 +240,7 @@ export const DEFAULT_RULES: Rule[] = [
 		name: 'Everything on ur0',
 		glob: ['ur0:**'],
 		protection: 'never',
-		explain: "ur0 holds the system's app database and settings"
+		explain: "the system keeps its settings on ur0"
 	},
 	{
 		id: 'vpk',

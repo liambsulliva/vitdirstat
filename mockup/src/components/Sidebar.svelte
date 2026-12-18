@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { NO_NODE, formatCount, formatShare, formatSize } from '../core';
 	import { app } from '../lib/app.svelte';
-	import { noteSentence } from '../lib/explain';
 	import Legend from './Legend.svelte';
 
 	const details = $derived.by(() => {
@@ -18,8 +17,7 @@
 					name: d.tree.name[tile.node],
 					size: `${formatSize(d.sizes.value[tile.node])} (${formatShare(d.sizes.value[tile.node], whole)})`,
 					category: null,
-					owner: null,
-					note: null
+					owner: null
 				};
 			}
 			if (!tile?.small) return null;
@@ -27,8 +25,7 @@
 				name: formatCount(tile.small.count, 'small file', 'small files'),
 				size: `${formatSize(tile.small.size)} (${formatShare(tile.small.size, whole)})`,
 				category: null,
-				owner: null,
-				note: null
+				owner: null
 			};
 		}
 		const tree = d.tree;
@@ -47,8 +44,7 @@
 				? 'Freed until the next rescan'
 				: `${formatSize(size)} (${formatShare(size, whole)})`,
 			category,
-			owner,
-			note: app.note(id)
+			owner
 		};
 	});
 </script>
@@ -66,14 +62,6 @@
 			{#if details.owner}
 				<p class="truncate text-meta text-muted">{details.owner}</p>
 			{/if}
-			{#if details.note && details.note.lead}
-				<p class="text-small leading-snug text-muted">
-					<span class="font-bold text-fg">{details.note.lead}</span>
-					{noteSentence(details.note).slice(details.note.lead.length + 1)}
-				</p>
-			{/if}
-		{:else}
-			<p class="text-meta text-muted">Nothing selected</p>
 		{/if}
 	</div>
 	<Legend />

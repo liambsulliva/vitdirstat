@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { formatCount, formatSize, type NodeId } from '../core';
 	import { app } from '../lib/app.svelte';
+	import { noteSentence } from '../lib/explain';
 	import HoldBar from './HoldBar.svelte';
 	import Panel from './Panel.svelte';
 
@@ -20,7 +21,7 @@
 					name: app.tree().name[id],
 					path: src >= 0 ? app.model.tree.path(src) : app.tree().path(id),
 					size: app.data.live.value[id],
-					warning: note.level === 'caution' || note.level === 'never' ? note.text : null
+					warning: noteSentence(note) || null
 				};
 			})
 			.sort((a, b) => b.size - a.size)
@@ -37,7 +38,7 @@
 		<p class="truncate text-meta text-muted">
 			{formatSize(total)}{warnings > 0
 				? ` with ${formatCount(warnings, 'warning', 'warnings')}`
-				: ''}, and there's no undo.
+				: ''}
 		</p>
 	</div>
 	<ul class="no-scrollbar max-h-[200px] overflow-y-auto border-t border-line">
@@ -53,6 +54,9 @@
 			</li>
 		{/each}
 	</ul>
+	<p class="px-6 pt-3 pb-2 text-meta font-bold">
+		Deleting {rows.length === 1 ? 'it' : 'them'} is permanent.
+	</p>
 	<HoldBar label="Hold × to delete" detail="{(app.holdMs / 1000).toFixed(1)} s" isFocused />
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
 		<span class="font-bold text-fg">○</span> Cancel

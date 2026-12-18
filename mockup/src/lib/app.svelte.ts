@@ -2355,16 +2355,14 @@ class App {
 				key: 'expert',
 				kind: 'choice',
 				label: 'Expert mode',
-				value: this.isExpertMode ? 'On' : 'Off',
-				hint: 'Lets you change locked items, but ur0 stays read-only.'
+				value: this.isExpertMode ? 'On' : 'Off'
 			},
 			{ key: 'h-connect', kind: 'heading', label: 'Connections', value: '' },
 			{
 				key: 'ftpopen',
 				kind: 'choice',
 				label: 'FTP sign-in',
-				value: this.isFtpOpen ? 'Open, no PIN' : 'PIN',
-				hint: this.isFtpOpen ? 'Anyone on the network can change the card' : undefined
+				value: this.isFtpOpen ? 'Open, no PIN' : 'PIN'
 			},
 			{
 				key: 'ftpport',

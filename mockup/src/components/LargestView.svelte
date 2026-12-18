@@ -35,9 +35,7 @@
 	<div class="flex h-[40px] shrink-0 items-center border-b border-line px-6 text-meta">
 		<span class="truncate font-bold">Largest in {app.tree().name[app.nav().root]}</span>
 	</div>
-	{#if rows.length === 0}
-		<p class="px-6 py-4 text-meta text-muted">Nothing here yet.</p>
-	{:else}
+	{#if rows.length > 0}
 		<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 			{#each rows as row, i (row.id)}
 				<NodeRow

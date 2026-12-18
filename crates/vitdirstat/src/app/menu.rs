@@ -325,10 +325,6 @@ impl App {
         self.text(split + 1 + 20, y, &status, META, palette::FG_MUTED);
 
         let body = header_bottom + 1;
-        if context.is_empty() {
-            let y = self.baseline(body + 12, 22.5, META);
-            self.text(x, y, "Nothing selected.", META, palette::FG_MUTED);
-        }
         let mut top = body;
         for (i, row) in context.iter().enumerate() {
             let r = Rect::new(panel.x + 1, top, split - panel.x - 1, row.height());

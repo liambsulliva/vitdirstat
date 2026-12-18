@@ -15,7 +15,7 @@
 	<div class="flex h-[48px] shrink-0 items-end border-b border-line px-6 pb-3">
 		<h2 class="text-title leading-none font-bold tracking-[-0.03em]">Turn on Expert mode</h2>
 	</div>
-	<p class="max-w-[720px] flex-1 px-6 pt-4 text-body leading-snug">
+	<p class="mt-auto max-w-[720px] px-6 pb-4 text-body leading-snug">
 		Expert mode lets you move, rename and delete what VitDirStat locks, such as ux0:tai, id.dat,
 		licences and app folders. A wrong change can stop plugins loading, make games ask for a licence
 		or break bubbles on the home screen, and there's no undo.

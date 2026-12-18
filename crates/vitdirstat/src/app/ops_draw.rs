@@ -178,7 +178,7 @@ impl App {
         let total = *total;
         let warnings = rows.iter().filter(|r| r.2.is_some()).count();
         let line = format!(
-            "{}{}, and there's no undo.",
+            "{}{}",
             format::size(total),
             if warnings > 0 { format!(" with {}", plural(warnings, "warning", "warnings")) } else { String::new() }
         );
@@ -191,7 +191,10 @@ impl App {
             blocks.push(Block::Row(RowSpec { small_label: true, rule: true, muted: true, right: Some(format::size(rest)), ..RowSpec::new(format!("And {} more", rows.len() - LIST_ROWS)) }));
         }
         blocks.push(Block::Rule);
-        blocks.push(Block::Gap(12));
+        blocks.push(Block::Gap(8));
+        let them = if rows.len() == 1 { "it" } else { "them" };
+        blocks.push(Block::Note { text: format!("Deleting {them} is permanent."), bold: true, muted: false });
+        blocks.push(Block::Gap(4));
         let hold = blocks.len();
         let seconds = format!("{:.1} s", self.ops.settings.hold_ms as f32 / 1000.0);
         blocks.push(Block::Hold { label: "Hold × to delete".into(), detail: seconds, share: self.hold_share(), focused: true });
@@ -320,18 +323,14 @@ impl App {
         let y = self.baseline(TITLE_H - 12 - 28, 28.0, TITLE.bold());
         self.text(PAD, y, "Turn on Expert mode", TITLE.bold(), palette::FG);
         self.fill(Rect::new(0, TITLE_H - 1, W, 1), palette::BORDER);
-        let w = 720.min(W - 2 * PAD);
-        self.para(
-            PAD,
-            TITLE_H + 16,
-            w,
-            "Expert mode lets you move, rename and delete what VitDirStat locks, such as ux0:tai, id.dat, licences and app folders. A wrong change can stop plugins loading, make games ask for a licence or break bubbles on the home screen, and there's no undo.",
-            palette::FG,
-            5,
-        );
         let bar = Rect::new(PAD, H - 12 - 22 - 8 - 56, W - 2 * PAD, 56);
         let keep = Rect::new(PAD, bar.y - 8 - 48, W - 2 * PAD, 48);
         self.fill(Rect::new(0, keep.y - 12, W, 1), palette::BORDER);
+        // Right above the choices, whatever its number of lines.
+        let about = "Expert mode lets you move, rename and delete what VitDirStat locks, such as ux0:tai, id.dat, licences and app folders. A wrong change can stop plugins loading, make games ask for a licence or break bubbles on the home screen, and there's no undo.";
+        let w = 720.min(W - 2 * PAD);
+        let lines = text::wrap(&mut super::Shapes(self.font.as_mut()), &[Span { text: about.into(), style: BODY }], w).len().min(5) as i32;
+        self.para(PAD, keep.y - 12 - 16 - lines * 25, w, about, palette::FG, 5);
         self.fill(keep, if index == 0 { palette::FG } else { palette::BORDER });
         self.fill(Rect::new(keep.x + 2, keep.y + 2, keep.w - 4, keep.h - 4), palette::BG);
         let ky = self.baseline(keep.y, keep.h as f32, BODY.bold());

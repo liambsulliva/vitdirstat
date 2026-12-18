@@ -12,7 +12,7 @@ import type { ViewCls } from './app.svelte';
 
 export interface ProtectionNote {
 	level: Protection;
-	/** The bold start of the note's one sentence, such as "Locked"; "" for safe items. */
+	/** The bold start of the note's one sentence, such as "Locked"; "" when there is nothing to say. */
 	lead: string;
 	/** Path of the item inside a folder that passes its protection up, when it is not the item itself. */
 	holds: string | null;
@@ -67,11 +67,9 @@ function sentence(level: Protection, explain?: string): [string, string] {
 			: ['Use Uninstall', 'so LiveArea stays in sync.'];
 	}
 	if (level === 'caution') {
-		return explain
-			? ['Deleting it is permanent,', `and ${explain}.`]
-			: ['Deleting it is permanent.', ''];
+		return explain ? ['Careful', `because ${explain}.`] : ['', ''];
 	}
-	return ['', 'Safe because nothing depends on it.'];
+	return ['', ''];
 }
 
 export function noteSentence(note: ProtectionNote): string {

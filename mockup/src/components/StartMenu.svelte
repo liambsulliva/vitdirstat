@@ -97,8 +97,6 @@
 			<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 				{#each items.context as item, i (item.id)}
 					{@render row(item, i)}
-				{:else}
-					<li class="px-5 py-3 text-meta text-muted">Nothing selected.</li>
 				{/each}
 			</ul>
 		</div>

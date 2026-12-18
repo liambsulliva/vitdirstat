@@ -1,18 +1,20 @@
-//! Secondary lines are one sentence and fit their box: the sidebar's
-//! protection note, toasts and the USB popup's reason line. Widths come
+//! Secondary lines are one sentence and fit their box: the Start menu's
+//! lock reasons, toasts and the USB popup's reason line. Widths come
 //! from [`NoFont`], whose letters run a little wider than the Vita's font.
 
 use vitdirstat_core::Rules;
 use vitdirstat_core::fileop::Denied;
 use vitdirstat_core::rules::{Protection, note};
-use vitdirstat_core::text::{self, META, SMALL, Span};
+use vitdirstat_core::text::{self, META, SMALL};
 
-use super::{DETAILS, connect};
+use super::connect;
 use crate::font::NoFont;
 use crate::usb::session::{Ending, Failure};
 
 /// The toast's widest message, as `draw_toast` truncates it.
 const TOAST_W: i32 = 640 - 34;
+/// A note in the Start menu's left column, as `draw_menu_row` truncates it.
+const MENU_NOTE_W: i32 = 760 - 2 - 320 - 1 - 40;
 /// The USB popup's line, inside its padding.
 const POPUP_LINE_W: i32 = 520 - 2 - 2 * 24;
 
@@ -26,20 +28,19 @@ fn one_sentence(s: &str) {
 }
 
 #[test]
-fn every_built_in_lock_note_fits_the_sidebar() {
-    // Under the name, size and category, as `draw_details` lays them out.
-    let (w, top) = (DETAILS.w - 32, 12 + 32 + 29 + 27);
-    let room = ((DETAILS.h - 1 - top - 8) as f32 / 17.875) as usize;
+fn every_built_in_lock_reason_fits_its_menu_row() {
     for rule in Rules::builtin().rules() {
         let Some(explain) = rule.explain.as_deref() else { continue };
-        for unlocked in [false, true] {
-            let n = note(Protection::Never, Some(explain), unlocked).unwrap();
-            one_sentence(&n.sentence());
-            let spans = [Span { text: n.lead.into(), style: SMALL.bold() }, Span { text: n.text.clone(), style: SMALL }];
-            let lines = text::wrap(&mut NoFont, &spans, w);
-            assert!(lines.len() <= room, "{}: {:?} takes {} lines of {room}", rule.id, n.sentence(), lines.len());
-        }
+        let s = Denied::Locked(explain.into()).sentence();
+        assert!(width(&s, SMALL) <= MENU_NOTE_W, "{}: {s:?} is {} px of {MENU_NOTE_W}", rule.id, width(&s, SMALL));
     }
+}
+
+#[test]
+fn the_delete_warning_is_in_the_confirm_and_nowhere_else() {
+    assert_eq!(note(Protection::Caution, None, false), None);
+    let n = note(Protection::Caution, Some("a game reads it"), false).unwrap();
+    assert_eq!(n.sentence(), "Careful because a game reads it.");
 }
 
 #[test]

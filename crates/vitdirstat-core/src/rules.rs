@@ -104,19 +104,19 @@ const SYNC: &str = "so LiveArea stays in sync.";
 /// The note for an item at `protection`, from its rule's `explain`, a
 /// clause such as "HENkaku loads your plugins from here". `unlocked` is
 /// true when Expert mode lets a Locked or Uninstall only item change.
-/// Safe items have none.
+/// Safe items have none, nor does a Caution item whose rule gives no reason:
+/// the delete confirm says that deleting is permanent.
 pub fn note(protection: Protection, explain: Option<&str>, unlocked: bool) -> Option<Note> {
     let explain = explain.map(str::trim).filter(|e| !e.is_empty());
     Some(match (protection, explain) {
-        (Protection::Safe, _) => return None,
+        (Protection::Safe, _) | (Protection::Caution, None) => return None,
         (Protection::Managed | Protection::Never, Some(e)) if unlocked => {
             Note { lead: "Expert mode", text: format!("unlocks this, but {e}.") }
         }
         (Protection::Managed | Protection::Never, None) if unlocked => {
             Note { lead: "Expert mode", text: "unlocks this, but use Uninstall so LiveArea stays in sync.".into() }
         }
-        (Protection::Caution, Some(e)) => Note { lead: "Deleting it is permanent,", text: format!("and {e}.") },
-        (Protection::Caution, None) => Note { lead: "Deleting it is permanent.", text: String::new() },
+        (Protection::Caution, Some(e)) => Note { lead: "Careful", text: format!("because {e}.") },
         (Protection::Managed, Some(e)) => Note { lead: "Use Uninstall", text: format!("because {e}.") },
         (Protection::Managed, None) => Note { lead: "Use Uninstall", text: SYNC.into() },
         (Protection::Never, Some(e)) => Note { lead: "Locked", text: format!("because {e}.") },
@@ -695,7 +695,7 @@ mod tests {
             for explain in [None, Some("plugins load from here")] {
                 for unlocked in [false, true] {
                     let Some(n) = note(p, explain, unlocked) else {
-                        assert_eq!(p, Protection::Safe);
+                        assert!(p == Protection::Safe || (p == Protection::Caution && explain.is_none()));
                         continue;
                     };
                     let s = n.sentence();
@@ -705,7 +705,6 @@ mod tests {
         }
         let n = note(Protection::Never, Some("HENkaku loads your plugins from here"), false).unwrap();
         assert_eq!((n.lead, n.sentence().as_str()), ("Locked", "Locked because HENkaku loads your plugins from here."));
-        assert_eq!(note(Protection::Caution, None, false).unwrap().sentence(), "Deleting it is permanent.");
         assert_eq!(note(Protection::Managed, None, false).unwrap().sentence(), "Use Uninstall so LiveArea stays in sync.");
         assert_eq!(
             note(Protection::Never, Some("plugins load from here"), true).unwrap().sentence(),

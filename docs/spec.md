@@ -251,12 +251,12 @@ Four protection levels:
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| Never | `tai`, `id.dat`, `license`, `nonpdrm`, `ur0:shell`, `ur0:user`, system partitions | Can't be marked. Shows a lock and the rule's explanation. |
+| Never | `tai`, `id.dat`, `license`, `nonpdrm`, `ur0:shell`, `ur0:user`, system partitions | Can't be marked. The Start menu and Details give the rule's explanation. |
 | Managed | `app/<TID>`, `appmeta/<TID>`, `psm`, themes | Routed to Uninstall. |
-| Caution | saves, patches, DLC, ROMs, media, port data | Deletable, with a warning line. |
+| Caution | saves, patches, DLC, ROMs, media, port data | Deletable. The confirm adds a warning line when the rule explains one. |
 | Safe | `temp`, crash dumps, `data/pkg`, leftover `.vpk` files, stale partial downloads | Deletable without a warning. |
 
-A lock explanation names the category, the rule and the consequence. The rule's `explain` is a clause that reads after "Locked because", so the sidebar, a toast or a menu note says it in one sentence:
+A lock explanation names the category, the rule and the consequence. The rule's `explain` is a clause that reads after "Locked because", so a toast or a menu note says it in one sentence:
 
 > Locked because HENkaku loads your plugins from here.
 
@@ -265,8 +265,8 @@ The Details popup adds the category and the rule: "System › Plugins is locked 
 Flow:
 
 1. Mark items with □ or from the Start menu. The Marked view lists them with sizes and a total. On the map, a marked item gets a 2 px yellow border (#ffd60a dark, #e0a800 light).
-2. Choose Delete. The confirm screen lists what goes and any warnings.
-3. Hold × for 1.5 seconds (adjustable in settings) to confirm. There's no undo, because the Vita has no trash.
+2. Choose Delete. The confirm screen lists what goes and any warnings, with "Deleting it is permanent." right above the hold bar.
+3. Hold × for 1.5 seconds (adjustable in settings) to confirm. The Vita has no trash, so nothing brings an item back.
 4. Freed space shows as hatched tiles, and the cache updates.
 
 ### Uninstall
@@ -472,7 +472,7 @@ Taken from the Swiss parts of liambsullivan.com, and leaving out its rounded car
 - 1px hairlines in the border colour. Square corners on tiles and panels.
 - Spacing scale 4, 8, 12, 16, 24, 32, 48 px. 24 px outer margins. Touch targets at least 44 px.
 - Panels are as tall as what they hold: a modal's heading starts 16 px below its top edge, and a full-screen title bar (Settings, Expert mode) is 48 px, the same as the header.
-- Copy carries only what the screen can't show: labels, values, warnings before a destructive step, and how to recover from a failure. No captions that restate a label, no helper lines under empty lists, and no line that explains a choice whose label already says it (Skip in a name conflict, Replace for a single file).
+- Copy carries only what the screen can't show: labels, values, warnings before a destructive step, and how to recover from a failure. A warning sits in the dialog for the action it's about, next to the button that does it, and never in the sidebar. No captions that restate a label, no helper lines under empty lists, and no line that explains a choice whose label already says it (Skip in a name conflict, Replace for a single file).
 - Type scale at 960×544: display 40, title 28, heading 22, body 18, meta 15, small 13.
 - Motion: 150 ms for selection, 200 ms for zoom, eased `cubic-bezier(0.22, 1, 0.36, 1)`. A setting turns motion off.
 

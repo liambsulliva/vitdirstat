@@ -53,7 +53,6 @@ struct Details {
     name: String,
     size: String,
     category: String,
-    note: Option<(&'static str, String)>,
 }
 
 /// Whether `id` is a device's own folder: the root of a device's tree, or
@@ -891,11 +890,9 @@ impl App {
         }));
         let rule = c.protection_rule.or(c.category_rule).map(|r| self.rules.rules()[r].id.clone());
         rows.push(("Rule", rule.unwrap_or_else(|| "none".into())));
-        let protection = match self.note(&path, &c) {
-            Some((lead, text)) => format!("{lead} {text}").trim_end().to_string(),
-            None => "Safe because nothing depends on it.".into(),
-        };
-        rows.push(("Protection", protection));
+        if let Some((lead, text)) = self.note(&path, &c) {
+            rows.push(("Protection", format!("{lead} {text}").trim_end().to_string()));
+        }
 
         let (x, inner) = ((SCREEN_W as i32 - DETAILS_W) / 2 + 1 + 24, DETAILS_W - 2 - 48);
         let value_x = x + DETAILS_LABEL_W + 16;
@@ -1315,8 +1312,6 @@ impl App {
         let (x, w) = (DETAILS.x + 16, DETAILS.w - 32);
         let mut top = DETAILS.y + 12;
         let Some(d) = self.details(tree) else {
-            let y = self.baseline(top, 22.5, META);
-            self.text(x, y, "Nothing selected", META, palette::FG_MUTED);
             self.dirty = true;
             return;
         };
@@ -1332,20 +1327,6 @@ impl App {
             let y = self.baseline(top, 22.5, META);
             let category = self.truncate(&d.category, META, w);
             self.text(x, y, &category, META, palette::FG_MUTED);
-            top += 23 + 4;
-        }
-        if let Some((lead, rest)) = d.note {
-            let spans = [Span { text: lead.to_string(), style: SMALL.bold() }, Span { text: rest, style: SMALL }];
-            let lines = text::wrap(&mut Shapes(self.font.as_mut()), &spans, w);
-            for (i, line) in lines.iter().enumerate() {
-                let y = self.baseline(top + (i as f32 * 17.875) as i32, 17.875, SMALL);
-                let coloured: Vec<(Span, u8)> = line
-                    .iter()
-                    .map(|s| (s.clone(), if s.style.bold { palette::FG } else { palette::FG_MUTED }))
-                    .collect();
-                let pen = font::Pen { x, y, colour: palette::FG, ground: palette::BG };
-                font::draw_spans(&mut self.pixels, SCREEN_W, self.font.as_mut(), pen, &coloured);
-            }
         }
         self.dirty = true;
     }
@@ -1362,13 +1343,11 @@ impl App {
                 name: format!("{count} small {}", if count == 1 { "file" } else { "files" }),
                 size: share(bytes),
                 category: String::new(),
-                note: None,
             },
             TileKind::Node(id) if tree.node(id).kind == NodeKind::Unscanned => Details {
                 name: "Not scanned yet".into(),
                 size: share(tree.node(id).size),
                 category: String::new(),
-                note: None,
             },
             TileKind::Node(id) => {
                 let n = tree.node(id);
@@ -1388,7 +1367,7 @@ impl App {
                     None => cat.name().to_string(),
                 };
                 let name = display_name(tree, id);
-                Details { name, size: share(n.measure(self.options.metric)), category, note: self.note(&path, &c) }
+                Details { name, size: share(n.measure(self.options.metric)), category }
             }
         })
     }
@@ -1421,13 +1400,6 @@ impl App {
         let title = self.truncate(&title, META.bold(), caption_x - 16 - MARGIN);
         self.text(MARGIN, y, &title, META.bold(), palette::FG);
         if self.rows.is_empty() {
-            if marked {
-                let y = self.baseline(LIST_TOP + 24, 24.75, BODY);
-                self.text(MARGIN, y, "Nothing marked.", BODY, palette::FG);
-            } else {
-                let y = self.baseline(LIST_TOP + 16, 22.5, META);
-                self.text(MARGIN, y, "Nothing here yet.", META, palette::FG_MUTED);
-            }
             self.dirty = true;
             return;
         }
@@ -1453,8 +1425,7 @@ impl App {
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
             self.text_on(x, name_y, &name, META, ink, ground);
-            // Largest shows the parent folder, Marked the full path; the
-            // sidebar has the selected row's warning.
+            // Largest shows the parent folder, Marked the full path.
             let detail = if marked {
                 tree.path(id)
             } else {

@@ -70,7 +70,7 @@ impl Denied {
 /// A warning to show before a change that is allowed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
-    /// The bold start of the sentence, such as "Deleting it is permanent."
+    /// The bold start of the sentence, such as "Careful"
     /// for a Caution item or "Expert mode" for one only Expert mode
     /// unlocks. With `text` after a space, it reads as one sentence.
     pub lead: &'static str,
