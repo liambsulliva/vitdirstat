@@ -248,6 +248,18 @@ export class Ftp {
     await this.transfer(`STOR ${path}`, "I", data);
   }
 
+  /** Sends half of `data` and drops both connections, as a lost link would. */
+  async dropUpload(path: string, data: Buffer) {
+    await this.void("TYPE I");
+    const m = /(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)/.exec(await this.send("PASV"));
+    if (!m) throw new FtpError("no PASV address");
+    const [sock] = await dial(this.route, this.host, Number(m[5]) * 256 + Number(m[6]), this.timeoutMs);
+    await this.send(`STOR ${path}`);
+    await new Promise<void>(done => sock.write(data.subarray(0, data.length >> 1), () => done()));
+    sock.destroy();
+    this.close();
+  }
+
   mkd(path: string) {
     return this.void(`MKD ${path}`);
   }

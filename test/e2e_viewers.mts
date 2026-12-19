@@ -165,7 +165,10 @@ export type Cards = { [device: string]: Card };
 async function fetchCardsFromVita() {
   const cards: Cards = {};
   const folder = mkdtempSync(join(tmpdir(), "vitdirstat-cards-"));
+  // `get` retries a missing file for minutes, so only ask for caches that exist.
+  const there = await vita(["ls", DATA]);
   for (const dev of TABS) {
+    if (!there.includes(`cache-${dev}.bin`)) continue;
     const local = join(folder, `${dev}.bin`);
     await vita(["get", `${DATA}/cache-${dev}.bin`, local], false);
     if (!existsSync(local)) continue;
