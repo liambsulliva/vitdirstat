@@ -2,6 +2,8 @@
 	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
 	import { DAEMON_BYTES, DAEMON_VERSION } from '../lib/tailnet';
+	import { fit } from '../lib/fit';
+	import { qrPanelWidth } from '../lib/qr';
 	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
 	import QrCode from './QrCode.svelte';
@@ -15,10 +17,11 @@
 	const stage = $derived(overlay.stage);
 	const isUpdate = $derived(app.daemonVersion !== null);
 	const verb = $derived(isUpdate ? 'Update' : 'Install');
+	const width = $derived(stage.state === 'signin' ? qrPanelWidth(app.signInUrl) : 520);
 	const size = formatSize(DAEMON_BYTES);
 </script>
 
-<Panel label="Tailnet" width={520} isDismissable={stage.state !== 'installing'}>
+<Panel label="Tailnet" {width} isDismissable={stage.state !== 'installing'}>
 	<div class="flex flex-col gap-4 px-6 py-4" aria-live="polite">
 		{#if stage.state === 'confirm'}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{verb} Tailnet Daemon?</h2>
@@ -40,9 +43,11 @@
 		{:else if stage.state === 'starting'}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">Connecting to Tailscale…</h2>
 		{:else if stage.state === 'signin'}
-			<h2 class="text-heading font-bold tracking-[-0.02em]">Sign in to Tailscale</h2>
-			<QrCode text={app.signInUrl} />
-			<p class="text-meta break-all">{app.signInUrl.replace('https://', '')}</p>
+			<div class="flex flex-col items-center gap-4 text-center">
+				<h2 class="text-heading font-bold tracking-[-0.02em]">Sign in to Tailscale</h2>
+				<QrCode text={app.signInUrl} />
+				<p class="w-full truncate text-meta" use:fit>{app.signInUrl.replace('https://', '')}</p>
+			</div>
 		{:else}
 			<div class="flex flex-col gap-1">
 				<h2 class="text-heading font-bold tracking-[-0.02em]">{stage.title}</h2>
