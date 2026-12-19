@@ -29,7 +29,7 @@
 >
 	<div class="flex flex-1 flex-col justify-center gap-4 px-6 py-4" aria-live="polite">
 		{#if stage.state === 'confirm'}
-			<h2 class="text-heading font-bold tracking-[-0.02em]">{verb} Tailnet Daemon?</h2>
+			<h2 class="text-heading font-bold tracking-[-0.02em]">{verb} Tailnet MCP?</h2>
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				<dt class="text-muted">Version</dt>
 				<dd>{DAEMON_VERSION}, experimental</dd>
@@ -37,14 +37,14 @@
 				<dd>{size}</dd>
 			</dl>
 		{:else if stage.state === 'downloading'}
-			<h2 class="text-heading font-bold tracking-[-0.02em]">Downloading Tailnet Daemon</h2>
+			<h2 class="text-heading font-bold tracking-[-0.02em]">Downloading Tailnet MCP</h2>
 			<ModalProgress
 				share={stage.done / DAEMON_BYTES}
 				line="Version {DAEMON_VERSION}"
 				amount="{formatSize(stage.done)} of {size}"
 			/>
 		{:else if stage.state === 'installing'}
-			<h2 class="text-heading font-bold tracking-[-0.02em]">Installing Tailnet Daemon…</h2>
+			<h2 class="text-heading font-bold tracking-[-0.02em]">Installing Tailnet MCP…</h2>
 		{:else if stage.state === 'starting'}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">Connecting to Tailscale…</h2>
 		{:else if stage.state === 'signin'}

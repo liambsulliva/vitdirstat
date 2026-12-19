@@ -15,7 +15,7 @@
 		['download', 'download fails'],
 		['hash', 'download is damaged'],
 		['install', 'install fails'],
-		['start', "daemon doesn't start"]
+		['start', "doesn't start"]
 	];
 	const isSigningIn = $derived.by(() => {
 		const o = app.overlays.at(-1);
@@ -55,7 +55,7 @@
 				class="hover:text-fg"
 				onclick={() => app.setTailnetState(next(TAILNET, app.sim.tailnet))}
 			>
-				Tailnet Daemon <span class="text-fg">{label(TAILNET, app.sim.tailnet)}</span>
+				Tailnet MCP <span class="text-fg">{label(TAILNET, app.sim.tailnet)}</span>
 			</button>
 		</li>
 		<li>
@@ -86,6 +86,15 @@
 		<li>
 			<button
 				class="hover:text-fg"
+				onclick={() => (app.sim.hasCompanionBooted = !app.sim.hasCompanionBooted)}
+			>
+				After a restart, VitaCompanion
+				<span class="text-fg">{app.sim.hasCompanionBooted ? 'runs' : "doesn't run"}</span>
+			</button>
+		</li>
+		<li>
+			<button
+				class="hover:text-fg"
 				onclick={() => (app.sim.isFirmwareSupported = !app.sim.isFirmwareSupported)}
 			>
 				Firmware <span class="text-fg">{app.sim.isFirmwareSupported ? '3.65' : '3.74'}</span>
@@ -99,7 +108,7 @@
 						(app.daemonVersion =
 							app.daemonVersion === DAEMON_VERSION ? OLD_DAEMON_VERSION : DAEMON_VERSION)}
 				>
-					Daemon version <span class="text-fg">{app.daemonVersion}</span>
+					Tailnet MCP version <span class="text-fg">{app.daemonVersion}</span>
 				</button>
 			</li>
 		{/if}
@@ -112,7 +121,7 @@
 		{/if}
 		<li>
 			<button class="text-fg underline hover:no-underline" onclick={() => app.launchWithUpdate()}>
-				Launch with a daemon update
+				Launch with an update
 			</button>
 		</li>
 		<li>

@@ -349,6 +349,7 @@ class App {
 		tailnet: 'none' as TailnetState,
 		isFirmwareSupported: true,
 		isCompanionRunning: true,
+		hasCompanionBooted: true,
 		setupFailure: 'none' as SetupFailure,
 		outcome: 'normal' as SimOutcome,
 		usbFailure: 'none' as UsbFailure
@@ -357,7 +358,9 @@ class App {
 	ftp = $state<FtpSession | null>(null);
 	daemonVersion = $state<string | null>(null);
 	isSignedIn = $state(false);
+	isRestarting = $state(false);
 	isCompanionShared = $state(false);
+	isCompanionSetupPending = $state(false); // a file on the card in the app, so it survives the restart
 	readonly signInUrl = 'https://login.tailscale.com/a/1a2b3c4d5e6f';
 	usb = $state<UsbSession | null>(null);
 	categoryNames = $state<string[]>(CATEGORIES.map((c) => c.name));
@@ -1845,6 +1848,8 @@ class App {
 	private finishTailnet(goal: TailnetGoal): void {
 		if (goal === 'ftp') this.openFtp('tailnet');
 		else if (goal === 'companion') this.askCompanion();
+		else if (goal === 'setup') this.openCompanionSetup();
+		else if (goal === 'share') this.isCompanionShared = true;
 		else this.sleepDaemon();
 	}
 
@@ -1864,6 +1869,51 @@ class App {
 		});
 	}
 
+	private openCompanionSetup(): void {
+		this.isCompanionSetupPending = true;
+		this.openOverlay({ kind: 'link', title: 'Set up VitaCompanion', url: COMPANION_URL });
+	}
+
+	closeLink(): void {
+		this.closeOverlay();
+		this.isCompanionSetupPending = false;
+		this.sleepDaemon();
+	}
+
+	askRestart(): void {
+		this.openOverlay({
+			kind: 'ask',
+			action: 'restart',
+			title: 'Restart the Vita?',
+			verb: 'Restart'
+		});
+	}
+
+	private restartVita(): void {
+		if (this.ftp) this.endFtp();
+		if (this.sim.tailnet === 'running') this.sim.tailnet = 'stopped';
+		this.overlays = [];
+		this.isRestarting = true;
+		this.setupTimer = setTimeout(() => {
+			this.isRestarting = false;
+			this.sim.isCompanionRunning = this.sim.hasCompanionBooted;
+			if (this.isCompanionSetupPending) this.resumeCompanionSetup();
+		}, 2500);
+	}
+
+	private resumeCompanionSetup(): void {
+		if (this.sim.isCompanionRunning) {
+			this.isCompanionSetupPending = false;
+			return this.askCompanion();
+		}
+		this.openOverlay({
+			kind: 'ask',
+			action: 'setup',
+			title: "VitaCompanion isn't running",
+			verb: 'Open setup'
+		});
+	}
+
 	launchWithUpdate(): void {
 		this.setTailnetState('stopped');
 		this.daemonVersion = OLD_DAEMON_VERSION;
@@ -1872,7 +1922,7 @@ class App {
 				kind: 'ask',
 				action: 'update',
 				title: 'New version available, update?',
-				note: `Tailnet Daemon ${DAEMON_VERSION}`,
+				note: `Tailnet MCP ${DAEMON_VERSION}`,
 				verb: 'Update',
 				dismiss: 'Not now'
 			}
@@ -1883,10 +1933,8 @@ class App {
 		if (this.isCompanionShared) {
 			this.isCompanionShared = false;
 			this.sleepDaemon();
-		} else if (!this.sim.isCompanionRunning)
-			this.openOverlay({ kind: 'link', title: 'Set up VitaCompanion', url: COMPANION_URL });
-		else if (this.tailnetBlock()) this.say(this.tailnetBlock()!);
-		else this.openTailnet('companion');
+		} else if (this.tailnetBlock()) this.say(this.tailnetBlock()!);
+		else this.openTailnet(this.sim.isCompanionRunning ? 'companion' : 'setup');
 	}
 
 	tailnetActions(): { id: TailnetAction; label: string }[] {
@@ -1909,7 +1957,7 @@ class App {
 				verb: 'Sign out'
 			});
 		else if (action === 'remove')
-			this.openOverlay({ kind: 'ask', action, title: 'Remove Tailnet Daemon?', verb: 'Remove' });
+			this.openOverlay({ kind: 'ask', action, title: 'Remove Tailnet MCP?', verb: 'Remove' });
 		else {
 			const block = this.tailnetBlock();
 			if (block) return this.say(block);
@@ -1920,12 +1968,20 @@ class App {
 		}
 	}
 
+	dismissAsk(action: AskAction): void {
+		this.closeOverlay();
+		if (action === 'setup') this.isCompanionSetupPending = false;
+		if (action === 'companion') this.sleepDaemon();
+	}
+
 	runAsk(action: AskAction): void {
 		this.closeOverlay();
 		if (action === 'companion') {
-			this.isCompanionShared = true;
+			this.openTailnet('share');
 			return;
 		}
+		if (action === 'setup') return this.openTailnet('setup');
+		if (action === 'restart') return this.restartVita();
 		if (action === 'update') {
 			this.openOverlay({ kind: 'tailnet', stage: { state: 'confirm' }, goal: 'settings' });
 			this.installDaemon();
@@ -1941,7 +1997,7 @@ class App {
 		this.sim.tailnet = 'none';
 		this.daemonVersion = null;
 		this.isCompanionShared = false;
-		this.say('Tailnet Daemon removed.');
+		this.say('Tailnet MCP removed.');
 	}
 
 	usbDevices(): string[] {
@@ -2586,7 +2642,7 @@ class App {
 			{
 				key: 'tailnet',
 				kind: 'choice',
-				label: 'Tailnet Daemon',
+				label: 'Tailnet MCP',
 				value: !this.sim.isFirmwareSupported
 					? 'Not on 3.74'
 					: !this.daemonVersion
@@ -2759,6 +2815,7 @@ class App {
 	// Input
 
 	press(btn: Button): void {
+		if (this.isRestarting) return;
 		const o = this.topOverlay();
 		if (o) return this.pressOverlay(o, btn);
 		switch (btn) {
@@ -3027,10 +3084,11 @@ class App {
 			}
 			case 'ask':
 				if (btn === 'cross') this.runAsk(o.action);
-				else if (btn === 'circle') this.closeOverlay();
+				else if (btn === 'circle') this.dismissAsk(o.action);
 				return;
 			case 'link':
-				if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+				if (btn === 'cross') this.askRestart();
+				else if (btn === 'circle') this.closeLink();
 				return;
 			case 'ftpstop':
 				if (btn === 'cross') this.stopFtp();

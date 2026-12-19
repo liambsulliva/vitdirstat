@@ -19,7 +19,7 @@
 			<span class="font-bold text-fg">×</span>
 			{overlay.verb}
 		</button>
-		<button class="ml-4 hover:text-fg" onclick={() => app.closeOverlay()}>
+		<button class="ml-4 hover:text-fg" onclick={() => app.dismissAsk(overlay.action)}>
 			<span class="font-bold text-fg">○</span>
 			{overlay.dismiss ?? 'Cancel'}
 		</button>

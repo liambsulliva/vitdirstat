@@ -35,6 +35,9 @@
 	<Sidebar />
 	<Footer />
 	<Overlays />
+	{#if app.isRestarting}
+		<div class="absolute inset-0 z-50 bg-black" role="status" aria-label="Restarting"></div>
+	{/if}
 	{#if app.toast}
 		<div
 			class="absolute bottom-[52px] left-6 z-50 max-w-[640px] border border-line bg-card px-4 py-3 text-meta"
