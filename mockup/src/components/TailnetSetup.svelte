@@ -48,11 +48,11 @@
 		{:else if stage.state === 'starting'}
 			<h2 class="text-heading font-bold tracking-[-0.02em]">Connecting to Tailscale…</h2>
 		{:else if stage.state === 'signin'}
-			<h2 class="text-heading font-bold tracking-[-0.02em]">Sign in to Tailscale</h2>
-			<QrCode text={app.signInUrl} />
-			<p class="truncate text-meta" use:fit>
-				{app.signInUrl.replace('https://', '')}
-			</p>
+			<div class="flex flex-col items-center gap-4 text-center">
+				<h2 class="text-heading font-bold tracking-[-0.02em]">Sign in to Tailscale</h2>
+				<QrCode text={app.signInUrl} />
+				<p class="max-w-full truncate text-meta" use:fit>{app.signInUrl.replace('https://', '')}</p>
+			</div>
 		{:else}
 			<div class="flex flex-col gap-1">
 				<h2 class="text-heading font-bold tracking-[-0.02em]">{stage.title}</h2>
@@ -61,7 +61,11 @@
 		{/if}
 	</div>
 	{#if stage.state !== 'installing'}
-		<p class="border-t border-line px-6 py-3 text-meta text-muted">
+		<p
+			class="border-t border-line px-6 py-3 text-meta text-muted {stage.state === 'signin'
+				? 'text-center'
+				: ''}"
+		>
 			{#if stage.state === 'confirm'}
 				<button class="mr-4 hover:text-fg" onclick={() => app.installDaemon()}>
 					<span class="font-bold text-fg">×</span>
