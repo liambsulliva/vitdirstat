@@ -47,3 +47,5 @@ v1.1.0 is ready only when all of these pass on the same commit. A skipped test c
 4. Tailnet MCP's own suite, the 43 tests in its `tailnet/TESTS.md`, on the exact release VitDirStat downloads. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
 
 Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run before the rest is built, because the design depends on them.
+
+The VitDirStat side waits for tests 2 and 3 in Tailnet MCP's `tailnet/TESTS.md`. The Vita's launcher log up to 2026-11-24 has 835 service starts that ended within 5 seconds, and every run of five or more recovered only after the bubble was opened. The likely cause is that the system ends the service while the bubble's LiveArea card is closed, which would rule out starting it from VitDirStat.
