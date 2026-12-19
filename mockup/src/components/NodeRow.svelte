@@ -2,6 +2,7 @@
 	import { FLAG_VIRTUAL, dominantCategory, formatSize, type NodeId } from '../core';
 	import { app } from '../lib/app.svelte';
 	import { TOKENS, categoryColour } from '../lib/palette';
+	import { fit } from '../lib/fit';
 
 	interface NodeRowProps {
 		id: NodeId;
@@ -48,7 +49,7 @@
 					? '/'
 					: ''}
 			</span>
-			<span class="truncate text-small text-muted">{detail}</span>
+			<span class="truncate text-small text-muted" use:fit>{detail}</span>
 		</span>
 		{#if isMarked}
 			<span class="text-small font-bold">Marked</span>

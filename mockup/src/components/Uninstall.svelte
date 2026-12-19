@@ -4,6 +4,7 @@
 	import HoldBar from './HoldBar.svelte';
 	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface UninstallProps {
 		overlay: Extract<Overlay, { kind: 'uninstall' }>;
@@ -58,7 +59,7 @@
 						</span>
 						<span class="flex min-w-0 flex-1 flex-col">
 							<span class="text-meta">{row.label}</span>
-							<span class="truncate text-small text-muted">
+							<span class="truncate text-small text-muted" use:fit>
 								{row.detail}{row.confidence !== null ? `, ${matchLabel(row.confidence)}` : ''}
 							</span>
 						</span>

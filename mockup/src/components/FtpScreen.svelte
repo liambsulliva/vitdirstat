@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface FtpScreenProps {
 		via: 'lan' | 'tailnet';
@@ -44,7 +45,9 @@
 				</div>
 			{/if}
 			{#if usbDevice}
-				<p class="truncate text-meta">{usbDevice} is connected over USB, so FTP can't reach it.</p>
+				<p class="truncate text-meta" use:fit>
+					{usbDevice} is connected over USB, so FTP can't reach it.
+				</p>
 			{/if}
 		</div>
 	{/if}

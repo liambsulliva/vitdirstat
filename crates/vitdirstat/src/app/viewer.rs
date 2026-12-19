@@ -402,8 +402,8 @@ fn draw_chrome(app: &mut App) {
     app.text(end + 12, y, kind.label(), META, palette::FG_MUTED);
     app.text(right - info_w, y, &info, META, palette::FG_MUTED);
     let y = app.baseline(36, 16.0, SMALL);
-    let path = app.truncate(&path, SMALL, right - PAD);
-    app.text(PAD, y, &path, SMALL, palette::FG_MUTED);
+    let (path, fitted) = app.fit(&path, SMALL, right - PAD);
+    app.text(PAD, y, &path, fitted, palette::FG_MUTED);
     app.fill(Rect::new(0, TOP - 1, SCREEN_W as i32, 1), palette::BORDER);
     app.fill(Rect::new(0, BOTTOM, SCREEN_W as i32, 1), palette::BORDER);
     let y = app.baseline(BOTTOM + 1 + 8, 22.5, META);
@@ -553,8 +553,8 @@ fn draw_sfo(app: &mut App) {
     let name = app.truncate(&v.name, HEADING.bold(), inner);
     app.text(x, y, &name, HEADING.bold(), palette::FG);
     let y = app.baseline(panel.y + 1 + 42, 16.0, SMALL);
-    let path = app.truncate(&v.path, SMALL, inner);
-    app.text(x, y, &path, SMALL, palette::FG_MUTED);
+    let (path, fitted) = app.fit(&v.path, SMALL, inner);
+    app.text(x, y, &path, fitted, palette::FG_MUTED);
     app.fill(Rect::new(panel.x + 1, panel.y + 1 + 62, panel.w - 2, 1), palette::BORDER);
     let mut row_top = panel.y + 1 + 63 + 8;
     for (i, (key, value)) in rows.iter().enumerate().skip(top).take(visible) {
@@ -564,8 +564,8 @@ fn draw_sfo(app: &mut App) {
         }
         let y = app.baseline(row_top, 30.0, META);
         app.text_on(x, y, key, META, palette::FG_MUTED, ground);
-        let value = app.truncate(value, META, inner - SFO_KEY_W - 16);
-        app.text_on(x + SFO_KEY_W + 16, y, &value, META, palette::FG, ground);
+        let (value, fitted) = app.fit(value, META, inner - SFO_KEY_W - 16);
+        app.text_on(x + SFO_KEY_W + 16, y, &value, fitted, palette::FG, ground);
         row_top += 30;
     }
     let footer = panel.bottom() - 1 - 47;

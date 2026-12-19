@@ -180,9 +180,9 @@ pub(super) fn draw(app: &mut App) {
                 let label = app.truncate(row.label, BODY, room);
                 let end = app.text_on(PAD_X, y, &label, BODY, palette::FG, ground);
                 if let Some(hint) = choice.hint.or(row.hint) {
-                    let hint = app.truncate(hint, SMALL, PAD_X + room - end - 6);
+                    let (hint, fitted) = app.fit(hint, SMALL, PAD_X + room - end - 6);
                     let hy = app.baseline(top, h as f32, SMALL);
-                    app.text_on(end + 6, hy, &hint, SMALL, palette::FG_MUTED, ground);
+                    app.text_on(end + 6, hy, &hint, fitted, palette::FG_MUTED, ground);
                 }
                 let (style, colour) = if choice.is_muted { (META, palette::FG_MUTED) } else { (META.bold(), palette::FG) };
                 let w = app.width(choice.label, style);

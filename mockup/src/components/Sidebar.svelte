@@ -2,6 +2,7 @@
 	import { NO_NODE, formatCount, formatShare, formatSize } from '../core';
 	import { app } from '../lib/app.svelte';
 	import Legend from './Legend.svelte';
+	import { fit } from '../lib/fit';
 
 	const details = $derived.by(() => {
 		void app.version;
@@ -57,10 +58,10 @@
 			</h2>
 			<p class="text-body leading-snug">{details.size}</p>
 			{#if details.category}
-				<p class="truncate text-meta text-muted">{details.category}</p>
+				<p class="truncate text-meta text-muted" use:fit>{details.category}</p>
 			{/if}
 			{#if details.owner}
-				<p class="truncate text-meta text-muted">{details.owner}</p>
+				<p class="truncate text-meta text-muted" use:fit>{details.owner}</p>
 			{/if}
 		{/if}
 	</div>

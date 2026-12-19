@@ -260,16 +260,16 @@ impl App {
         top += HEADING_H;
         if !line.is_empty() {
             top += 4;
-            let line = self.truncate(&line, META, w);
+            let (line, fitted) = self.fit(&line, META, w);
             let y = self.baseline(top, LINE_H as f32, META);
-            self.text(x, y, &line, META, line_colour);
+            self.text(x, y, &line, fitted, line_colour);
             top += LINE_H;
         }
         if let Some(note) = note {
             top += 4;
-            let note = self.truncate(note, META, w);
+            let (note, fitted) = self.fit(note, META, w);
             let y = self.baseline(top, LINE_H as f32, META);
-            self.text(x, y, &note, META, palette::FG_MUTED);
+            self.text(x, y, &note, fitted, palette::FG_MUTED);
         }
         let rule = panel.y + 1 + body_h;
         self.fill(Rect::new(panel.x + 1, rule, panel.w - 2, 1), palette::BORDER);

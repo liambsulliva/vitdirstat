@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface SfoViewerProps {
 		overlay: Extract<Overlay, { kind: 'sfo' }>;
@@ -17,7 +18,7 @@
 <Panel label="param.sfo" width={600}>
 	<div class="flex flex-col gap-1 border-b border-line px-6 py-4">
 		<h2 class="truncate text-heading font-bold tracking-[-0.02em]">{overlay.name}</h2>
-		<p class="truncate text-small text-muted">{overlay.path}</p>
+		<p class="truncate text-small text-muted" use:fit>{overlay.path}</p>
 	</div>
 	<ul class="no-scrollbar min-h-0 overflow-y-auto py-1">
 		{#each overlay.rows as [key, value], i (key)}

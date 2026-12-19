@@ -1,15 +1,17 @@
 <script lang="ts">
+	import { fit } from '../lib/fit';
 	interface ModalProgressProps {
 		/** Done so far, from 0 to 1. */
 		share: number;
 		/** The step or file in hand, which each update replaces. */
 		line: string;
-		/** Muted text at the right, such as "1.20 GB of 3.40 GB". */
-		detail?: string;
+		/** More readings under the share done, one to a line, such as Size or Time left. */
+		readings?: [string, string][];
 	}
 
-	let { share, line, detail = '' }: ModalProgressProps = $props();
-	const percent = $derived(Math.round(Math.min(1, Math.max(0, share)) * 100));
+	let { share, line, readings = [] }: ModalProgressProps = $props();
+	const percent = $derived(Math.floor(Math.min(1, Math.max(0, share)) * 100));
+	const rows = $derived<[string, string][]>([['Done', `${percent}%`], ...readings]);
 </script>
 
 <div class="flex flex-col gap-2" aria-live="polite">
@@ -22,8 +24,11 @@
 	>
 		<div class="h-full bg-fg" style="width: {percent}%"></div>
 	</div>
-	<div class="flex items-baseline justify-between gap-4 text-meta">
-		<p class="min-w-0 truncate text-muted">{line}</p>
-		<p class="shrink-0 text-muted tabular-nums">{detail || `${percent}%`}</p>
-	</div>
+	<p class="truncate text-meta text-muted" use:fit>{line}</p>
+	<dl class="grid grid-cols-[120px_1fr] text-meta">
+		{#each rows as [label, value] (label)}
+			<dt class="text-muted">{label}</dt>
+			<dd class="truncate tabular-nums" use:fit>{value}</dd>
+		{/each}
+	</dl>
 </div>

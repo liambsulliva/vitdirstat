@@ -26,6 +26,9 @@ pub const BODY: Style = Style::new(18);
 pub const META: Style = Style::new(15);
 pub const SMALL: Style = Style::new(13);
 
+/// The smallest size `fit` shrinks text to.
+pub const FIT_MIN: u8 = 11;
+
 const ELLIPSIS: char = '…';
 
 pub trait Measure {
@@ -67,6 +70,24 @@ pub fn truncate(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> String 
     out.truncate(out.trim_end().len());
     out.push(ELLIPSIS);
     out
+}
+
+/// `s` and the style to draw it in: `style` when it fits `max` px, else the
+/// largest size down to `FIT_MIN` that does, else cut there with an ellipsis.
+pub fn fit(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> (String, Style) {
+    let mut at = style;
+    loop {
+        let w = width(m, s, at);
+        if w <= max {
+            return (s.to_string(), at);
+        }
+        if at.size <= FIT_MIN {
+            return (truncate(m, s, at, max), at);
+        }
+        // Width follows size closely, so this skips sizes that can't fit.
+        let guess = (at.size as i32 * max.max(0) / w + 1).min(at.size as i32 - 1);
+        at.size = guess.max(FIT_MIN as i32) as u8;
+    }
 }
 
 /// A run of text in one style.

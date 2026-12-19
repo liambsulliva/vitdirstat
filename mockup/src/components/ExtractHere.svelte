@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { NO_NODE, formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
-	import { stem } from '../lib/fileops';
+	import { jobReadings, stem } from '../lib/fileops';
 	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface ExtractHereProps {
 		overlay: Extract<Overlay, { kind: 'extract' }>;
@@ -35,7 +36,7 @@
 			</h2>
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				<dt class="text-muted">Into</dt>
-				<dd class="truncate">{into}/</dd>
+				<dd class="truncate" use:fit>{into}/</dd>
 				<dt class="text-muted">Unpacked</dt>
 				<dd>About {formatSize(need)}</dd>
 				<dt class="text-muted">Free on {device.device}</dt>
@@ -71,11 +72,7 @@
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">
 				Extracting {tree.name[target]}
 			</h2>
-			<ModalProgress
-				{share}
-				line={app.jobFile()}
-				detail={job ? `${formatSize(job.doneBytes)} of ${formatSize(job.totalBytes)}` : ''}
-			/>
+			<ModalProgress {share} line={app.jobFile()} readings={job ? jobReadings(job) : []} />
 		</div>
 		<p class="border-t border-line px-6 py-3 text-meta text-muted">
 			<button class="hover:text-fg" onclick={() => app.cancelJob()}>

@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
+	import { jobReadings } from '../lib/fileops';
 	import ModalProgress from './ModalProgress.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface InstallConfirmProps {
 		overlay: Extract<Overlay, { kind: 'install' }>;
@@ -30,12 +32,12 @@
 		<div class="flex flex-col gap-4 px-6 py-4">
 			<div class="flex flex-col gap-0.5">
 				<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Install {info.title}</h2>
-				<p class="truncate text-small text-muted">{app.model.tree.path(overlay.target)}</p>
+				<p class="truncate text-small text-muted" use:fit>{app.model.tree.path(overlay.target)}</p>
 			</div>
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				{#each rows as [label, value] (label)}
 					<dt class="text-muted">{label}</dt>
-					<dd class="truncate">{value}</dd>
+					<dd class="truncate" use:fit>{value}</dd>
 				{/each}
 			</dl>
 			{#if info.replaces}
@@ -58,7 +60,7 @@
 	{:else if overlay.stage.state === 'running'}
 		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Installing {info.title}</h2>
-			<ModalProgress {share} line={app.jobFile()} />
+			<ModalProgress {share} line={app.jobFile()} readings={job ? jobReadings(job) : []} />
 		</div>
 		<p class="border-t border-line px-6 py-3 text-meta text-muted">
 			<button class="hover:text-fg" onclick={() => app.cancelJob()}>

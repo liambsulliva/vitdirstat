@@ -739,3 +739,54 @@ fn a_toast_shows_over_an_open_modal() {
     let rgb = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], 0]);
     assert_eq!(rgb, app.palette[vitdirstat_core::palette::CARD as usize] & 0xffffff, "the toast was dimmed");
 }
+
+#[test]
+fn a_running_jobs_readings_each_get_a_line_that_fits() {
+    use super::modal::{Block, MODAL_W};
+    let (_card, tree, mut app) = setup("readings");
+    let labels = |v: &super::ops::JobView| -> Vec<(String, String)> {
+        super::ops_draw::readings(v)
+            .into_iter()
+            .filter_map(|b| if let Block::Info { label, value } = b { Some((label, value)) } else { None })
+            .collect()
+    };
+    let mut v = view(&app, "Copying gamex", Op::Copy, Some("uma0:"), 1 << 40, (1 << 41) - 1);
+    v.progress.current = "a-file-with-a-name-long-enough-to-fill-the-whole-dialog-by-itself.bin".into();
+    v.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(59_999)).unwrap_or(v.started);
+    let rows = labels(&v);
+    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Done", "Size", "Time left"]);
+    assert_eq!(rows[0].1, "50%");
+    for (label, value) in &rows {
+        let w = app.width(value, vitdirstat_core::text::META);
+        assert!(w <= MODAL_W - 2 - 48 - 120, "{label}: {value} is {w} px and gets cut off");
+    }
+    app.ops.screens = vec![super::ops::Screen::Progress];
+    app.update_job(v);
+    app.relayout(&tree, status());
+    assert_modal(&app, "readings");
+    let tall = app.panel.unwrap().h;
+    // Before there's an estimate the line is already there, so the modal
+    // doesn't grow once the job gets going.
+    let early = view(&app, "Copying gamex", Op::Copy, Some("uma0:"), 1, 1000);
+    assert_eq!(labels(&early)[2].1, "Estimating…");
+    app.update_job(early);
+    app.relayout(&tree, status());
+    assert_eq!(app.panel.unwrap().h, tall);
+    assert_eq!(labels(&view(&app, "Deleting gamex", Op::Delete, None, 0, 1000))[1].0, "Files");
+}
+
+#[test]
+fn metadata_shrinks_before_it_is_cut() {
+    use vitdirstat_core::text::{FIT_MIN, META};
+    let (_card, _tree, mut app) = setup("fit");
+    let line = "uma0:VitDirStat/a/folder/with/a/long/path";
+    let w = app.width(line, META);
+    assert_eq!(app.fit(line, META, w), (line.to_string(), META), "what fits keeps its size");
+    let (text, style) = app.fit(line, META, w * 4 / 5);
+    assert_eq!(text, line, "nothing is cut while a smaller size fits");
+    assert!(style.size < META.size && style.size >= FIT_MIN);
+    assert!(app.width(&text, style) <= w * 4 / 5);
+    let (text, style) = app.fit(line, META, w / 3);
+    assert!(text.ends_with('…') && style.size == FIT_MIN);
+    assert!(app.width(&text, style) <= w / 3);
+}

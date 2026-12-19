@@ -3,7 +3,8 @@
 //! `HoldBar` draw it: a centred panel with a 1 px border, laid out top
 //! down from a list of blocks. [`App::modal`] measures the blocks, draws
 //! the panel and returns where each block landed, in order, for touch.
-//! Every line is one line: text that doesn't fit ends with an ellipsis.
+//! Every line is one line: metadata that doesn't fit gets smaller, and
+//! whatever still doesn't fit ends with an ellipsis.
 
 use vitdirstat_core::text::{BODY, HEADING, META, SMALL, Style};
 use vitdirstat_core::{Rect, format, palette};
@@ -75,15 +76,14 @@ pub(super) enum Block {
     Rule,
     Row(RowSpec),
     /// A muted label column 120 px wide and a value, as "Into" or "Free".
-    /// Extract and Install use it (`files.rs`).
-    #[allow(dead_code)]
+    /// Extract, Install and a running job's numbers use it.
     Info { label: String, value: String },
     /// One line of text, bold or plain, with the panel's padding.
     Note { text: String, bold: bool, muted: bool },
     /// The hold-to-confirm bar across the panel, filled `share` of the way.
     Hold { label: String, detail: String, share: f32, focused: bool },
-    /// The bar, the step in hand and the detail at its right.
-    Progress { share: f64, line: String, detail: String },
+    /// The bar and the step or file in hand. Its numbers follow as `Info`.
+    Progress { share: f64, line: String },
     /// The destination picker's device line: "< uma0 >" and its room.
     Device { device: String, muted: bool, room: String },
     /// Empty space.
@@ -105,7 +105,7 @@ impl Block {
             Block::Info { .. } => LINE_H,
             Block::Note { .. } => LINE_H + 8,
             Block::Hold { .. } => 56,
-            Block::Progress { .. } => 6 + 8 + LINE_H + 16,
+            Block::Progress { .. } => 6 + 8 + LINE_H + 8,
             Block::Device { .. } => 8 + LINE_H + 8,
             Block::Gap(h) => *h,
             Block::Footer(_) => 1 + FOOTER_H,
@@ -134,37 +134,34 @@ impl App {
                     let y = self.baseline(top + HEAD_TOP, 28.0, HEADING.bold());
                     self.text(x, y, &t, HEADING.bold(), palette::FG);
                     if let Some(line) = line {
-                        let l = self.truncate(line, META, inner);
+                        let (l, fitted) = self.fit(line, META, inner);
                         let y = self.baseline(top + HEAD_TOP + 28 + 4, LINE_H as f32, META);
-                        self.text(x, y, &l, META, palette::FG_MUTED);
+                        self.text(x, y, &l, fitted, palette::FG_MUTED);
                     }
                 }
                 Block::Rule => self.fill(r, palette::BORDER),
                 Block::Row(spec) => self.modal_row(r, spec),
                 Block::Info { label, value } => {
                     let y = self.baseline(top, LINE_H as f32, META);
-                    let l = self.truncate(label, META, 112);
-                    self.text(x, y, &l, META, palette::FG_MUTED);
-                    let v = self.truncate(value, META, inner - 120);
-                    self.text(x + 120, y, &v, META, palette::FG);
+                    let (l, fitted) = self.fit(label, META, 112);
+                    self.text(x, y, &l, fitted, palette::FG_MUTED);
+                    let (v, fitted) = self.fit(value, META, inner - 120);
+                    self.text(x + 120, y, &v, fitted, palette::FG);
                 }
                 Block::Note { text, bold, muted } => {
                     let style = if *bold { META.bold() } else { META };
-                    let t = self.truncate(text, style, inner);
+                    let (t, fitted) = self.fit(text, style, inner);
                     let y = self.baseline(top + 4, LINE_H as f32, style);
-                    self.text(x, y, &t, style, if *muted { palette::FG_MUTED } else { palette::FG });
+                    self.text(x, y, &t, fitted, if *muted { palette::FG_MUTED } else { palette::FG });
                 }
                 Block::Hold { label, detail, share, focused } => self.modal_hold(r, label, detail, *share, *focused),
-                Block::Progress { share, line, detail } => {
+                Block::Progress { share, line } => {
                     let bar = Rect::new(x, top, inner, 6);
                     self.fill(bar, palette::BORDER);
                     self.fill(Rect::new(x, top, (inner as f64 * share.clamp(0.0, 1.0)) as i32, 6), palette::FG);
                     let y = self.baseline(top + 6 + 8, LINE_H as f32, META);
-                    let dw = self.width(detail, META).min(inner / 2);
-                    let d = self.truncate(detail, META, dw);
-                    self.text(x + inner - dw, y, &d, META, palette::FG_MUTED);
-                    let l = self.truncate(line, META, inner - dw - 16);
-                    self.text(x, y, &l, META, palette::FG_MUTED);
+                    let (l, fitted) = self.fit(line, META, inner);
+                    self.text(x, y, &l, fitted, palette::FG_MUTED);
                 }
                 Block::Device { device, muted, room } => {
                     let y = self.baseline(top + 8, LINE_H as f32, META.bold());
@@ -172,10 +169,10 @@ impl App {
                     cx = self.text(cx, y, device, META.bold(), if *muted { palette::FG_MUTED } else { palette::FG }) + 12;
                     let end = self.text(cx, y, ">", META.bold(), palette::FG);
                     let room_w = inner - (end - x) - 16;
-                    let rm = self.truncate(room, SMALL, room_w);
-                    let rw = self.width(&rm, SMALL);
+                    let (rm, fitted) = self.fit(room, SMALL, room_w);
+                    let rw = self.width(&rm, fitted);
                     let ys = self.baseline(top + 8, LINE_H as f32, SMALL);
-                    self.text(x + inner - rw, ys, &rm, SMALL, palette::FG_MUTED);
+                    self.text(x + inner - rw, ys, &rm, fitted, palette::FG_MUTED);
                 }
                 Block::Gap(_) => {}
                 Block::Footer(hints) => {
@@ -245,14 +242,15 @@ impl App {
         self.text_on(x, y, &label, label_style, if spec.muted { palette::FG_MUTED } else { palette::FG }, ground);
         if let Some((t, w)) = right {
             let style: Style = if spec.small_label { SMALL } else { META };
-            let t = self.truncate(&t, style, w);
+            let (t, fitted) = self.fit(&t, style, w);
+            let w = self.width(&t, fitted);
             let ry = self.baseline(label_top, label_h, style);
-            self.text_on(right_edge - w, ry, &t, style, palette::FG_MUTED, ground);
+            self.text_on(right_edge - w, ry, &t, fitted, palette::FG_MUTED, ground);
         }
         if let Some(detail) = &spec.detail {
-            let d = self.truncate(detail, SMALL, right_edge - x);
+            let (d, fitted) = self.fit(detail, SMALL, right_edge - x);
             let dy = self.baseline(r.y + 8 + 25, SMALL_H as f32, SMALL);
-            self.text_on(x, dy, &d, SMALL, palette::FG_MUTED, ground);
+            self.text_on(x, dy, &d, fitted, palette::FG_MUTED, ground);
         }
     }
 
@@ -347,16 +345,12 @@ impl App {
     }
 }
 
-/// "1.2 GB of 3.4 GB" or "1,024 of 9,000 files", for a progress line.
-pub(super) fn of(done: u64, total: u64, files: bool) -> String {
-    if files {
-        format!("{} of {} {}", thousands(done), thousands(total), if total == 1 { "file" } else { "files" })
-    } else {
-        format!("{} of {}", format::size(done), format::size(total))
-    }
+/// "1.2 GB of 3.4 GB", for a progress line.
+pub(super) fn of(done: u64, total: u64) -> String {
+    format!("{} of {}", format::size(done), format::size(total))
 }
 
-fn thousands(n: u64) -> String {
+pub(super) fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

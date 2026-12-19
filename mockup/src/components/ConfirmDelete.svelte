@@ -4,6 +4,7 @@
 	import { noteSentence } from '../lib/explain';
 	import HoldBar from './HoldBar.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface ConfirmDeleteProps {
 		ids: NodeId[];
@@ -35,7 +36,7 @@
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">
 			Delete {formatCount(rows.length, 'item', 'items')}
 		</p>
-		<p class="truncate text-meta text-muted">
+		<p class="truncate text-meta text-muted" use:fit>
 			{formatSize(total)}{warnings > 0
 				? ` with ${formatCount(warnings, 'warning', 'warnings')}`
 				: ''}
@@ -47,7 +48,7 @@
 				<div class="flex min-w-0 flex-1 flex-col">
 					<span class="truncate text-meta">{row.name}</span>
 					{#if row.warning}
-						<span class="truncate text-small">{row.warning}</span>
+						<span class="truncate text-small" use:fit>{row.warning}</span>
 					{/if}
 				</div>
 				<span class="shrink-0 text-meta text-muted tabular-nums">{formatSize(row.size)}</span>

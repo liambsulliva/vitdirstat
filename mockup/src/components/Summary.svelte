@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface SummaryProps {
 		overlay: Extract<Overlay, { kind: 'summary' }>;
@@ -29,7 +30,7 @@
 <Panel label={overlay.title} width={520} isDismissable={!overlay.recovery}>
 	<div class="flex flex-col gap-1 px-6 pt-4 pb-3" aria-live="polite">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{overlay.title}</p>
-		{#if overlay.lead}<p class="truncate text-meta text-muted">{overlay.lead}</p>{/if}
+		{#if overlay.lead}<p class="truncate text-meta text-muted" use:fit>{overlay.lead}</p>{/if}
 	</div>
 	<ul class="no-scrollbar max-h-[180px] overflow-y-auto border-t border-line">
 		{#each overlay.sections.filter((s) => s.heading !== 'Done' || overlay.recovery) as section (section.heading)}
@@ -39,7 +40,7 @@
 						<span class="truncate">{row.name}</span>
 						<span class="shrink-0 text-small text-muted">{section.heading}</span>
 					</span>
-					<span class="truncate text-small text-muted">{row.detail}</span>
+					<span class="truncate text-small text-muted" use:fit>{row.detail}</span>
 				</li>
 			{/each}
 		{/each}
@@ -54,7 +55,7 @@
 				onclick={() => app.resolveRecovery(i === 0)}
 			>
 				<span class="text-body font-bold">{choice.label}</span>
-				<span class="truncate text-small text-muted">{choice.detail}</span>
+				<span class="truncate text-small text-muted" use:fit>{choice.detail}</span>
 			</button>
 		{/each}
 		<p class="px-6 py-3 text-meta text-muted">

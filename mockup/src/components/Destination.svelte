@@ -2,6 +2,7 @@
 	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface DestinationProps {
 		overlay: Extract<Overlay, { kind: 'dest' }>;
@@ -40,13 +41,13 @@
 <Panel label="{verb} to" width={520}>
 	<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{verb} {what} to</p>
-		<p class="truncate text-meta text-muted">{path}</p>
+		<p class="truncate text-meta text-muted" use:fit>{path}</p>
 	</div>
 	<div class="flex items-baseline gap-3 border-y border-line px-6 py-2 text-meta">
 		<button class="font-bold text-fg" onclick={() => app.setDestDevice(overlay, -1)}>&lt;</button>
 		<span class="font-bold {device.isLocked ? 'text-muted' : ''}">{device.device}</span>
 		<button class="font-bold text-fg" onclick={() => app.setDestDevice(overlay, 1)}>&gt;</button>
-		<span class="ml-auto truncate text-small text-muted">{room}</span>
+		<span class="ml-auto truncate text-small text-muted" use:fit>{room}</span>
 	</div>
 	<ul class="no-scrollbar max-h-[200px] overflow-y-auto">
 		<li bind:this={items[0]}>
@@ -97,7 +98,7 @@
 		</button>
 	</div>
 	{#if block}
-		<p class="truncate px-6 pb-3 text-meta">{block}</p>
+		<p class="truncate px-6 pb-3 text-meta" use:fit>{block}</p>
 	{/if}
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
 		<span class="font-bold text-fg">×</span> Open

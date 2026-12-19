@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface NameDialogProps {
 		overlay: Extract<Overlay, { kind: 'name' }>;
@@ -47,7 +48,7 @@
 <Panel label={title} width={520}>
 	<div class="flex flex-col gap-1 px-6 pt-4 pb-3">
 		<p class="truncate text-heading font-bold tracking-[-0.02em]">{title}</p>
-		<p class="truncate text-meta text-muted">{where}</p>
+		<p class="truncate text-meta text-muted" use:fit>{where}</p>
 	</div>
 	<button
 		class="flex h-[48px] w-full items-center justify-between border-y border-line px-6 text-left {overlay.index ===
@@ -65,10 +66,10 @@
 		</span>
 	</button>
 	{#if problem && !isUntouched}
-		<p class="truncate px-6 pt-3 text-meta">{problem}</p>
+		<p class="truncate px-6 pt-3 text-meta" use:fit>{problem}</p>
 	{/if}
 	{#if caution}
-		<p class="truncate px-6 pt-3 text-small">{caution}</p>
+		<p class="truncate px-6 pt-3 text-small" use:fit>{caution}</p>
 	{/if}
 	<button
 		class="mt-3 flex h-[48px] w-full items-center border-t border-line px-6 text-left text-body font-bold {overlay.index ===

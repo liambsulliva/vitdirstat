@@ -8,8 +8,8 @@ use vitdirstat_core::fileop::{Op, Section, file_name, join, same_name};
 use vitdirstat_core::text::{self, BODY, META, Span, Style};
 use vitdirstat_core::{Rect, Tree, format, palette};
 
-use super::modal::{Block, Check, Icon, RowSpec, of};
-use super::ops::{Hit, NameMode, Screen};
+use super::modal::{Block, Check, Icon, RowSpec, of, thousands};
+use super::ops::{Hit, JobView, NameMode, Screen};
 use super::{App, SCREEN_H, SCREEN_W};
 use crate::font;
 
@@ -216,30 +216,18 @@ impl App {
         }
         let share = job.progress.share(job.op);
         let p = &job.progress;
-        let elapsed = job.started.elapsed().as_secs_f64();
-        let mut detail = vec![format!("{}%", (share * 100.0).floor() as u32)];
-        match job.op {
-            Op::Rename => {}
-            Op::Delete => detail.push(of(p.done_files, p.total_files, true)),
-            _ => detail.push(of(p.done_bytes, p.total_bytes, false)),
-        }
-        if share > 0.04 && share < 1.0 {
-            detail.push(format!("{} left", duration(elapsed * (1.0 - share) / share)));
-        }
         let line = if p.current.is_empty() { "Finishing".to_string() } else { p.current.clone() };
         let to = match (&job.dest, job.op) {
             (Some(d), Op::Copy | Op::Move | Op::Extract | Op::Install) => Some(format!("To {d}")),
             _ => None,
         };
         let stop = if job.stopping { ("", "Stopping after this file.") } else { ("○", "Stop") };
-        let blocks = [
-            Block::Heading { title: format!("{}…", job.title), line: to },
-            Block::Progress { share, line, detail: detail.join(", ") },
-            footer(&[stop]),
-        ];
+        let mut blocks = vec![Block::Heading { title: format!("{}…", job.title), line: to }, Block::Progress { share, line }];
+        blocks.extend(readings(&job));
+        blocks.push(footer(&[stop]));
         let rects = self.modal(&blocks);
         if !job.stopping {
-            self.ops.hits.push((rects[2], Hit::Back));
+            self.ops.hits.push((rects[blocks.len() - 1], Hit::Back));
         }
     }
 
@@ -249,8 +237,13 @@ impl App {
         let for_all = self.ops.conflict_for_all;
         let replace = c.replace_block.clone().or_else(|| c.there.is_dir.then(|| "Deletes the folder there and everything in it first.".into()));
         let options = [("Replace", replace), ("Keep both", Some(format!("Saves this one as {}.", c.both))), ("Skip", None)];
-        let line = format!("The one in {} is {}, and this one is {}.", c.dest, format::size(c.there.bytes), format::size(c.this.bytes));
-        let mut blocks = vec![Block::Heading { title: format!("{} is already there", c.name), line: Some(line) }];
+        let mut blocks = vec![
+            Block::Heading { title: format!("{} is already there", c.name), line: Some(format!("In {}", c.dest)) },
+            Block::Info { label: "Already there".into(), value: format::size(c.there.bytes) },
+            Block::Info { label: "This one".into(), value: format::size(c.this.bytes) },
+            Block::Gap(12),
+        ];
+        let first = blocks.len();
         for (i, (label, detail)) in options.iter().enumerate() {
             let off = i == 0 && c.replace_block.is_some();
             blocks.push(Block::Row(RowSpec { rule: true, focused: i == index, muted: off, detail: detail.clone(), ..RowSpec::new(*label) }));
@@ -267,7 +260,7 @@ impl App {
         let rects = self.modal(&blocks);
         for i in 0..3 {
             if !(i == 0 && c.replace_block.is_some()) {
-                self.ops.hits.push((rects[1 + i], Hit::Row(i)));
+                self.ops.hits.push((rects[first + i], Hit::Row(i)));
             }
         }
         self.ops.hits.push((rects[all], Hit::ForAll));
@@ -366,6 +359,27 @@ impl App {
         }
         y
     }
+}
+
+/// A running job's numbers, one to a line under its bar: the share done,
+/// its data or files, and the time left. The lines stay put while it runs,
+/// so the modal keeps its height.
+pub(super) fn readings(job: &JobView) -> Vec<Block> {
+    let p = &job.progress;
+    let share = p.share(job.op);
+    let row = |label: &str, value: String| Block::Info { label: label.into(), value };
+    let mut out = vec![row("Done", format!("{}%", (share * 100.0).floor() as u32))];
+    if job.op != Op::Rename {
+        out.push(match job.op {
+            Op::Delete => row("Files", format!("{} of {}", thousands(p.done_files), thousands(p.total_files))),
+            _ => row("Size", of(p.done_bytes, p.total_bytes)),
+        });
+        let elapsed = job.started.elapsed().as_secs_f64();
+        let left = if share > 0.04 { duration(elapsed * (1.0 - share) / share) } else { "Estimating…".into() };
+        out.push(row("Time left", left));
+    }
+    out.push(Block::Gap(16));
+    out
 }
 
 /// "12 s" or "3 min 4 s".

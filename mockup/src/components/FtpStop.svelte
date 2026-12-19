@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	const clients = $derived(app.ftp?.clients.length ?? 0);
 	const active = $derived(app.ftp?.transfers.filter((t) => t.done < t.bytes).length ?? 0);
@@ -15,7 +16,7 @@
 <Panel label="Stop the FTP server?">
 	<div class="flex flex-col gap-2 px-6 py-4">
 		<h2 class="text-heading font-bold tracking-[-0.02em]">Stop the FTP server?</h2>
-		{#if note}<p class="truncate text-meta">{note}</p>{/if}
+		{#if note}<p class="truncate text-meta" use:fit>{note}</p>{/if}
 	</div>
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
 		<button class="hover:text-fg" onclick={() => app.stopFtp()}>

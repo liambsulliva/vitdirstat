@@ -624,9 +624,9 @@ fn blocks(app: &App, c: &Confirm, stage: &Stage) -> Vec<(Block, Option<Hit>)> {
         (Confirm::Uninstall { .. }, Stage::Running { step }) => {
             out.push(heading(format!("Uninstalling {name}"), None));
             let share = [0.15, 0.6, 0.95][(*step).min(2) as usize];
-            let detail = format!("{}%", (share * 100.0f64).round());
-            out.push((Block::Progress { share, line: uninstall_step(*step).into(), detail }, None));
-            out.push((Block::Gap(8), None));
+            out.push((Block::Progress { share, line: uninstall_step(*step).into() }, None));
+            out.push(info("Done", format!("{}%", (share * 100.0f64).round())));
+            out.push((Block::Gap(16), None));
         }
         (_, Stage::Running { .. }) => {
             let is_extract = matches!(c, Confirm::ExtractHere { .. });
@@ -634,13 +634,8 @@ fn blocks(app: &App, c: &Confirm, stage: &Stage) -> Vec<(Block, Option<Hit>)> {
             let job = app.ops.job.as_ref();
             let share = job.map_or(0.0, |j| j.progress.share(j.op));
             let line = job.map_or(String::new(), |j| file_name(&j.progress.current).to_string());
-            let detail = match job {
-                Some(j) if is_extract => {
-                    format!("{} of {}", format::size(j.progress.done_bytes), format::size(j.progress.total_bytes))
-                }
-                _ => format!("{}%", (share * 100.0).round()),
-            };
-            out.push((Block::Progress { share, line, detail }, None));
+            out.push((Block::Progress { share, line }, None));
+            out.extend(job.map(super::ops_draw::readings).unwrap_or_default().into_iter().map(|b| (b, None)));
             if !job.is_some_and(|j| j.stopping) {
                 out.push((Block::Footer(vec![("○".into(), "Stop".into())]), Some(Hit::Footer(None))));
             }

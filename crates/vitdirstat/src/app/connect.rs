@@ -442,8 +442,8 @@ fn draw_dialog(app: &mut App) {
     app.text(x, y, if tailnet { "FTP over Tailnet" } else { "FTP server" }, HEADING.bold(), palette::FG);
     top += 28 + 12;
     let y = app.baseline(top, 24.0, BODY.bold());
-    let address = app.truncate(&address, BODY.bold(), right - x);
-    app.text(x, y, &address, BODY.bold(), palette::FG);
+    let (address, fitted) = app.fit(&address, BODY.bold(), right - x);
+    app.text(x, y, &address, fitted, palette::FG);
     top += 24 + 16;
 
     match pin {
@@ -479,8 +479,8 @@ fn draw_dialog(app: &mut App) {
         top += 16;
         let y = app.baseline(top, 21.0, META);
         let line = format!("{} is connected over USB, so FTP can't reach it.", dev.trim_end_matches(':'));
-        let line = app.truncate(&line, META, right - x);
-        app.text(x, y, &line, META, palette::FG);
+        let (line, fitted) = app.fit(&line, META, right - x);
+        app.text(x, y, &line, fitted, palette::FG);
     }
     hints(app, inside, &[("×", "Done")]);
     app.dirty = true;
@@ -503,8 +503,8 @@ fn draw_stop(app: &mut App) {
     app.text(x, y, title, HEADING.bold(), palette::FG);
     if !note.is_empty() {
         let y = app.baseline(inside.y + PAD_Y + 28 + 8, 21.0, META);
-        let note = app.truncate(&note, META, inside.w - 2 * PAD_X);
-        app.text(x, y, &note, META, palette::FG);
+        let (note, fitted) = app.fit(&note, META, inside.w - 2 * PAD_X);
+        app.text(x, y, &note, fitted, palette::FG);
     }
     hints(app, inside, &[("×", "Stop"), ("○", "Keep running")]);
     app.dirty = true;

@@ -312,8 +312,8 @@ impl App {
             if room <= 0 {
                 break;
             }
-            let part = self.truncate(part, META, room);
-            end = self.text(end + 12, y, &part, META, palette::FG_MUTED);
+            let (part, fitted) = self.fit(part, META, room);
+            end = self.text(end + 12, y, &part, fitted, palette::FG_MUTED);
         }
         // Right header: the open device and its free space.
         let status = if self.tab + 1 == self.tabs.len() && self.tabs.len() > 1 {
@@ -321,8 +321,8 @@ impl App {
         } else {
             format!("{}, {} free", self.tabs.get(self.tab).cloned().unwrap_or_default(), format::size(self.status.usage.free))
         };
-        let status = self.truncate(&status, META, RIGHT_W - 40);
-        self.text(split + 1 + 20, y, &status, META, palette::FG_MUTED);
+        let (status, fitted) = self.fit(&status, META, RIGHT_W - 40);
+        self.text(split + 1 + 20, y, &status, fitted, palette::FG_MUTED);
 
         let body = header_bottom + 1;
         let mut top = body;
@@ -381,9 +381,9 @@ impl App {
             self.text_on(x, y, &label, BODY, ink, ground);
         }
         if let Some(note) = &row.note {
-            let note = self.truncate(note, SMALL, r.w - 40);
+            let (note, fitted) = self.fit(note, SMALL, r.w - 40);
             let ny = self.baseline(r.y + 34, 18.0, SMALL);
-            self.text_on(x, ny, &note, SMALL, palette::FG_MUTED, ground);
+            self.text_on(x, ny, &note, fitted, palette::FG_MUTED, ground);
         }
     }
 

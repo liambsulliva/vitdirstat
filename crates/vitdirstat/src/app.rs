@@ -1179,15 +1179,15 @@ impl App {
     fn draw_toast(&mut self) {
         self.toast_card = None;
         let Some(message) = self.toast.clone() else { return };
-        let message = self.truncate(&message, META, 640 - 34);
-        let w = self.width(&message, META) + 34;
+        let (message, fitted) = self.fit(&message, META, 640 - 34);
+        let w = self.width(&message, fitted) + 34;
         let h = 12 + 23 + 12 + 2;
         let card = Rect::new(MARGIN, SCREEN_H as i32 - 52 - h, w, h);
         self.fill(card, palette::BORDER);
         self.fill(Rect::new(card.x + 1, card.y + 1, w - 2, h - 2), palette::CARD);
         self.toast_card = Some(card);
         let y = self.baseline(card.y + 1 + 12, 22.5, META);
-        self.text_on(card.x + 17, y, &message, META, palette::FG, palette::CARD);
+        self.text_on(card.x + 17, y, &message, fitted, palette::FG, palette::CARD);
     }
 
     fn text(&mut self, x: i32, y: i32, s: &str, style: Style, colour: u8) -> i32 {
@@ -1243,6 +1243,12 @@ impl App {
 
     fn truncate(&mut self, s: &str, style: Style, max: i32) -> String {
         text::truncate(&mut Shapes(self.font.as_mut()), s, style, max)
+    }
+
+    /// Metadata text and the style to draw it in: smaller when it doesn't
+    /// fit, then cut with an ellipsis.
+    fn fit(&mut self, s: &str, style: Style, max: i32) -> (String, Style) {
+        text::fit(&mut Shapes(self.font.as_mut()), s, style, max)
     }
 
     fn baseline(&mut self, top: i32, line_height: f32, style: Style) -> i32 {
@@ -1320,13 +1326,13 @@ impl App {
         self.text(x, y, &name, HEADING.bold(), palette::FG);
         top += 28 + 4;
         let y = self.baseline(top, 24.75, BODY);
-        let size = self.truncate(&d.size, BODY, w);
-        self.text(x, y, &size, BODY, palette::FG);
+        let (size, fitted) = self.fit(&d.size, BODY, w);
+        self.text(x, y, &size, fitted, palette::FG);
         top += 25 + 4;
         if !d.category.is_empty() {
             let y = self.baseline(top, 22.5, META);
-            let category = self.truncate(&d.category, META, w);
-            self.text(x, y, &category, META, palette::FG_MUTED);
+            let (category, fitted) = self.fit(&d.category, META, w);
+            self.text(x, y, &category, fitted, palette::FG_MUTED);
         }
         self.dirty = true;
     }
@@ -1431,9 +1437,9 @@ impl App {
             } else {
                 tree.parent(id).map(|p| tree.path(p)).unwrap_or_default()
             };
-            let detail = self.truncate(&detail, SMALL, max);
+            let (detail, fitted) = self.fit(&detail, SMALL, max);
             let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
-            self.text_on(x, detail_y, &detail, SMALL, palette::FG_MUTED, ground);
+            self.text_on(x, detail_y, &detail, fitted, palette::FG_MUTED, ground);
         }
         let delete_top = LIST_TOP + (self.rows.len() as i32 - self.scroll as i32) * ROW_H;
         if marked && self.scroll <= self.rows.len() && delete_top + DELETE_ROW_H <= MAIN.bottom() {

@@ -2,6 +2,7 @@
 	import { NO_NODE, formatSize } from '../core';
 	import { app, type MenuItem, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
+	import { fit } from '../lib/fit';
 
 	interface StartMenuProps {
 		overlay: Extract<Overlay, { kind: 'menu' }>;
@@ -72,7 +73,7 @@
 				<span class="flex w-full items-baseline justify-between gap-4">
 					<span class="text-body {item.isDisabled ? 'text-muted' : ''}">{item.label}</span>
 					{#if item.detail}
-						<span class="truncate text-meta text-muted">{item.detail}</span>
+						<span class="truncate text-meta text-muted" use:fit>{item.detail}</span>
 					{/if}
 				</span>
 				{#if item.note}
@@ -101,7 +102,9 @@
 			</ul>
 		</div>
 		<div class="flex min-h-0 flex-col border-l border-line">
-			<p class="shrink-0 truncate border-b border-line px-5 py-3 text-meta text-muted">{status}</p>
+			<p class="shrink-0 truncate border-b border-line px-5 py-3 text-meta text-muted" use:fit>
+				{status}
+			</p>
 			<ul class="no-scrollbar min-h-0 flex-1 overflow-y-auto">
 				{#each items.global as item, i (item.id)}
 					{@const previous = items.global[i - 1]}
