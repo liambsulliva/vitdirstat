@@ -501,6 +501,8 @@ Every version tag publishes a full GitHub release. The tag must match the worksp
 
 Version 1.0 ships file operations, FTP, Tailnet, archive extraction, app installs and viewers. USB mode stays on the roadmap until it passes the hardware checks above.
 
+Version 1.1.0 adds installing and controlling Tailnet MCP, planned in [tailnet-mcp.md](tailnet-mcp.md). It ships only when every test in that file's release gate passes.
+
 ## Open questions for hardware
 
 - How much faster `sceIoDread` is than `std::fs::read_dir`, and how many scan workers help.
