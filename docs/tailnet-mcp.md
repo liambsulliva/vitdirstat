@@ -1,6 +1,6 @@
 # Tailnet MCP add-on (planned for v1.1.0)
 
-VitDirStat installs and controls Tailnet MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. None of this is built yet. The mockup shows every screen. When a part is built, its rules move into `spec.md`.
+VitDirStat installs and controls Tailnet MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. Its first release is 1.0.0, and the two apps have separate version numbers. None of this is built yet. The mockup shows every screen. When a part is built, its rules move into `spec.md`.
 
 ## What each repo owns
 

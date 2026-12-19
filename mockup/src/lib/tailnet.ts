@@ -1,5 +1,5 @@
-export const DAEMON_VERSION = '1.1.0';
-export const OLD_DAEMON_VERSION = '1.0.0';
+export const FIRST_VERSION = '1.0.0';
+export const NEXT_VERSION = '1.0.1';
 export const DAEMON_BYTES = 2_163_708;
 export const COMPANION_URL = 'http://192.168.4.37:8080'; // placeholder, tailvita picks the port
 

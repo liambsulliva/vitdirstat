@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { formatSize } from '../core';
 	import { app, type Overlay } from '../lib/app.svelte';
-	import { DAEMON_BYTES, DAEMON_VERSION } from '../lib/tailnet';
+	import { DAEMON_BYTES } from '../lib/tailnet';
 	import { fit } from '../lib/fit';
 	import { qrPanelSide } from '../lib/qr';
 	import ModalProgress from './ModalProgress.svelte';
@@ -32,7 +32,7 @@
 			<h2 class="text-heading font-bold tracking-[-0.02em]">{verb} Tailnet MCP?</h2>
 			<dl class="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-meta">
 				<dt class="text-muted">Version</dt>
-				<dd>{DAEMON_VERSION}, experimental</dd>
+				<dd>{app.latestVersion}, experimental</dd>
 				<dt class="text-muted">Download</dt>
 				<dd>{size}</dd>
 			</dl>
@@ -40,7 +40,7 @@
 			<h2 class="text-heading font-bold tracking-[-0.02em]">Downloading Tailnet MCP</h2>
 			<ModalProgress
 				share={stage.done / DAEMON_BYTES}
-				line="Version {DAEMON_VERSION}"
+				line="Version {app.latestVersion}"
 				amount="{formatSize(stage.done)} of {size}"
 			/>
 		{:else if stage.state === 'installing'}

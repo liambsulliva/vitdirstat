@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
 	import type { SimOutcome, TailnetState } from '../lib/fileops';
-	import { DAEMON_VERSION, OLD_DAEMON_VERSION, type SetupFailure } from '../lib/tailnet';
+	import { FIRST_VERSION, NEXT_VERSION, type SetupFailure } from '../lib/tailnet';
 
 	const TAILNET: [TailnetState, string][] = [
 		['none', 'not installed'],
@@ -100,18 +100,15 @@
 				Firmware <span class="text-fg">{app.sim.isFirmwareSupported ? '3.65' : '3.74'}</span>
 			</button>
 		</li>
-		{#if app.daemonVersion}
-			<li>
-				<button
-					class="hover:text-fg"
-					onclick={() =>
-						(app.daemonVersion =
-							app.daemonVersion === DAEMON_VERSION ? OLD_DAEMON_VERSION : DAEMON_VERSION)}
-				>
-					Tailnet MCP version <span class="text-fg">{app.daemonVersion}</span>
-				</button>
-			</li>
-		{/if}
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() =>
+					(app.latestVersion = app.latestVersion === FIRST_VERSION ? NEXT_VERSION : FIRST_VERSION)}
+			>
+				Newest Tailnet MCP <span class="text-fg">{app.latestVersion}</span>
+			</button>
+		</li>
 		{#if isSigningIn}
 			<li>
 				<button class="text-fg underline hover:no-underline" onclick={() => app.finishSignIn()}>

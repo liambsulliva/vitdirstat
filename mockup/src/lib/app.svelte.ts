@@ -52,8 +52,8 @@ import {
 import {
 	COMPANION_URL,
 	DAEMON_BYTES,
-	DAEMON_VERSION,
-	OLD_DAEMON_VERSION,
+	FIRST_VERSION,
+	NEXT_VERSION,
 	SETUP_FAILED,
 	type AskAction,
 	type SetupFailure,
@@ -357,6 +357,7 @@ class App {
 	job = $state<Job | null>(null);
 	ftp = $state<FtpSession | null>(null);
 	daemonVersion = $state<string | null>(null);
+	latestVersion = $state(FIRST_VERSION);
 	isSignedIn = $state(false);
 	isRestarting = $state(false);
 	isCompanionShared = $state(false);
@@ -1769,7 +1770,7 @@ class App {
 
 	setTailnetState(state: TailnetState): void {
 		this.sim.tailnet = state;
-		this.daemonVersion = state === 'none' ? null : (this.daemonVersion ?? DAEMON_VERSION);
+		this.daemonVersion = state === 'none' ? null : (this.daemonVersion ?? this.latestVersion);
 		this.isSignedIn = state !== 'none' && state !== 'signedout';
 		if (!this.isSignedIn) this.isCompanionShared = false;
 		if (state !== 'running' && this.ftp?.via === 'tailnet') this.stopFtp();
@@ -1807,7 +1808,7 @@ class App {
 			top.stage = { state: 'installing' };
 			this.setupTimer = setTimeout(() => {
 				if (failure === 'install') return this.failSetup(failure);
-				this.daemonVersion = DAEMON_VERSION;
+				this.daemonVersion = this.latestVersion;
 				this.sim.tailnet = this.isSignedIn ? 'stopped' : 'signedout';
 				this.startDaemon();
 			}, 1500);
@@ -1916,13 +1917,14 @@ class App {
 
 	launchWithUpdate(): void {
 		this.setTailnetState('stopped');
-		this.daemonVersion = OLD_DAEMON_VERSION;
+		this.daemonVersion = FIRST_VERSION;
+		this.latestVersion = NEXT_VERSION;
 		this.overlays = [
 			{
 				kind: 'ask',
 				action: 'update',
 				title: 'New version available, update?',
-				note: `Tailnet MCP ${DAEMON_VERSION}`,
+				note: `Tailnet MCP ${this.latestVersion}`,
 				verb: 'Update',
 				dismiss: 'Not now'
 			}
@@ -1939,8 +1941,8 @@ class App {
 
 	tailnetActions(): { id: TailnetAction; label: string }[] {
 		const rows: { id: TailnetAction; label: string }[] = [];
-		if (this.daemonVersion !== DAEMON_VERSION)
-			rows.push({ id: 'update', label: `Update to ${DAEMON_VERSION}` });
+		if (this.daemonVersion !== this.latestVersion)
+			rows.push({ id: 'update', label: `Update to ${this.latestVersion}` });
 		rows.push(
 			this.isSignedIn ? { id: 'signout', label: 'Sign out' } : { id: 'signin', label: 'Sign in' }
 		);
@@ -2647,7 +2649,7 @@ class App {
 					? 'Not on 3.74'
 					: !this.daemonVersion
 						? 'Set up'
-						: this.daemonVersion !== DAEMON_VERSION
+						: this.daemonVersion !== this.latestVersion
 							? 'Update'
 							: this.isSignedIn
 								? 'Signed in'
