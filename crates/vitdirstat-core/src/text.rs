@@ -73,7 +73,8 @@ pub fn truncate(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> String 
 }
 
 /// `s` and the style to draw it in: `style` when it fits `max` px, else the
-/// largest size down to `FIT_MIN` that does, else cut there with an ellipsis.
+/// largest size down to `FIT_MIN` that does, else cut there with an ellipsis,
+/// which goes in the middle of a path so the device and the name both show.
 pub fn fit(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> (String, Style) {
     let mut at = style;
     loop {
@@ -82,12 +83,30 @@ pub fn fit(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> (String, Sty
             return (s.to_string(), at);
         }
         if at.size <= FIT_MIN {
-            return (truncate(m, s, at, max), at);
+            let is_path = s.contains(':') && s.contains('/') && !s.contains(". ");
+            return (if is_path { truncate_middle(m, s, at, max) } else { truncate(m, s, at, max) }, at);
         }
         // Width follows size closely, so this skips sizes that can't fit.
         let guess = (at.size as i32 * max.max(0) / w + 1).min(at.size as i32 - 1);
         at.size = guess.max(FIT_MIN as i32) as u8;
     }
+}
+
+/// `s` cut to fit `max` px with an ellipsis halfway along it.
+fn truncate_middle(m: &mut dyn Measure, s: &str, style: Style, max: i32) -> String {
+    let half = ((max << 6) - m.advance(ELLIPSIS, style)) / 2;
+    let mut take = |chars: &mut dyn Iterator<Item = char>| {
+        let mut used = 0;
+        chars
+            .take_while(|&c| {
+                used += m.advance(c, style);
+                used <= half
+            })
+            .collect::<Vec<char>>()
+    };
+    let head: String = take(&mut s.chars()).into_iter().collect();
+    let tail: String = take(&mut s.chars().rev()).into_iter().rev().collect();
+    format!("{}{ELLIPSIS}{}", head.trim_end(), tail.trim_start())
 }
 
 /// A run of text in one style.

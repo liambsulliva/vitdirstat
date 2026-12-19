@@ -249,7 +249,7 @@ impl Job {
                     copied.push(it.name.clone());
                     add(
                         format!("Copied, and partly removed from {from}"),
-                        row(format!("The copy in {dest} is complete, and part of the original is still there.")),
+                        row(format!("The copy in {dest} is complete.")),
                     );
                 }
                 (Op::Delete, Phase::Removing) => {
@@ -268,35 +268,24 @@ impl Job {
                     partway.push(it.name.clone());
                     let detail = match self.op {
                         Op::Extract | Op::Install => "Part of it is unpacked in staging.".into(),
-                        _ => format!("Part of it is in {dest}, and the original is complete."),
+                        _ => "The original is complete.".into(),
                     };
                     add(format!("{} partway", capital(v.done)), row(detail));
                 }
             }
         }
-        let name_or_count = |names: &[String]| match names {
-            [one] => one.clone(),
-            many => items(many.len()),
-        };
-        let rest = if not_started > 0 { format!("the {not_started} not started") } else { String::new() };
         let (finish, stop) = match self.op {
             Op::Move => {
-                let mut steps = Vec::new();
-                if !copied.is_empty() {
-                    steps.push(format!("removes the original of {}", name_or_count(&copied)));
-                }
-                if !partway.is_empty() {
-                    steps.push(format!("finishes copying {}", name_or_count(&partway)));
-                }
-                if !rest.is_empty() {
-                    steps.push(format!("moves {rest}"));
-                }
-                let stop = if copied.iter().any(|n| self.items.iter().any(|it| &it.name == n && it.phase == Phase::Removing)) {
-                    format!("Removes the extra copy in {dest} and finishes moving a half-removed original.")
-                } else {
-                    format!("Removes the extra copy in {dest} and keeps what already moved.")
+                let finish = match copied.iter().chain(&partway).collect::<Vec<_>>()[..] {
+                    [one] if not_started == 0 => format!("Finishes moving {one}."),
+                    ref some => format!("Finishes moving the last {}.", items(some.len() + not_started)),
                 };
-                (format!("{}.", capital(&steps.join(", then "))), stop)
+                let stop = if copied.iter().any(|n| self.items.iter().any(|it| &it.name == n && it.phase == Phase::Removing)) {
+                    "Removes the extra copy and finishes the half-moved item.".into()
+                } else {
+                    "Removes the extra copy and keeps what already moved.".into()
+                };
+                (finish, stop)
             }
             Op::Copy => ("Copies the rest.".into(), "Removes the partial copy and keeps what already copied.".into()),
             Op::Delete => ("Deletes the rest.".into(), "Leaves the rest as it is.".into()),

@@ -102,3 +102,32 @@ fn every_usb_failure_fits_the_popup_line() {
     }
     assert!(width(crate::usb::stub::NOTE, META) <= POPUP_LINE_W);
 }
+
+#[test]
+fn a_locked_item_inside_reads_on_one_line_at_any_depth() {
+    let path = "ux0:data/some/deep/folder/with/more/folders/inside/it/app/PCSE00120";
+    for why in [Denied::OwnData, Denied::Locked("the home screen keeps your icon order here".into()), Denied::Managed(String::new()), Denied::ReadOnly] {
+        let s = Denied::Holds(path.into(), Box::new(why)).sentence();
+        one_sentence(&s);
+        assert!(width(&s, SMALL) <= MENU_NOTE_W, "{s:?} is {} px", width(&s, SMALL));
+        assert!(width(&s, META) <= POPUP_LINE_W, "{s:?} is {} px", width(&s, META));
+    }
+}
+
+#[test]
+fn the_unfinished_jobs_choices_fit_at_full_size() {
+    use vitdirstat_core::fileop::{Job, Op, Phase};
+    let items: Vec<String> = (0..12).map(|i| format!("ux0:video/clip{i}.mp4")).collect();
+    for op in [Op::Copy, Op::Move, Op::Delete, Op::Extract, Op::Install] {
+        for phase in [Phase::Copied, Phase::Removing, Phase::Copying] {
+            let mut job = Job::new(1, op, Some("uma0:downloads".into()), &items, 0);
+            job.items[0].phase = phase;
+            let r = job.recovery("28 Nov, 14:05");
+            let details = r.sections.iter().flat_map(|s| &s.rows).map(|r| &r.detail);
+            for s in details.chain([&r.finish, &r.stop]) {
+                one_sentence(s);
+                assert!(width(s, SMALL) <= POPUP_LINE_W, "{s:?} is {} px", width(s, SMALL));
+            }
+        }
+    }
+}

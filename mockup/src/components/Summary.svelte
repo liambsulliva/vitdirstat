@@ -12,16 +12,15 @@
 	const choices = $derived.by(() => {
 		const r = overlay.recovery;
 		if (!r) return [];
-		const notStarted = r.items.length - 1;
-		const rest = notStarted > 0 ? `, then moves the ${notStarted} not started` : '';
+		const what = r.items.length === 1 ? r.items[0].name : `the last ${r.items.length} items`;
 		return [
 			{
 				label: 'Finish',
-				detail: `Removes the original of ${r.items[0]?.name ?? 'the copied item'}${rest}.`
+				detail: `Finishes moving ${what}.`
 			},
 			{
 				label: 'Stop',
-				detail: `Removes the extra copy in ${r.dest} and keeps what already moved.`
+				detail: 'Removes the extra copy and keeps what already moved.'
 			}
 		];
 	});

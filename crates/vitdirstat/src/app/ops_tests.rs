@@ -400,7 +400,7 @@ fn rename_checks_what_a_folder_holds() {
     std::fs::write(app_dir.join("eboot.bin"), b"x").unwrap();
     app.open_rename("ux0:app", &tree);
     assert_eq!(field(&app.trace(&tree), "ops"), "none");
-    assert!(field(&app.trace(&tree), "toast").starts_with("It holds ux0:app/ABCD00001, which only Uninstall can remove."), "{}", app.trace(&tree));
+    assert!(field(&app.trace(&tree), "toast").starts_with("Use Uninstall for ABCD00001 inside it."), "{}", app.trace(&tree));
     // A folder of plain files still renames.
     app.open_rename("ux0:data/gamex", &tree);
     assert!(field(&app.trace(&tree), "ops").starts_with("Name:Rename"));
@@ -589,7 +589,7 @@ fn the_unfinished_move_asks_in_the_same_modal() {
             rows: vec![vitdirstat_core::fileop::Row { name: "pack.vpk".into(), detail: "The copy in uma0:downloads is complete.".into(), bytes: 9 }],
         }],
         finish: "Removes the original of pack.vpk.".into(),
-        stop: "Removes the extra copy in uma0:downloads and keeps what already moved.".into(),
+        stop: "Removes the extra copy and keeps what already moved.".into(),
     };
     app.open_recovery(recovery);
     app.relayout(&tree, status());
@@ -787,6 +787,7 @@ fn metadata_shrinks_before_it_is_cut() {
     assert!(style.size < META.size && style.size >= FIT_MIN);
     assert!(app.width(&text, style) <= w * 4 / 5);
     let (text, style) = app.fit(line, META, w / 3);
-    assert!(text.ends_with('…') && style.size == FIT_MIN);
+    assert!(text.starts_with("uma0:") && text.contains('…') && text.ends_with("path"), "{text}");
+    assert_eq!(style.size, FIT_MIN);
     assert!(app.width(&text, style) <= w / 3);
 }

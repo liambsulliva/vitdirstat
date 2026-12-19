@@ -132,7 +132,7 @@ fn refuses_locked_items_and_what_holds_them() {
     assert_eq!(reasons[0].0, Phase::Failed);
     assert!(reasons[0].1.as_ref().unwrap().starts_with("Locked because"), "{reasons:?}");
     assert_eq!(reasons[1].1.as_deref(), Some("VitDirStat keeps its journal and cache here."));
-    assert!(reasons[2].1.as_ref().unwrap().starts_with("It holds ux0:data/VitDirStat,"), "{reasons:?}");
+    assert!(reasons[2].1.as_ref().unwrap().starts_with("VitDirStat keeps its own data in here."), "{reasons:?}");
     assert_eq!(reasons[3].0, Phase::Done);
     assert!(fs.exists("ux0:tai/config.txt"));
     assert!(fs.exists("ux0:data/VitDirStat/cache-ux0.bin"));
@@ -142,7 +142,7 @@ fn refuses_locked_items_and_what_holds_them() {
     let mut job = Job::new(6, Op::Move, Some("uma0:".into()), &sources(&["ux0:data/stuff"]), 0);
     assert_eq!(run_job(&mut job, &mut fs, &mut TestHooks::default(), false), Run::Finished);
     assert_eq!(job.items[0].phase, Phase::Failed);
-    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/stuff/exploit/bootstrap.self, which is locked"));
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("bootstrap.self inside it is locked."));
     assert!(!fs.exists("uma0:stuff"));
 }
 
@@ -562,8 +562,8 @@ fn recovery_screen_says_what_happened() {
     assert_eq!(r.lead, "VitDirStat closed during a move on 28 Nov, 14:05.");
     let headings: Vec<_> = r.sections.iter().map(|s| s.heading.as_str()).collect();
     assert_eq!(headings, ["Moved", "Copied, but still on ux0 too", "Not started"]);
-    assert_eq!(r.finish, "Removes the original of clip2.mp4, then moves the 1 not started.");
-    assert_eq!(r.stop, "Removes the extra copy in uma0:backup and keeps what already moved.");
+    assert_eq!(r.finish, "Finishes moving the last 2 items.");
+    assert_eq!(r.stop, "Removes the extra copy and keeps what already moved.");
     assert_eq!(job.title(), "Finishing the move");
 }
 
@@ -863,7 +863,7 @@ fn a_locked_folder_is_settled_by_its_first_listing() {
     let access = Access::new(&rules, false);
     fs.lists = 0;
     let d = blocked_within(&mut fs, &access, "ux0:app").expect("ux0:app holds apps");
-    assert!(d.sentence().starts_with("It holds ux0:app/ABCD"), "{}", d.sentence());
+    assert!(d.sentence().starts_with("Use Uninstall for ABCD"), "{}", d.sentence());
     assert_eq!(fs.lists, 1, "listed {} folders to find the first app", fs.lists);
 
     // A big folder with nothing locked: the bounded check gives up after
@@ -894,7 +894,7 @@ fn rename_runs_as_a_job_with_the_full_check() {
     assert_eq!(blocked_within_quick(&mut fs, &access, "ux0:data/bigfolder", 256), Quick::Unsure);
     let job = rename(&mut fs, "ux0:data/bigfolder", "renamed");
     assert_eq!(job.items[0].phase, Phase::Failed);
-    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/bigfolder/deep/exploit/bootstrap.self"));
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("bootstrap.self inside it is locked."));
     assert!(fs.exists("ux0:data/bigfolder"));
     fs.lists = 0;
     let job = rename(&mut fs, "ux0:app", "apps");
@@ -1026,7 +1026,7 @@ fn a_lock_deep_inside_is_found_in_the_scan() {
     fs.lists = 0;
     assert_eq!(job.run(&mut fs, &access, &mut TestHooks::default(), None), Run::Finished);
     assert_eq!(job.items[0].phase, Phase::Failed);
-    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("It holds ux0:data/bigfolder/deep/exploit/bootstrap.self"), "{:?}", job.items[0].failure);
+    assert!(job.items[0].failure.as_ref().unwrap().reason.starts_with("bootstrap.self inside it is locked."), "{:?}", job.items[0].failure);
     assert_eq!(fs.lists, 0, "the check listed {} folders on the card", fs.lists);
     assert!(fs.exists("ux0:data/bigfolder/deep/exploit/bootstrap.self"));
 }

@@ -14,7 +14,7 @@
 
 use crate::rules::{Protection, Rules, Subject, note};
 
-use super::paths::{device, is_inside, parent};
+use super::paths::{device, file_name, is_inside, parent};
 
 /// The device no operation writes to.
 pub const READ_ONLY_DEVICE: &str = "ur0";
@@ -54,14 +54,12 @@ impl Denied {
             Denied::Locked(explain) => explained(Protection::Never, explain),
             Denied::Managed(explain) => explained(Protection::Managed, explain),
             Denied::Unavailable(reason) => reason.clone(),
+            // The name alone, so the sentence fits one line at any depth.
             Denied::Holds(path, why) => match why.as_ref() {
-                Denied::OwnData => format!("It holds {path}, where VitDirStat keeps its journal and cache."),
-                Denied::Locked(explain) if !explain.trim().is_empty() => {
-                    format!("It holds {path}, which is locked because {}.", explain.trim())
-                }
-                Denied::Locked(_) => format!("It holds {path}, which is locked."),
-                Denied::Managed(_) => format!("It holds {path}, which only Uninstall can remove."),
-                _ => format!("It holds {path}, which can't change."),
+                Denied::OwnData => "VitDirStat keeps its own data in here.".into(),
+                Denied::Locked(_) => format!("{} inside it is locked.", file_name(path)),
+                Denied::Managed(_) => format!("Use Uninstall for {} inside it.", file_name(path)),
+                _ => format!("{} inside it can't change.", file_name(path)),
             },
         }
     }
@@ -190,6 +188,6 @@ mod tests {
     fn sentences() {
         assert_eq!(Denied::ReadOnly.sentence(), "ur0 is read-only, even in Expert mode.");
         let held = Denied::Holds("ux0:x/tai".into(), Box::new(Denied::Locked("it matters".into())));
-        assert_eq!(held.sentence(), "It holds ux0:x/tai, which is locked because it matters.");
+        assert_eq!(held.sentence(), "tai inside it is locked.");
     }
 }
