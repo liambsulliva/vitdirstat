@@ -60,7 +60,7 @@
 	{:else if overlay.stage.state === 'running'}
 		<div class="flex flex-col gap-4 px-6 py-4">
 			<h2 class="truncate text-heading font-bold tracking-[-0.02em]">Installing {info.title}</h2>
-			<ModalProgress {share} line={app.jobFile()} readings={job ? jobReadings(job) : []} />
+			<ModalProgress {share} line={app.jobFile()} {...job ? jobReadings(job) : {}} />
 		</div>
 		<p class="border-t border-line px-6 py-3 text-meta text-muted">
 			<button class="hover:text-fg" onclick={() => app.cancelJob()}>

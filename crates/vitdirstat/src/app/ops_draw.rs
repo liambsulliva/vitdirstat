@@ -361,19 +361,20 @@ impl App {
     }
 }
 
-/// A running job's numbers, one to a line under its bar: the share done,
-/// its data or files, and the time left. The lines stay put while it runs,
+/// A running job's numbers under its bar: the share done with its data or
+/// files, then the time left on a line of its own. The lines stay put while it runs,
 /// so the modal keeps its height.
 pub(super) fn readings(job: &JobView) -> Vec<Block> {
     let p = &job.progress;
     let share = p.share(job.op);
     let row = |label: &str, value: String| Block::Info { label: label.into(), value };
-    let mut out = vec![row("Done", format!("{}%", (share * 100.0).floor() as u32))];
+    let percent = format!("{}%", (share * 100.0).floor() as u32);
+    let mut out = vec![row("Done", match job.op {
+        Op::Rename => percent,
+        Op::Delete => format!("{percent}, {} of {} files", thousands(p.done_files), thousands(p.total_files)),
+        _ => format!("{percent}, {}", of(p.done_bytes, p.total_bytes)),
+    })];
     if job.op != Op::Rename {
-        out.push(match job.op {
-            Op::Delete => row("Files", format!("{} of {}", thousands(p.done_files), thousands(p.total_files))),
-            _ => row("Size", of(p.done_bytes, p.total_bytes)),
-        });
         let elapsed = job.started.elapsed().as_secs_f64();
         let left = if share > 0.04 { duration(elapsed * (1.0 - share) / share) } else { "Estimating…".into() };
         out.push(row("Time left", left));

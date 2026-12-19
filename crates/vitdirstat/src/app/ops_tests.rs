@@ -741,7 +741,7 @@ fn a_toast_shows_over_an_open_modal() {
 }
 
 #[test]
-fn a_running_jobs_readings_each_get_a_line_that_fits() {
+fn a_running_jobs_readings_all_fit() {
     use super::modal::{Block, MODAL_W};
     let (_card, tree, mut app) = setup("readings");
     let labels = |v: &super::ops::JobView| -> Vec<(String, String)> {
@@ -754,8 +754,8 @@ fn a_running_jobs_readings_each_get_a_line_that_fits() {
     v.progress.current = "a-file-with-a-name-long-enough-to-fill-the-whole-dialog-by-itself.bin".into();
     v.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(59_999)).unwrap_or(v.started);
     let rows = labels(&v);
-    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Done", "Size", "Time left"]);
-    assert_eq!(rows[0].1, "50%");
+    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Done", "Time left"]);
+    assert_eq!(rows[0].1, "50%, 1.00 TB of 2.00 TB");
     for (label, value) in &rows {
         let w = app.width(value, vitdirstat_core::text::META);
         assert!(w <= MODAL_W - 2 - 48 - 120, "{label}: {value} is {w} px and gets cut off");
@@ -768,11 +768,11 @@ fn a_running_jobs_readings_each_get_a_line_that_fits() {
     // Before there's an estimate the line is already there, so the modal
     // doesn't grow once the job gets going.
     let early = view(&app, "Copying gamex", Op::Copy, Some("uma0:"), 1, 1000);
-    assert_eq!(labels(&early)[2].1, "Estimating…");
+    assert_eq!(labels(&early)[1].1, "Estimating…");
     app.update_job(early);
     app.relayout(&tree, status());
     assert_eq!(app.panel.unwrap().h, tall);
-    assert_eq!(labels(&view(&app, "Deleting gamex", Op::Delete, None, 0, 1000))[1].0, "Files");
+    assert_eq!(labels(&view(&app, "Deleting gamex", Op::Delete, None, 0, 1000))[0].1, "0%, 0 of 0 files");
 }
 
 #[test]

@@ -5,13 +5,18 @@
 		share: number;
 		/** The step or file in hand, which each update replaces. */
 		line: string;
-		/** More readings under the share done, one to a line, such as Size or Time left. */
-		readings?: [string, string][];
+		/** The data or files done, shown after the share. */
+		amount?: string;
+		/** The time left, on a line of its own. */
+		timeLeft?: string;
 	}
 
-	let { share, line, readings = [] }: ModalProgressProps = $props();
+	let { share, line, amount = '', timeLeft = '' }: ModalProgressProps = $props();
 	const percent = $derived(Math.floor(Math.min(1, Math.max(0, share)) * 100));
-	const rows = $derived<[string, string][]>([['Done', `${percent}%`], ...readings]);
+	const rows = $derived<[string, string][]>([
+		['Done', [`${percent}%`, amount].filter(Boolean).join(', ')],
+		...(timeLeft ? [['Time left', timeLeft] as [string, string]] : [])
+	]);
 </script>
 
 <div class="flex flex-col gap-2" aria-live="polite">

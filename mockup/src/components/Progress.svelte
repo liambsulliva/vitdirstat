@@ -34,7 +34,7 @@
 				<ModalProgress
 					{share}
 					line={app.jobFile() || 'Finishing'}
-					readings={job ? jobReadings(job) : []}
+					{...job ? jobReadings(job) : {}}
 				/>
 			</div>
 			<p class="border-t border-line px-6 py-3 text-meta text-muted">

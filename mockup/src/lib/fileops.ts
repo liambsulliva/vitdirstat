@@ -211,19 +211,19 @@ export function formatDuration(ms: number): string {
 	return `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
-/** A running job's readings under its bar: its data or files, then the time left. */
-export function jobReadings(job: Job): [string, string][] {
-	if (job.op === 'rename' || job.op === 'folder') return [];
+/** A running job's readings under its bar: its data or files, and the time left. */
+export function jobReadings(job: Job): { amount?: string; timeLeft?: string } {
+	if (job.op === 'rename' || job.op === 'folder') return {};
 	const isDelete = job.op === 'delete';
 	const [done, total] = isDelete
 		? [job.doneFiles, job.totalFiles]
 		: [job.doneBytes, job.totalBytes];
 	const share = total === 0 ? 1 : done / total;
 	const elapsed = performance.now() - job.startedAt;
-	return [
-		isDelete
-			? ['Files', `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`]
-			: ['Size', `${formatSize(done)} of ${formatSize(total)}`],
-		['Time left', share > 0.04 ? formatDuration((elapsed * (1 - share)) / share) : 'Estimating…']
-	];
+	return {
+		amount: isDelete
+			? `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} files`
+			: `${formatSize(done)} of ${formatSize(total)}`,
+		timeLeft: share > 0.04 ? formatDuration((elapsed * (1 - share)) / share) : 'Estimating…'
+	};
 }
