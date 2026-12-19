@@ -50,6 +50,7 @@ import {
 	type TailnetState
 } from './fileops';
 import {
+	COMPANION_FILES_MISSING,
 	COMPANION_URL,
 	DAEMON_BYTES,
 	FIRST_VERSION,
@@ -293,7 +294,7 @@ export type Overlay =
 	| { kind: 'tailnet'; stage: SetupStage; goal: TailnetGoal }
 	| { kind: 'tailnetmanage'; index: number }
 	| { kind: 'ask'; action: AskAction; title: string; note?: string; verb: string; dismiss?: string }
-	| { kind: 'link'; title: string; url: string }
+	| { kind: 'link'; title: string; url: string; canRestart: boolean }
 	| { kind: 'usb' }
 	| { kind: 'usbstop' };
 
@@ -349,6 +350,7 @@ class App {
 		tailnet: 'none' as TailnetState,
 		isFirmwareSupported: true,
 		isCompanionRunning: true,
+		hasCompanionFiles: true,
 		hasCompanionBooted: true,
 		setupFailure: 'none' as SetupFailure,
 		outcome: 'normal' as SimOutcome,
@@ -1850,7 +1852,7 @@ class App {
 		if (goal === 'ftp') this.openFtp('tailnet');
 		else if (goal === 'companion') this.askCompanion();
 		else if (goal === 'setup') this.openCompanionSetup();
-		else if (goal === 'share') this.isCompanionShared = true;
+		else if (goal === 'share') this.shareCompanion();
 		else this.sleepDaemon();
 	}
 
@@ -1870,9 +1872,25 @@ class App {
 		});
 	}
 
+	private shareCompanion(): void {
+		this.isCompanionShared = true;
+		if (this.isCompanionSetupPending)
+			this.openOverlay({
+				kind: 'link',
+				title: 'Connect a computer',
+				url: COMPANION_URL,
+				canRestart: false
+			});
+	}
+
 	private openCompanionSetup(): void {
 		this.isCompanionSetupPending = true;
-		this.openOverlay({ kind: 'link', title: 'Set up VitaCompanion', url: COMPANION_URL });
+		this.openOverlay({
+			kind: 'link',
+			title: 'Set up VitaCompanion',
+			url: COMPANION_URL,
+			canRestart: true
+		});
 	}
 
 	closeLink(): void {
@@ -1882,10 +1900,12 @@ class App {
 	}
 
 	askRestart(): void {
+		if (!this.sim.hasCompanionFiles) return this.say(COMPANION_FILES_MISSING);
 		this.openOverlay({
 			kind: 'ask',
 			action: 'restart',
 			title: 'Restart the Vita?',
+			note: 'If it gets stuck starting, turn it off and hold L while it starts.',
 			verb: 'Restart'
 		});
 	}
@@ -1903,16 +1923,24 @@ class App {
 	}
 
 	private resumeCompanionSetup(): void {
-		if (this.sim.isCompanionRunning) {
-			this.isCompanionSetupPending = false;
-			return this.askCompanion();
-		}
+		if (this.sim.isCompanionRunning) return this.askCompanion();
 		this.openOverlay({
 			kind: 'ask',
 			action: 'setup',
 			title: "VitaCompanion isn't running",
+			note: this.sim.hasCompanionFiles ? undefined : COMPANION_FILES_MISSING,
 			verb: 'Open setup'
 		});
+	}
+
+	//* opening VitaShell closes the app, so an unfinished setup shows its code at the next launch
+	reopenApp(): void {
+		if (this.ftp) this.endFtp();
+		clearTimeout(this.setupTimer);
+		this.overlays = [];
+		if (!this.isCompanionSetupPending) return;
+		if (this.sim.isCompanionRunning) this.askCompanion();
+		else if (!this.tailnetBlock()) this.openTailnet('setup');
 	}
 
 	launchWithUpdate(): void {
@@ -1951,7 +1979,8 @@ class App {
 	}
 
 	runTailnetAction(action: TailnetAction): void {
-		if (action === 'signout')
+		if (action === 'signout' && this.tailnetBlock()) this.say(this.tailnetBlock()!);
+		else if (action === 'signout')
 			this.openOverlay({
 				kind: 'ask',
 				action,
@@ -1972,7 +2001,7 @@ class App {
 
 	dismissAsk(action: AskAction): void {
 		this.closeOverlay();
-		if (action === 'setup') this.isCompanionSetupPending = false;
+		if (action === 'setup' || action === 'companion') this.isCompanionSetupPending = false;
 		if (action === 'companion') this.sleepDaemon();
 	}
 
@@ -3089,7 +3118,7 @@ class App {
 				else if (btn === 'circle') this.dismissAsk(o.action);
 				return;
 			case 'link':
-				if (btn === 'cross') this.askRestart();
+				if (btn === 'cross' && o.canRestart) this.askRestart();
 				else if (btn === 'circle') this.closeLink();
 				return;
 			case 'ftpstop':

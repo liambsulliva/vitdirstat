@@ -19,11 +19,14 @@
 		<p class="max-w-full truncate text-meta" use:fit>{overlay.url.replace('http://', '')}</p>
 	</div>
 	<p class="border-t border-line px-6 py-3 text-meta text-muted">
-		<button class="hover:text-fg" onclick={() => app.askRestart()}>
-			<span class="font-bold text-fg">×</span> Restart Vita
-		</button>
-		<button class="ml-4 hover:text-fg" onclick={() => app.closeLink()}>
-			<span class="font-bold text-fg">○</span> Cancel
+		{#if overlay.canRestart}
+			<button class="mr-4 hover:text-fg" onclick={() => app.askRestart()}>
+				<span class="font-bold text-fg">×</span> Restart Vita
+			</button>
+		{/if}
+		<button class="hover:text-fg" onclick={() => app.closeLink()}>
+			<span class="font-bold text-fg">○</span>
+			{overlay.canRestart ? 'Cancel' : 'Close'}
 		</button>
 	</p>
 </Panel>

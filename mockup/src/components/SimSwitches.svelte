@@ -86,6 +86,15 @@
 		<li>
 			<button
 				class="hover:text-fg"
+				onclick={() => (app.sim.hasCompanionFiles = !app.sim.hasCompanionFiles)}
+			>
+				VitaCompanion files
+				<span class="text-fg">{app.sim.hasCompanionFiles ? 'in ur0:tai' : 'missing'}</span>
+			</button>
+		</li>
+		<li>
+			<button
+				class="hover:text-fg"
 				onclick={() => (app.sim.hasCompanionBooted = !app.sim.hasCompanionBooted)}
 			>
 				After a restart, VitaCompanion
@@ -113,6 +122,13 @@
 			<li>
 				<button class="text-fg underline hover:no-underline" onclick={() => app.finishSignIn()}>
 					Approve the sign-in
+				</button>
+			</li>
+		{/if}
+		{#if app.isCompanionSetupPending}
+			<li>
+				<button class="text-fg underline hover:no-underline" onclick={() => app.reopenApp()}>
+					Close and reopen VitDirStat
 				</button>
 			</li>
 		{/if}
