@@ -55,7 +55,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
-          name: VitDirStat ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
           prerelease: false
           body_path: docs/releases/${{ github.ref_name }}.md
           fail_on_unmatched_files: true
