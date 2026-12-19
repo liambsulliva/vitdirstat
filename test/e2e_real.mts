@@ -34,7 +34,7 @@ const JOURNAL = "journal.bin";
 const { values: args } = parseArgs({
   options: {
     fixtures: { type: "string" },
-    only: { type: "string", default: "setup,core,names,stop,kill,cutextract,extract,install,ftp,cleanup" },
+    only: { type: "string", default: "setup,core,names,stop,kill,killdelete,cutextract,extract,install,ftp,cleanup" },
     rounds: { type: "string", default: "3" },
     seed: { type: "string" },
     out: { type: "string", default: "/tmp/vitdirstat-real" },
@@ -734,9 +734,17 @@ const sections: { [name: string]: (r: Run) => Promise<void> } = {
         await reset();
       });
     }
+  },
+
+  async killdelete(r) {
     for (const [ms, finish] of [[700, true], [700, false]] as const) {
       const name = `kill a delete, then ${finish ? "Finish" : "Stop"}`;
       await r.guard(name, async () => {
+        // A run cut short leaves this folder, and the copy would ask about it.
+        if (await r.has(`${U}/kill/many`)) {
+          await r.rescan("uma0");
+          await r.remove(`${U}/kill/many`);
+        }
         await r.send("Copy", `${U}/many`, `${U}/kill`);
         await r.select(`${U}/kill/many`);
         await r.menu("Delete");
@@ -1064,11 +1072,20 @@ const sections: { [name: string]: (r: Run) => Promise<void> } = {
 
   async cleanup(r) {
     // The app removes its own test folders, which is one more real delete.
+    // Something big goes in the ux0 one first, so ux0's Largest list shows it.
+    if ((await r.has(X)) && (await r.has(`${U}/load`)) && !(await r.has(`${X}/load`))) await r.send("Copy", `${U}/load`, X);
     if (await r.has(U)) {
       await r.guard("the app deletes its test folder on uma0", async () => {
         await r.rescan("uma0");
         await r.remove(U);
         await r.gone("uma0's test folder is gone", U);
+      });
+    }
+    if (await r.has(X)) {
+      await r.guard("the app deletes its test folder on ux0", async () => {
+        await r.rescan("ux0");
+        await r.remove(X);
+        await r.gone("ux0's test folder is gone", X);
       });
     }
   },
@@ -1095,6 +1112,8 @@ await runMain(async () => {
   try {
     const r = new Run(s, h, log, route, args.fixtures, seed);
     await r.press("up");
+    // A job an earlier run left unfinished.
+    if (r.ops.startsWith("Recovery")) say(`  note  stopped a leftover job: ${await r.recover(false)}`);
     for (const name of args.only.split(",")) {
       say(name);
       await r.guard(name, () => sections[name](r));
