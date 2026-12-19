@@ -2,7 +2,7 @@ import qrcode from 'qrcode-generator';
 
 const QUIET = 4;
 const PIXELS_PER_MODULE = 6;
-const PANEL_CHROME = 168; // the heading, link, hints and padding above and below the code
+const PANEL_INSET = 2 * (24 + 1); // px-6 and the 1 px border on both sides
 
 export interface Qr {
 	modules: number;
@@ -28,4 +28,4 @@ export const makeQr = (text: string): Qr => {
 	};
 };
 
-export const qrPanelSide = (text: string): number => makeQr(text).pixels + PANEL_CHROME;
+export const qrPanelWidth = (text: string): number => makeQr(text).pixels + PANEL_INSET;
