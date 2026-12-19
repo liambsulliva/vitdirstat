@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
+	import Ask from './Ask.svelte';
 	import ConfirmDelete from './ConfirmDelete.svelte';
 	import Destination from './Destination.svelte';
 	import Details from './Details.svelte';
@@ -7,6 +8,7 @@
 	import ExtractHere from './ExtractHere.svelte';
 	import FtpScreen from './FtpScreen.svelte';
 	import InstallConfirm from './InstallConfirm.svelte';
+	import LinkCode from './LinkCode.svelte';
 	import NameDialog from './NameDialog.svelte';
 	import Notice from './Notice.svelte';
 	import Progress from './Progress.svelte';
@@ -15,6 +17,8 @@
 	import SfoViewer from './SfoViewer.svelte';
 	import StartMenu from './StartMenu.svelte';
 	import Summary from './Summary.svelte';
+	import TailnetManage from './TailnetManage.svelte';
+	import TailnetSetup from './TailnetSetup.svelte';
 	import Uninstall from './Uninstall.svelte';
 	import FtpStop from './FtpStop.svelte';
 	import UsbScreen from './UsbScreen.svelte';
@@ -66,6 +70,14 @@
 			<FtpScreen via={overlay.via} />
 		{:else if overlay.kind === 'ftpstop'}
 			<FtpStop />
+		{:else if overlay.kind === 'tailnet'}
+			<TailnetSetup {overlay} />
+		{:else if overlay.kind === 'tailnetmanage'}
+			<TailnetManage {overlay} />
+		{:else if overlay.kind === 'ask'}
+			<Ask {overlay} />
+		{:else if overlay.kind === 'link'}
+			<LinkCode {overlay} />
 		{:else if overlay.kind === 'usb'}
 			<UsbScreen />
 		{:else if overlay.kind === 'usbstop'}

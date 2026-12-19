@@ -3,7 +3,7 @@ import type { Job } from './app.svelte';
 
 export type FileOp = 'copy' | 'move' | 'delete' | 'extract' | 'install' | 'rename' | 'folder';
 export type ConflictChoice = 'replace' | 'both' | 'skip';
-export type TailnetState = 'none' | 'stopped' | 'offline' | 'running';
+export type TailnetState = 'none' | 'stopped' | 'signedout' | 'offline' | 'running';
 export type SimOutcome = 'normal' | 'conflict' | 'failure';
 
 const ARCHIVE = /\.(zip|7z|rar|tar|gz|tgz|bz2|tbz2?|xz|txz|lzma|zst)$/i;

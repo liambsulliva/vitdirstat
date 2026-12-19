@@ -1,13 +1,26 @@
 <script lang="ts">
 	import { app } from '../lib/app.svelte';
 	import type { SimOutcome, TailnetState } from '../lib/fileops';
+	import { DAEMON_VERSION, OLD_DAEMON_VERSION, type SetupFailure } from '../lib/tailnet';
 
 	const TAILNET: [TailnetState, string][] = [
 		['none', 'not installed'],
 		['stopped', 'installed, not running'],
+		['signedout', 'signed out'],
 		['offline', 'running, offline'],
 		['running', 'running']
 	];
+	const SETUPS: [SetupFailure, string][] = [
+		['none', 'works'],
+		['download', 'download fails'],
+		['hash', 'download is damaged'],
+		['install', 'install fails'],
+		['start', "daemon doesn't start"]
+	];
+	const isSigningIn = $derived.by(() => {
+		const o = app.overlays.at(-1);
+		return o?.kind === 'tailnet' && o.stage.state === 'signin';
+	});
 	const OUTCOMES: [SimOutcome, string][] = [
 		['normal', 'goes through'],
 		['conflict', 'hits a name conflict'],
@@ -40,10 +53,7 @@
 		<li>
 			<button
 				class="hover:text-fg"
-				onclick={() => {
-					app.sim.tailnet = next(TAILNET, app.sim.tailnet);
-					app.sim.isTailnetClosedByUsb = false;
-				}}
+				onclick={() => app.setTailnetState(next(TAILNET, app.sim.tailnet))}
 			>
 				Tailnet Daemon <span class="text-fg">{label(TAILNET, app.sim.tailnet)}</span>
 			</button>
@@ -56,6 +66,50 @@
 				Next operation <span class="text-fg">{label(OUTCOMES, app.sim.outcome)}</span>
 			</button>
 		</li>
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() => (app.sim.setupFailure = next(SETUPS, app.sim.setupFailure))}
+			>
+				Tailnet setup <span class="text-fg">{label(SETUPS, app.sim.setupFailure)}</span>
+			</button>
+		</li>
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() => (app.sim.isCompanionRunning = !app.sim.isCompanionRunning)}
+			>
+				VitaCompanion
+				<span class="text-fg">{app.sim.isCompanionRunning ? 'running' : 'not installed'}</span>
+			</button>
+		</li>
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() => (app.sim.isFirmwareSupported = !app.sim.isFirmwareSupported)}
+			>
+				Firmware <span class="text-fg">{app.sim.isFirmwareSupported ? '3.65' : '3.74'}</span>
+			</button>
+		</li>
+		{#if app.daemonVersion}
+			<li>
+				<button
+					class="hover:text-fg"
+					onclick={() =>
+						(app.daemonVersion =
+							app.daemonVersion === DAEMON_VERSION ? OLD_DAEMON_VERSION : DAEMON_VERSION)}
+				>
+					Daemon version <span class="text-fg">{app.daemonVersion}</span>
+				</button>
+			</li>
+		{/if}
+		{#if isSigningIn}
+			<li>
+				<button class="text-fg underline hover:no-underline" onclick={() => app.finishSignIn()}>
+					Approve the sign-in
+				</button>
+			</li>
+		{/if}
 		<li>
 			<button class="text-fg underline hover:no-underline" onclick={() => app.openRecovery()}>
 				Launch with an unfinished move

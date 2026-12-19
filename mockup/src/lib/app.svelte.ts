@@ -49,6 +49,17 @@ import {
 	type SimOutcome,
 	type TailnetState
 } from './fileops';
+import {
+	COMPANION_URL,
+	DAEMON_BYTES,
+	DAEMON_VERSION,
+	SETUP_FAILED,
+	type AskAction,
+	type SetupFailure,
+	type SetupStage,
+	type TailnetAction,
+	type TailnetGoal
+} from './tailnet';
 import { Model } from './model';
 import type { Highlight, Theme } from './palette';
 import { moveCursor, tileCentre, type Cursor, type Direction, type Frame } from './render';
@@ -278,6 +289,10 @@ export type Overlay =
 	| { kind: 'expert'; index: number }
 	| { kind: 'ftp'; via: 'lan' | 'tailnet' }
 	| { kind: 'ftpstop' }
+	| { kind: 'tailnet'; stage: SetupStage; goal: TailnetGoal }
+	| { kind: 'tailnetmanage'; index: number }
+	| { kind: 'ask'; action: AskAction; title: string; note?: string; verb: string }
+	| { kind: 'link'; title: string; url: string }
 	| { kind: 'usb' }
 	| { kind: 'usbstop' };
 
@@ -330,13 +345,19 @@ class App {
 	sim = $state({
 		isWifiOn: true,
 		isPstv: false,
-		tailnet: 'running' as TailnetState,
-		isTailnetClosedByUsb: false,
+		tailnet: 'none' as TailnetState,
+		isFirmwareSupported: true,
+		isCompanionRunning: true,
+		setupFailure: 'none' as SetupFailure,
 		outcome: 'normal' as SimOutcome,
 		usbFailure: 'none' as UsbFailure
 	});
 	job = $state<Job | null>(null);
 	ftp = $state<FtpSession | null>(null);
+	daemonVersion = $state<string | null>(null);
+	isSignedIn = $state(false);
+	isCompanionShared = $state(false);
+	readonly signInUrl = 'https://login.tailscale.com/a/1a2b3c4d5e6f';
 	usb = $state<UsbSession | null>(null);
 	categoryNames = $state<string[]>(CATEGORIES.map((c) => c.name));
 	categoryOn = $state<boolean[]>(CATEGORIES.map(() => true));
@@ -369,6 +390,7 @@ class App {
 	private holdStart = 0;
 	private holdFrame = 0;
 	private jobTimer: ReturnType<typeof setInterval> | undefined;
+	private setupTimer: ReturnType<typeof setTimeout> | undefined;
 	private ftpTimer: ReturnType<typeof setInterval> | undefined;
 	private usbTimer: ReturnType<typeof setTimeout> | undefined;
 	private scanTimer: ReturnType<typeof setInterval> | undefined;
@@ -692,7 +714,7 @@ class App {
 	}
 
 	closeOverlay(): void {
-		this.overlays.pop();
+		if (this.overlays.pop()?.kind === 'tailnet') this.leaveSetup();
 		this.cancelHold();
 	}
 
@@ -1730,12 +1752,168 @@ class App {
 	tailnetBlock(): string | null {
 		const t = this.sim.tailnet;
 		if (this.usbBlock(this.usb?.device ?? '')) return "Tailnet can't run while USB mode does.";
-		if (t === 'stopped')
-			return this.sim.isTailnetClosedByUsb
-				? 'USB mode closed the Tailnet Daemon, so open its bubble again.'
-				: 'Open the Tailnet Daemon bubble first.';
-		if (t === 'offline' || !this.sim.isWifiOn) return 'Tailnet offline.';
+		if (!this.sim.isFirmwareSupported) return 'Not on firmware 3.74.';
+		if (!this.sim.isWifiOn) return 'Wi-Fi is off.';
+		if (t === 'offline') return 'Tailnet offline.';
 		return null;
+	}
+
+	private setupOverlay(): Extract<Overlay, { kind: 'tailnet' }> | undefined {
+		const o = this.topOverlay();
+		return o?.kind === 'tailnet' ? o : undefined;
+	}
+
+	setTailnetState(state: TailnetState): void {
+		this.sim.tailnet = state;
+		this.daemonVersion = state === 'none' ? null : (this.daemonVersion ?? DAEMON_VERSION);
+		this.isSignedIn = state !== 'none' && state !== 'signedout';
+		if (!this.isSignedIn) this.isCompanionShared = false;
+		if (state !== 'running' && this.ftp?.via === 'tailnet') this.stopFtp();
+	}
+
+	//* opens setup at the first step this Vita still needs
+	openTailnet(goal: TailnetGoal): void {
+		if (this.sim.tailnet === 'running') return this.finishTailnet(goal);
+		this.openOverlay({ kind: 'tailnet', stage: { state: 'confirm' }, goal });
+		if (this.daemonVersion) this.startDaemon();
+	}
+
+	private failSetup(failure: Exclude<SetupFailure, 'none'>): void {
+		const o = this.setupOverlay();
+		if (o) o.stage = { state: 'failed', ...SETUP_FAILED[failure] };
+	}
+
+	installDaemon(): void {
+		const o = this.setupOverlay();
+		if (!o) return;
+		const failure = this.sim.setupFailure;
+		clearTimeout(this.setupTimer);
+		o.stage = { state: 'downloading', done: 0 };
+		const tick = () => {
+			const top = this.setupOverlay();
+			if (top?.stage.state !== 'downloading') return;
+			top.stage.done = Math.min(DAEMON_BYTES, top.stage.done + DAEMON_BYTES / 20);
+			if (failure === 'download' && top.stage.done > DAEMON_BYTES / 2)
+				return this.failSetup(failure);
+			if (top.stage.done < DAEMON_BYTES) {
+				this.setupTimer = setTimeout(tick, 120);
+				return;
+			}
+			if (failure === 'hash') return this.failSetup(failure);
+			top.stage = { state: 'installing' };
+			this.setupTimer = setTimeout(() => {
+				if (failure === 'install') return this.failSetup(failure);
+				this.daemonVersion = DAEMON_VERSION;
+				this.sim.tailnet = this.isSignedIn ? 'stopped' : 'signedout';
+				this.startDaemon();
+			}, 1500);
+		};
+		this.setupTimer = setTimeout(tick, 120);
+	}
+
+	private startDaemon(): void {
+		const o = this.setupOverlay();
+		if (!o) return;
+		o.stage = { state: 'starting' };
+		clearTimeout(this.setupTimer);
+		this.setupTimer = setTimeout(() => {
+			if (this.sim.setupFailure === 'start') return this.failSetup('start');
+			if (this.isSignedIn) return this.finishSignIn();
+			o.stage = { state: 'signin' };
+		}, 2000);
+	}
+
+	retryTailnet(): void {
+		if (this.sim.tailnet === 'none') this.installDaemon();
+		else this.startDaemon();
+	}
+
+	private leaveSetup(): void {
+		clearTimeout(this.setupTimer);
+	}
+
+	finishSignIn(): void {
+		const o = this.setupOverlay();
+		if (!o) return;
+		this.isSignedIn = true;
+		this.sim.tailnet = 'running';
+		this.closeOverlay();
+		this.finishTailnet(o.goal);
+	}
+
+	private finishTailnet(goal: TailnetGoal): void {
+		if (goal === 'ftp') this.openFtp('tailnet');
+		else if (goal === 'companion') this.askCompanion();
+		else this.sleepDaemon();
+	}
+
+	//* stops the daemon once neither FTP nor VitaCompanion needs it
+	private sleepDaemon(): void {
+		if (this.sim.tailnet === 'running' && !this.isCompanionShared && this.ftp?.via !== 'tailnet')
+			this.sim.tailnet = 'stopped';
+	}
+
+	private askCompanion(): void {
+		this.openOverlay({
+			kind: 'ask',
+			action: 'companion',
+			title: 'Share VitaCompanion over Tailnet?',
+			note: 'Devices on your tailnet can then control this Vita without a password.',
+			verb: 'Share'
+		});
+	}
+
+	private changeCompanion(): void {
+		if (this.isCompanionShared) {
+			this.isCompanionShared = false;
+			this.sleepDaemon();
+		} else if (!this.sim.isCompanionRunning)
+			this.openOverlay({ kind: 'link', title: 'Set up VitaCompanion', url: COMPANION_URL });
+		else if (this.tailnetBlock()) this.say(this.tailnetBlock()!);
+		else this.openTailnet('companion');
+	}
+
+	tailnetActions(): { id: TailnetAction; label: string }[] {
+		const rows: { id: TailnetAction; label: string }[] = [];
+		if (this.daemonVersion !== DAEMON_VERSION)
+			rows.push({ id: 'update', label: `Update to ${DAEMON_VERSION}` });
+		rows.push(
+			this.isSignedIn ? { id: 'signout', label: 'Sign out' } : { id: 'signin', label: 'Sign in' }
+		);
+		rows.push({ id: 'remove', label: 'Remove' });
+		return rows;
+	}
+
+	runTailnetAction(action: TailnetAction): void {
+		if (action === 'signout')
+			this.openOverlay({
+				kind: 'ask',
+				action,
+				title: 'Sign out of Tailscale?',
+				verb: 'Sign out'
+			});
+		else if (action === 'remove')
+			this.openOverlay({ kind: 'ask', action, title: 'Remove Tailnet Daemon?', verb: 'Remove' });
+		else {
+			const block = this.tailnetBlock();
+			if (block) return this.say(block);
+			if (this.ftp?.via === 'tailnet') return this.say('Stop FTP over Tailnet first.');
+			this.closeOverlay();
+			if (action === 'signin') this.openTailnet('settings');
+			else this.openOverlay({ kind: 'tailnet', stage: { state: 'confirm' }, goal: 'settings' });
+		}
+	}
+
+	runAsk(action: AskAction): void {
+		this.closeOverlay();
+		if (action === 'companion') {
+			this.isCompanionShared = true;
+			return;
+		}
+		if (action === 'remove') this.closeOverlay();
+		if (this.ftp?.via === 'tailnet') this.endFtp();
+		this.setTailnetState(action === 'remove' ? 'none' : 'signedout');
+		this.say(action === 'remove' ? 'Tailnet Daemon removed.' : 'Signed out of Tailscale.');
 	}
 
 	usbDevices(): string[] {
@@ -1802,10 +1980,15 @@ class App {
 		if (this.ftp) this.overlays = [{ kind: 'ftp', via: this.ftp.via }];
 	}
 
-	stopFtp(): void {
+	private endFtp(): void {
 		clearInterval(this.ftpTimer);
-		const changed = this.ftp?.transfers.filter((x) => x.isUpload && x.done > 0).length ?? 0;
 		this.ftp = null;
+	}
+
+	stopFtp(): void {
+		const changed = this.ftp?.transfers.filter((x) => x.isUpload && x.done > 0).length ?? 0;
+		this.endFtp();
+		this.sleepDaemon();
 		this.overlays = [];
 		this.say(changed > 0 ? 'FTP stopped, so rescan to see the files it changed.' : 'FTP stopped.');
 	}
@@ -1842,7 +2025,6 @@ class App {
 				ms: 500,
 				act: () => {
 					this.sim.tailnet = 'stopped';
-					this.sim.isTailnetClosedByUsb = true;
 					if (this.ftp?.via === 'tailnet') {
 						clearInterval(this.ftpTimer);
 						this.ftp = null;
@@ -2141,17 +2323,16 @@ class App {
 		if (!this.sim.isPstv) {
 			global.push({ id: 'usb', label: 'Start USB mode', group: 'Connect', isDisabled: true });
 		}
-		if (this.sim.tailnet !== 'none') {
-			const block = ftpVia === 'tailnet' ? null : this.tailnetBlock();
-			const isLan = ftpVia === 'lan';
-			global.push({
-				id: 'tailnet',
-				label: ftpVia === 'tailnet' ? 'Stop FTP over Tailnet' : 'Start FTP over Tailnet',
-				group: 'Connect',
-				isDisabled: !!block || isLan,
-				note: block ?? (isLan ? 'FTP is running on Wi-Fi.' : undefined)
-			});
-		}
+		const block = ftpVia === 'tailnet' ? null : this.tailnetBlock();
+		const isLan = ftpVia === 'lan';
+		global.push({
+			id: 'tailnet',
+			label: ftpVia === 'tailnet' ? 'Stop FTP over Tailnet' : 'Start FTP over Tailnet',
+			group: 'Connect',
+			detail: this.sim.tailnet === 'none' && !block && !isLan ? 'Set up' : undefined,
+			isDisabled: !!block || isLan,
+			note: block ?? (isLan ? 'FTP is running on Wi-Fi.' : undefined)
+		});
 		global.push({ id: 'settings', label: 'Settings' });
 		return { context, global };
 	}
@@ -2246,7 +2427,11 @@ class App {
 				this.openFtp('lan');
 				break;
 			case 'tailnet':
-				this.openFtp('tailnet');
+				if (this.ftp) this.openFtp('tailnet');
+				else {
+					this.closeOverlay();
+					this.openTailnet('ftp');
+				}
 				break;
 			case 'usb':
 				return;
@@ -2369,8 +2554,30 @@ class App {
 				kind: 'choice',
 				label: 'FTP port',
 				value: String(this.ftpPort)
+			},
+			{
+				key: 'tailnet',
+				kind: 'choice',
+				label: 'Tailnet Daemon',
+				value: !this.sim.isFirmwareSupported
+					? 'Not on 3.74'
+					: !this.daemonVersion
+						? 'Set up'
+						: this.daemonVersion !== DAEMON_VERSION
+							? 'Update'
+							: this.isSignedIn
+								? 'Signed in'
+								: 'Signed out',
+				isLocked: !this.sim.isFirmwareSupported
 			}
 		];
+		if (this.sim.isFirmwareSupported)
+			rows.push({
+				key: 'companion',
+				kind: 'choice',
+				label: 'VitaCompanion over Tailnet',
+				value: this.isCompanionShared ? 'On' : this.sim.isCompanionRunning ? 'Off' : 'Set up'
+			});
 		rows.push({ key: 'h-categories', kind: 'heading', label: 'Categories', value: '' });
 		CATEGORIES.forEach((c, ci) =>
 			rows.push({
@@ -2433,6 +2640,15 @@ class App {
 			}
 			case 'ftpopen':
 				this.isFtpOpen = !this.isFtpOpen;
+				return;
+			case 'tailnet':
+				if (row.isLocked) return;
+				if (this.daemonVersion) this.openOverlay({ kind: 'tailnetmanage', index: 0 });
+				else if (this.tailnetBlock()) this.say(this.tailnetBlock()!);
+				else this.openTailnet('settings');
+				return;
+			case 'companion':
+				this.changeCompanion();
 				return;
 			case 'usbdevice':
 				this.stepUsbDevice(dir === -1 ? -1 : 1);
@@ -2765,6 +2981,27 @@ class App {
 				} else if (btn === 'circle') this.closeOverlay();
 				return;
 			case 'ftp':
+				if (btn === 'cross' || btn === 'circle') this.closeOverlay();
+				return;
+			case 'tailnet':
+				if (o.stage.state === 'installing') return;
+				if (btn === 'circle') this.closeOverlay();
+				else if (btn === 'cross' && o.stage.state === 'confirm') this.installDaemon();
+				else if (btn === 'cross' && o.stage.state === 'failed') this.retryTailnet();
+				return;
+			case 'tailnetmanage': {
+				const rows = this.tailnetActions();
+				if (btn === 'up') o.index = Math.max(0, o.index - 1);
+				else if (btn === 'down') o.index = Math.min(rows.length - 1, o.index + 1);
+				else if (btn === 'cross') this.runTailnetAction(rows[o.index].id);
+				else if (btn === 'circle') this.closeOverlay();
+				return;
+			}
+			case 'ask':
+				if (btn === 'cross') this.runAsk(o.action);
+				else if (btn === 'circle') this.closeOverlay();
+				return;
+			case 'link':
 				if (btn === 'cross' || btn === 'circle') this.closeOverlay();
 				return;
 			case 'ftpstop':
