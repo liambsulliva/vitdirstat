@@ -463,6 +463,47 @@ class Run {
 class Missing extends Error {}
 
 const sections: { [name: string]: (r: Run) => Promise<void> } = {
+  // Pictures of the dialogs for a person to look at.
+  async look(r) {
+    await r.select(`${U}/load`);
+    await r.s.shot("look-list");
+    await r.menu("Delete", false);
+    await r.s.shot("look-menu");
+    await r.press("cross");
+    await r.s.shot("look-delete");
+    await r.press("circle");
+    const copy = async (choice?: number) => {
+      await r.select(`${U}/load`);
+      await r.menu("Copy");
+      await r.pick(X);
+      await r.mark();
+      await r.press("triangle");
+      if (choice !== undefined) {
+        for (let i = 0; i < 20 && !r.ops.startsWith("Conflict:"); i++) {
+          await sleep(0.7);
+          await r.press("up");
+        }
+        await r.s.shot("look-conflict");
+        await r.answer(choice);
+      } else {
+        await sleep(1);
+        await r.s.shot("look-progress-early");
+        await sleep(3);
+        await r.s.shot("look-progress");
+      }
+      await r.ended();
+      await r.s.shot("look-after");
+    };
+    await copy();
+    await copy(2);
+    await r.select("ux0:data");
+    await r.menu("Delete", false);
+    await r.s.shot("look-menu-own-data");
+    await r.press("circle");
+    await r.remove(`${X}/load`);
+    await r.gone("the copy is deleted", `${X}/load`);
+  },
+
   async setup(r) {
     for (const p of [U, X, APP_DIR, APP_DATA, APP_SAVE]) if (await r.has(p)) throw new Fatal(`${p} is already on the card; look at it before running this`);
     await r.mkdir(U);
