@@ -351,6 +351,7 @@ class App {
 		isFirmwareSupported: true,
 		isCompanionRunning: true,
 		hasCompanionFiles: true,
+		isDaemonTooNew: false,
 		hasCompanionBooted: true,
 		setupFailure: 'none' as SetupFailure,
 		outcome: 'normal' as SimOutcome,
@@ -1756,10 +1757,16 @@ class App {
 
 	// Connections
 
+	//* the installed Tailnet MCP has a newer API than this VitDirStat knows
+	get needsAppUpdate(): boolean {
+		return this.sim.isDaemonTooNew && this.daemonVersion !== null;
+	}
+
 	tailnetBlock(): string | null {
 		const t = this.sim.tailnet;
 		if (this.usbBlock(this.usb?.device ?? '')) return "Tailnet can't run while USB mode does.";
 		if (!this.sim.isFirmwareSupported) return 'Not on firmware 3.74.';
+		if (this.needsAppUpdate) return 'Update VitDirStat first.';
 		if (!this.sim.isWifiOn) return 'Wi-Fi is off.';
 		if (t === 'offline') return 'Tailnet offline.';
 		return null;
@@ -1960,7 +1967,8 @@ class App {
 	}
 
 	private changeCompanion(): void {
-		if (this.isCompanionShared) {
+		if (this.needsAppUpdate) this.say(this.tailnetBlock()!);
+		else if (this.isCompanionShared) {
 			this.isCompanionShared = false;
 			this.sleepDaemon();
 		} else if (this.tailnetBlock()) this.say(this.tailnetBlock()!);
@@ -1968,6 +1976,7 @@ class App {
 	}
 
 	tailnetActions(): { id: TailnetAction; label: string }[] {
+		if (this.needsAppUpdate) return [{ id: 'remove', label: 'Remove' }];
 		const rows: { id: TailnetAction; label: string }[] = [];
 		if (this.daemonVersion !== this.latestVersion)
 			rows.push({ id: 'update', label: `Update to ${this.latestVersion}` });
@@ -2678,11 +2687,13 @@ class App {
 					? 'Not on 3.74'
 					: !this.daemonVersion
 						? 'Set up'
-						: this.daemonVersion !== this.latestVersion
-							? 'Update'
-							: this.isSignedIn
-								? 'Signed in'
-								: 'Signed out',
+						: this.needsAppUpdate
+							? 'Update VitDirStat first'
+							: this.daemonVersion !== this.latestVersion
+								? 'Update'
+								: this.isSignedIn
+									? 'Signed in'
+									: 'Signed out',
 				isLocked: !this.sim.isFirmwareSupported
 			}
 		];

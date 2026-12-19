@@ -17,14 +17,14 @@ Tailnet MCP also works on its own, with its own screen. VitDirStat learns everyt
 
 - **Finding it.** "Start FTP over Tailnet" always shows in the Connect group, with "Set up" until Tailnet MCP is installed. Settings has a Tailnet MCP row and a VitaCompanion over Tailnet row.
 - **Firmware.** 3.60, 3.65, 3.67 and 3.68. The row is greyed on anything else, because the SceShell module doesn't know those versions.
-- **Download.** HTTPS from published GitHub releases only, never drafts, pre-releases or commits. VitDirStat takes the newest release with an API version it knows, so a later Tailnet MCP can't break an older VitDirStat. The SHA-256 must match before anything is installed.
+- **Download.** HTTPS from published GitHub releases only, never drafts, pre-releases or commits. VitDirStat takes the newest release with an API version it knows, so a later Tailnet MCP can't break an older VitDirStat. `tailnet/API.md` says how to find it. The SHA-256 must match before anything is installed.
 - **Starting it.** VitDirStat starts the service itself and never opens the bubble. It follows the numbered start steps in `tailnet/API.md` and stays open until the service answers. If that fails on the Vita, the add-on doesn't ship. If an older SceShell module is still loaded, it asks for a restart.
 - **Running.** The service runs for an FTP session, or for as long as VitaCompanion sharing is on. Starting an FTP session names VitDirStat by its title ID, so the service can drop the session if the app closes. Ending an FTP session never stops a service that something else needs. Only USB mode, an update and a removal stop it outright, and after the first two VitDirStat starts it again if sharing was on.
 - **Sign-in.** QR code and link, no typed key. The Vita keeps one Tailscale identity, shared with the tailscale-vita demo.
 - **VitaCompanion.** Sharing is off by default and asks first, because its ports have no password. VitDirStat never installs VitaCompanion or writes to ur0.
 - **Restart.** VitaCompanion setup includes restarting the Vita. The progress is a file on the memory card, so the next launch continues from it. A launch before the restart shows the setup code again, because copying the files means leaving for VitaShell. Restart Vita is refused while the files or the config lines are missing. After sharing is turned on, the same page shows how to connect a computer.
 - **Screenshots.** New installs don't load the kernel helper or open port 1339. Existing installs keep theirs, also when VitDirStat starts the service before the bubble has been opened.
-- **Updates.** With Tailnet MCP installed, VitDirStat checks at launch and asks "New version available, update?". After "Not now" it asks again only for a newer version, and the skipped one stays in Settings.
+- **Updates.** With Tailnet MCP installed, VitDirStat checks at launch and asks "New version available, update?". After "Not now" it asks again only for a newer version, and the skipped one stays in Settings. If the installed Tailnet MCP has a newer API version than VitDirStat knows, VitDirStat never downgrades it. The Tailnet FTP and Tailnet MCP rows say "Update VitDirStat first", and only Remove still works.
 - **Remove.** Deletes the app and leaves the Vita signed in. Signing out is a separate action and needs the tailnet up, because Tailscale has to hear about it.
 - **Interrupted install or sign-in.** Nothing shows at the next launch. A partial download is deleted, and pressing the row continues from the first unfinished step.
 - **QR screens.** A square box with the heading, code and link centered, and the button hints on the left.
@@ -44,6 +44,6 @@ v1.1.0 is ready only when all of these pass on the same commit. A skipped test c
    - Twenty 5 MB transfers each way, with a second FTP client connected, cause no reboots and every file arrives intact.
    - The service runs for an hour, then recovers from sleep and from a Wi-Fi change.
    - An existing install, with its identity and screenshots, survives an update.
-4. Tailnet MCP's own suite, the 42 tests in its `tailnet/TESTS.md`, on the exact release VitDirStat downloads.
+4. Tailnet MCP's own suite, the 43 tests in its `tailnet/TESTS.md`, on the exact release VitDirStat downloads. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
 
 Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run before the rest is built, because the design depends on them.

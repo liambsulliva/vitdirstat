@@ -118,6 +118,15 @@
 				Newest Tailnet MCP <span class="text-fg">{app.latestVersion}</span>
 			</button>
 		</li>
+		<li>
+			<button
+				class="hover:text-fg"
+				onclick={() => (app.sim.isDaemonTooNew = !app.sim.isDaemonTooNew)}
+			>
+				Installed Tailnet MCP
+				<span class="text-fg">{app.sim.isDaemonTooNew ? 'too new' : 'compatible'}</span>
+			</button>
+		</li>
 		{#if isSigningIn}
 			<li>
 				<button class="text-fg underline hover:no-underline" onclick={() => app.finishSignIn()}>
