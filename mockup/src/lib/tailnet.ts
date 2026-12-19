@@ -5,7 +5,7 @@ export const COMPANION_URL = 'https://github.com/liambsulliva/tailvita-mcp';
 
 export type TailnetGoal = 'ftp' | 'settings' | 'companion';
 export type TailnetAction = 'update' | 'signin' | 'signout' | 'remove';
-export type AskAction = 'companion' | 'signout' | 'remove';
+export type AskAction = 'companion' | 'update' | 'signout' | 'remove';
 export type SetupFailure = 'none' | 'download' | 'hash' | 'install' | 'start';
 
 export type SetupStage =

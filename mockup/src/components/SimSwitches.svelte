@@ -111,6 +111,11 @@
 			</li>
 		{/if}
 		<li>
+			<button class="text-fg underline hover:no-underline" onclick={() => app.launchWithUpdate()}>
+				Launch with a daemon update
+			</button>
+		</li>
+		<li>
 			<button class="text-fg underline hover:no-underline" onclick={() => app.openRecovery()}>
 				Launch with an unfinished move
 			</button>

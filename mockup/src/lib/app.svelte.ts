@@ -53,6 +53,7 @@ import {
 	COMPANION_URL,
 	DAEMON_BYTES,
 	DAEMON_VERSION,
+	OLD_DAEMON_VERSION,
 	SETUP_FAILED,
 	type AskAction,
 	type SetupFailure,
@@ -291,7 +292,7 @@ export type Overlay =
 	| { kind: 'ftpstop' }
 	| { kind: 'tailnet'; stage: SetupStage; goal: TailnetGoal }
 	| { kind: 'tailnetmanage'; index: number }
-	| { kind: 'ask'; action: AskAction; title: string; note?: string; verb: string }
+	| { kind: 'ask'; action: AskAction; title: string; note?: string; verb: string; dismiss?: string }
 	| { kind: 'link'; title: string; url: string }
 	| { kind: 'usb' }
 	| { kind: 'usbstop' };
@@ -1863,6 +1864,21 @@ class App {
 		});
 	}
 
+	launchWithUpdate(): void {
+		this.setTailnetState('stopped');
+		this.daemonVersion = OLD_DAEMON_VERSION;
+		this.overlays = [
+			{
+				kind: 'ask',
+				action: 'update',
+				title: 'New version available, update?',
+				note: `Tailnet Daemon ${DAEMON_VERSION}`,
+				verb: 'Update',
+				dismiss: 'Not now'
+			}
+		];
+	}
+
 	private changeCompanion(): void {
 		if (this.isCompanionShared) {
 			this.isCompanionShared = false;
@@ -1910,10 +1926,22 @@ class App {
 			this.isCompanionShared = true;
 			return;
 		}
-		if (action === 'remove') this.closeOverlay();
+		if (action === 'update') {
+			this.openOverlay({ kind: 'tailnet', stage: { state: 'confirm' }, goal: 'settings' });
+			this.installDaemon();
+			return;
+		}
 		if (this.ftp?.via === 'tailnet') this.endFtp();
-		this.setTailnetState(action === 'remove' ? 'none' : 'signedout');
-		this.say(action === 'remove' ? 'Tailnet Daemon removed.' : 'Signed out of Tailscale.');
+		if (action === 'signout') {
+			this.setTailnetState('signedout');
+			this.say('Signed out of Tailscale.');
+			return;
+		}
+		this.closeOverlay();
+		this.sim.tailnet = 'none';
+		this.daemonVersion = null;
+		this.isCompanionShared = false;
+		this.say('Tailnet Daemon removed.');
 	}
 
 	usbDevices(): string[] {

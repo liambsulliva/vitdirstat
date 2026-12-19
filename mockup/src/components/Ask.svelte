@@ -20,7 +20,8 @@
 			{overlay.verb}
 		</button>
 		<button class="ml-4 hover:text-fg" onclick={() => app.closeOverlay()}>
-			<span class="font-bold text-fg">○</span> Cancel
+			<span class="font-bold text-fg">○</span>
+			{overlay.dismiss ?? 'Cancel'}
 		</button>
 	</p>
 </Panel>
