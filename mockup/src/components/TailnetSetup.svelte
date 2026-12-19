@@ -61,11 +61,7 @@
 		{/if}
 	</div>
 	{#if stage.state !== 'installing'}
-		<p
-			class="border-t border-line px-6 py-3 text-meta text-muted {stage.state === 'signin'
-				? 'text-center'
-				: ''}"
-		>
+		<p class="border-t border-line px-6 py-3 text-meta text-muted">
 			{#if stage.state === 'confirm'}
 				<button class="mr-4 hover:text-fg" onclick={() => app.installDaemon()}>
 					<span class="font-bold text-fg">×</span>
