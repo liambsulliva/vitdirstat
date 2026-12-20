@@ -291,3 +291,17 @@ fn targeted_rescan_in_the_largest_list_keeps_the_row() {
     assert!(line.contains(&format!("selected={picked:?}")), "before {before}\nafter {line}");
     assert!(!line.contains("menu=closed"), "{line}");
 }
+
+#[test]
+fn a_folder_opened_from_the_list_stays_in_the_list() {
+    let tree = ux0();
+    let mut app = app_on(&tree, 0);
+    press(&mut app, &tree, &[Button::View]);
+    assert!(app.trace(&tree).contains("mode=Largest selected=\"ux0:app\""), "{}", app.trace(&tree));
+    press(&mut app, &tree, &[Button::Open]);
+    let line = app.trace(&tree);
+    assert!(line.contains("view=\"ux0:app\" mode=Largest"), "{line}");
+    assert!(line.contains("selected=\"ux0:app/PCSE00003\""), "the list starts at the top: {line}");
+    press(&mut app, &tree, &[Button::Back]);
+    assert!(app.trace(&tree).contains("view=\"ux0:\" mode=Largest"), "{}", app.trace(&tree));
+}

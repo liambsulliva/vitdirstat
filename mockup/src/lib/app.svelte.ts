@@ -2947,8 +2947,11 @@ class App {
 
 	openRow(id: NodeId): void {
 		const tree = this.tree();
-		if (tree.isDir[id] && tree.children[id].length > 0) this.goTo(id);
-		else this.openOverlay({ kind: 'details', target: id });
+		if (!(tree.isDir[id] && tree.children[id].length > 0)) return this.openOverlay({ kind: 'details', target: id });
+		this.goTo(id);
+		// a list stays a list until △ changes the view
+		this.views[this.tab] = 'largest';
+		this.nav().list = 0;
 	}
 
 	private pressSidebar(btn: Button): void {

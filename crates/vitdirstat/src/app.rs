@@ -978,8 +978,8 @@ impl App {
         self.highlight.is_some_and(|keep| Classification::unpack(class).0 != keep)
     }
 
-    /// D-pad and buttons in the Largest list. × opens a folder on the map;
-    /// ○ goes up a level and stays in the list.
+    /// D-pad and buttons in the Largest list. × opens a folder and ○ goes up
+    /// a level, both staying in the list until △ changes the view.
     fn press_list(&mut self, button: Button, tree: &Tree) -> bool {
         let row = match button {
             Button::Up => self.row.saturating_sub(1),
@@ -1105,7 +1105,9 @@ impl App {
         }
         self.view = id;
         self.selected_node = None;
-        self.mode = Mode::Map;
+        self.mode = Mode::Largest;
+        self.rows.clear();
+        (self.row, self.scroll) = (0, 0);
         true
     }
 
