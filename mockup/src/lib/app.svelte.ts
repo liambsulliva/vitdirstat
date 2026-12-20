@@ -68,6 +68,13 @@ import { moveCursor, tileCentre, type Cursor, type Direction, type Frame } from 
 
 export type Tab = 'folders' | 'library';
 export type View = 'map' | 'largest' | 'marked';
+export type SortKey = 'size' | 'name' | 'date';
+export const SORT_KEYS: SortKey[] = ['size', 'name', 'date'];
+const SORT_LABELS: Record<SortKey, [string, string, string]> = {
+	size: ['Size', 'largest first', 'smallest first'],
+	name: ['Name', 'A to Z', 'Z to A'],
+	date: ['Date', 'newest first', 'oldest first']
+};
 export type Focus = 'main' | 'sidebar';
 export type Button =
 	| 'up'
@@ -337,6 +344,8 @@ class App {
 
 	theme = $state<Theme>('dark');
 	metric = $state<SizeMetric>('disk');
+	sortKey = $state<SortKey>('size');
+	isSortReversed = $state(false);
 	isMotionOn = $state(true);
 	holdMs = $state(1500);
 	isExpertMode = $state(false);
@@ -675,16 +684,75 @@ class App {
 			});
 		}
 		rows.sort((a, b) => b.size - a.size);
-		const top = rows.slice(0, 300);
+		const top = this.sortRows(rows.slice(0, 300));
 		this.memo.set(key, top);
 		return top;
 	}
 
 	markedRows(): ListRow[] {
 		const d = this.data;
-		return [...this.marks[this.tab]]
-			.map((id) => ({ id, size: d.live.value[id] }))
-			.sort((a, b) => b.size - a.size);
+		return this.sortRows([...this.marks[this.tab]].map((id) => ({ id, size: d.live.value[id] })));
+	}
+
+	/** Orders list rows by the chosen sort, breaking ties by name. */
+	private sortRows(rows: ListRow[]): ListRow[] {
+		const tree = this.tree();
+		const byName = (a: ListRow, b: ListRow) =>
+			tree.name[a.id].localeCompare(tree.name[b.id], 'en', { sensitivity: 'base' });
+		const key = this.sortKey;
+		const flip = this.isSortReversed ? -1 : 1;
+		return rows.sort((a, b) => {
+			let order = 0;
+			if (key === 'size') order = b.size - a.size;
+			else if (key === 'date') order = this.modified(b.id) - this.modified(a.id);
+			else order = byName(a, b);
+			return order * flip || byName(a, b);
+		});
+	}
+
+	/**
+	 * When a row was last modified, in ms since the epoch. The sample data has no folder
+	 * dates, so a folder takes its newest entry's, which is what adding a file does on FAT.
+	 */
+	modified(id: NodeId): number {
+		const memoKey = `mtime:${this.tab}:${this.device}`;
+		let cache = this.memo.get(memoKey) as Map<NodeId, number> | undefined;
+		if (!cache) this.memo.set(memoKey, (cache = new Map()));
+		const hit = cache.get(id);
+		if (hit !== undefined) return hit;
+		const tree = this.tree();
+		const src = this.source(id);
+		const own = src >= 0 ? this.model.tree.mtime[src] : tree.mtime[id];
+		const time = own
+			? Date.parse(own)
+			: Math.max(0, ...tree.children[id].map((c) => this.modified(c)));
+		cache.set(id, time);
+		return time;
+	}
+
+	/** The sort as the list header and the Start menu name it, such as "Name, A to Z". */
+	sortLabel(): { key: string; order: string } {
+		const [key, first, reversed] = SORT_LABELS[this.sortKey];
+		return { key, order: this.isSortReversed ? reversed : first };
+	}
+
+	/** Changes the sort and keeps the selected row on the same item. */
+	setSort(key: SortKey, isReversed: boolean): void {
+		const nav = this.nav();
+		const v = this.view();
+		const picked =
+			v === 'largest'
+				? this.largestRows()[nav.list]?.id
+				: v === 'marked'
+					? this.markedRows()[nav.mark]?.id
+					: undefined;
+		this.sortKey = key;
+		this.isSortReversed = isReversed;
+		for (const k of [...this.memo.keys()]) if (k.startsWith('largest:')) this.memo.delete(k);
+		this.version++;
+		if (picked === undefined) return;
+		if (v === 'largest') nav.list = this.largestRows().findIndex((r) => r.id === picked);
+		else nav.mark = this.markedRows().findIndex((r) => r.id === picked);
 	}
 
 	legendRows(): LegendRow[] {
@@ -2416,6 +2484,7 @@ class App {
 		}
 		const global: MenuItem[] = [
 			{ id: 'device', label: 'Device' },
+			...(this.view() === 'map' ? [] : [{ id: 'sort', label: 'Sort' }]),
 			{
 				id: 'rescan',
 				label: 'Rescan',
@@ -2579,6 +2648,9 @@ class App {
 				this.setDevice(this.deviceChoices()[o.device]);
 				this.closeOverlay();
 				break;
+			case 'sort':
+				this.setSort(this.sortKey, !this.isSortReversed);
+				break;
 			case 'rescan':
 				this.rescan();
 				break;
@@ -2595,10 +2667,15 @@ class App {
 		}
 	}
 
-	/** Left and right change the device on its row, and otherwise jump between the two columns. */
+	/** Left and right change the device or the sort on their rows, and otherwise jump between the two columns. */
 	private menuSideways(o: Extract<Overlay, { kind: 'menu' }>, btn: 'left' | 'right'): void {
 		const { context, global } = this.menuItems(o);
 		const items = [...context, ...global];
+		if (items[o.index]?.id === 'sort') {
+			const n = SORT_KEYS.length;
+			const i = SORT_KEYS.indexOf(this.sortKey);
+			return this.setSort(SORT_KEYS[(i + (btn === 'left' ? -1 : 1) + n) % n], false);
+		}
 		if (items[o.index]?.id === 'device') {
 			const n = this.deviceChoices().length;
 			o.device = (o.device + (btn === 'left' ? -1 : 1) + n) % n;
@@ -2947,7 +3024,8 @@ class App {
 
 	openRow(id: NodeId): void {
 		const tree = this.tree();
-		if (!(tree.isDir[id] && tree.children[id].length > 0)) return this.openOverlay({ kind: 'details', target: id });
+		if (!(tree.isDir[id] && tree.children[id].length > 0))
+			return this.openOverlay({ kind: 'details', target: id });
 		this.goTo(id);
 		// a list stays a list until △ changes the view
 		this.views[this.tab] = 'largest';

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { NO_NODE, formatSize } from '../core';
-	import { app, type MenuItem, type Overlay } from '../lib/app.svelte';
+	import { SORT_KEYS, app, type MenuItem, type Overlay } from '../lib/app.svelte';
 	import Panel from './Panel.svelte';
 	import { fit } from '../lib/fit';
 
@@ -63,6 +63,28 @@
 						{device === 'all' ? 'All' : device}
 					</button>
 				{/each}
+			</div>
+		{:else if item.id === 'sort'}
+			<div class="{rowClass} flex-col justify-center">
+				<span class="flex items-center gap-4 text-body">
+					<span class="w-[72px]">Sort</span>
+					{#each SORT_KEYS as key (key)}
+						<button
+							class="h-[28px] border-b-2 text-meta capitalize {app.sortKey === key
+								? 'border-fg font-bold'
+								: 'border-transparent text-muted hover:text-fg'}"
+							onclick={() => {
+								overlay.index = index;
+								app.setSort(key, app.sortKey === key ? !app.isSortReversed : false);
+							}}
+						>
+							{key}
+						</button>
+					{/each}
+				</span>
+				<span class="pl-[88px] text-small leading-snug text-muted">
+					{app.sortLabel().order}, × reverses
+				</span>
 			</div>
 		{:else}
 			<button
