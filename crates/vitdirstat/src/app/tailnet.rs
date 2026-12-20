@@ -8,12 +8,12 @@ use vitdirstat_core::text::{HEADING, META};
 use vitdirstat_core::{Rect, format, palette};
 
 use super::connect::{self, Via};
-use super::modal::{Block, RowSpec, of};
+use super::modal::{Block, MODAL_TEXT_W, Mark, RowSpec, SPINNER, of};
 use super::{Action, App, Button, SCREEN_H};
 use crate::settings::{Choice, Row, Section, Settings};
 use crate::tailnet::flow::{BACKGROUND, Event, Job};
 use crate::tailnet::release::{self, Release};
-use crate::tailnet::{Link, Seen};
+use crate::tailnet::{Install, Link, Seen};
 
 const MCP_KEY: &str = "tailnet_mcp";
 const COMPANION_KEY: &str = "tailnet_companion";
@@ -34,7 +34,7 @@ pub enum Goal {
     /// Asks whether to share VitaCompanion.
     Companion,
     Share,
-    /// VitaCompanion's setup page.
+    /// Installs VitaCompanion.
     Setup,
 }
 
@@ -55,12 +55,63 @@ enum Stage {
     Downloading(Release, u64),
     Installing,
     Starting,
+    Connecting,
     SignIn(String),
-    Failed { title: &'static str, reason: String },
+    /// `at` is the step that failed, when the steps screen was up.
+    Failed { title: &'static str, reason: String, at: Option<usize> },
+}
+
+/// One line of the steps screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Download(String),
+    Install,
+    Start,
+    Connect,
+}
+
+impl Step {
+    fn label(&self) -> String {
+        match self {
+            Step::Download(version) => format!("Download Tailnet MCP {version}"),
+            Step::Install => "Install Tailnet MCP".into(),
+            Step::Start => "Start Tailnet MCP".into(),
+            Step::Connect => "Connect to Tailscale".into(),
+        }
+    }
+}
+
+/// The steps `job` goes through.
+fn steps_for(job: &Job) -> Vec<Step> {
+    match job {
+        Job::Install { release, open } => {
+            let mut steps = vec![Step::Download(release.version.clone()), Step::Install];
+            if *open {
+                steps.extend([Step::Start, Step::Connect]);
+            }
+            steps
+        }
+        _ => vec![Step::Start, Step::Connect],
+    }
+}
+
+/// The step `stage` is at.
+fn step_at(stage: &Stage, steps: &[Step]) -> Option<usize> {
+    let find = |want: &Step| steps.iter().position(|s| s == want);
+    match stage {
+        Stage::Downloading(..) => steps.iter().position(|s| matches!(s, Step::Download(_))),
+        Stage::Installing => find(&Step::Install),
+        Stage::Starting => find(&Step::Start),
+        Stage::Connecting | Stage::SignIn(_) => find(&Step::Connect),
+        Stage::Failed { at, .. } => *at,
+        Stage::Looking | Stage::Confirm(_) => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ask {
+    /// The warning before VitaCompanion is installed.
+    Install,
     Share,
     SetupAgain(Option<&'static str>),
     Restart,
@@ -71,11 +122,15 @@ enum Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Overlay {
-    /// `retry` is what "Try again" runs.
-    Setup { stage: Stage, goal: Goal, retry: Job },
+    /// `retry` is what "Try again" runs, and `steps` what the steps screen
+    /// lists.
+    Setup { stage: Stage, goal: Goal, retry: Job, steps: Vec<Step> },
     Manage { index: usize },
     Ask(Ask),
-    Code { url: String, can_restart: bool },
+    /// The "Connect a computer" page's code.
+    Code { url: String },
+    /// The VitaCompanion install's steps.
+    Companion(Install),
     /// A job nobody can stop, under its name.
     Busy(&'static str),
 }
@@ -100,6 +155,8 @@ pub struct Tailnet {
     job: u64,
     /// What the jobs at launch want to show, once no other screen is open.
     waiting: Vec<Event>,
+    /// The spinner's frame.
+    spin: u8,
     hits: Vec<(Rect, Button)>,
     rows: Vec<Rect>,
 }
@@ -129,12 +186,17 @@ impl Tailnet {
                 Stage::Confirm(r) => format!("confirm:{}", r.version),
                 Stage::Downloading(..) => "downloading".into(),
                 Stage::Installing => "installing".into(),
-                Stage::Starting => "connecting".into(),
+                Stage::Starting | Stage::Connecting => "connecting".into(),
                 Stage::SignIn(_) => "code".into(),
                 Stage::Failed { reason, .. } => format!("failed:{}", reason.replace(' ', "_")),
             },
+            Some(Overlay::Companion(i)) => {
+                let at = i.steps.iter().find(|s| s.state == "running" || s.state == "failed").map_or("", |s| s.id.as_str());
+                format!("companion:{}:{at}", i.state)
+            }
             Some(Overlay::Manage { index }) => format!("manage:{:?}", self.picks()[*index].0),
             Some(Overlay::Ask(ask)) => match ask {
+                Ask::Install => "ask:install".into(),
                 Ask::Share => "ask:share".into(),
                 Ask::SetupAgain(_) => "ask:setup".into(),
                 Ask::Restart => "ask:restart".into(),
@@ -142,7 +204,7 @@ impl Tailnet {
                 Ask::SignOut => "ask:signout".into(),
                 Ask::Remove => "ask:remove".into(),
             },
-            Some(Overlay::Code { url, can_restart }) => format!("page:{url}:{can_restart}"),
+            Some(Overlay::Code { url }) => format!("page:{url}"),
             Some(Overlay::Busy(_)) => "busy".into(),
         };
         format!("flow={flow} shared={} companion={}", self.seen.shared, self.seen.companion_running)
@@ -253,6 +315,12 @@ pub(super) fn open(app: &mut App, goal: Goal) {
 
 /// Shows setup at `job`'s stage and runs it.
 fn begin(app: &mut App, goal: Goal, job: Job) {
+    let steps = steps_for(&job);
+    begin_steps(app, goal, job, steps);
+}
+
+/// As [`begin`], keeping the steps an earlier try listed.
+fn begin_steps(app: &mut App, goal: Goal, job: Job, steps: Vec<Step>) {
     let stage = match &job {
         Job::Look => Stage::Looking,
         Job::Install { release, .. } => Stage::Downloading(release.clone(), 0),
@@ -261,7 +329,7 @@ fn begin(app: &mut App, goal: Goal, job: Job) {
     app.tailnet.overlays.push(match job {
         Job::SignOut => Overlay::Busy("Signing out…"),
         Job::Remove => Overlay::Busy("Removing Tailnet MCP…"),
-        _ => Overlay::Setup { stage, goal, retry: job.clone() },
+        _ => Overlay::Setup { stage, goal, retry: job.clone(), steps },
     });
     run(app, job);
 }
@@ -326,7 +394,8 @@ impl App {
     }
 
     fn show_event(&mut self, event: Event) -> bool {
-        if let Some(Overlay::Setup { stage, retry, .. }) = self.tailnet.overlays.last_mut() {
+        if let Some(Overlay::Setup { stage, retry, steps, .. }) = self.tailnet.overlays.last_mut() {
+            let at = step_at(stage, steps);
             let next = match &event {
                 Event::Found(r) => Some(Stage::Confirm(r.clone())),
                 Event::Downloading(now) => {
@@ -345,8 +414,9 @@ impl App {
                     return false;
                 }
                 Event::Starting => Some(Stage::Starting),
+                Event::Connecting => Some(Stage::Connecting),
                 Event::SignIn(url) => Some(Stage::SignIn(url.clone())),
-                Event::Failed { title, reason } => Some(Stage::Failed { title, reason: reason.clone() }),
+                Event::Failed { title, reason } => Some(Stage::Failed { title, reason: reason.clone(), at }),
                 _ => None,
             };
             if let Some(next) = next {
@@ -364,12 +434,26 @@ impl App {
                 self.tailnet.seen.shared = on;
                 end_progress(self);
             }
-            Event::SetupPage { url, can_restart } => {
+            Event::Page(url) => {
                 end_progress(self);
-                self.tailnet.overlays.push(Overlay::Code { url, can_restart });
+                self.tailnet.overlays.push(Overlay::Code { url });
+            }
+            Event::AskInstall => {
+                end_progress(self);
+                self.tailnet.overlays.push(Overlay::Ask(Ask::Install));
+            }
+            Event::Companion(install) => {
+                end_progress(self);
+                if matches!(self.tailnet.overlays.last(), Some(Overlay::Companion(_))) {
+                    self.tailnet.overlays.pop();
+                }
+                self.tailnet.overlays.push(Overlay::Companion(install));
             }
             Event::AskShare => {
                 end_progress(self);
+                if matches!(self.tailnet.overlays.last(), Some(Overlay::Companion(_))) {
+                    self.tailnet.overlays.pop();
+                }
                 self.tailnet.overlays.push(Overlay::Ask(Ask::Share));
             }
             Event::SetupAgain(why) => self.tailnet.overlays.push(Overlay::Ask(Ask::SetupAgain(why))),
@@ -387,6 +471,10 @@ impl App {
             }
             Event::Failed { title, reason } => {
                 let retry = match self.tailnet.overlays.pop() {
+                    Some(Overlay::Companion(_)) => {
+                        self.say(title);
+                        return true;
+                    }
                     Some(Overlay::Busy("Signing out…")) => Job::SignOut,
                     Some(Overlay::Busy(_)) => Job::Remove,
                     other => {
@@ -395,10 +483,27 @@ impl App {
                         return true;
                     }
                 };
-                self.tailnet.overlays.push(Overlay::Setup { stage: Stage::Failed { title, reason }, goal: Goal::Settings, retry });
+                let stage = Stage::Failed { title, reason, at: None };
+                self.tailnet.overlays.push(Overlay::Setup { stage, goal: Goal::Settings, retry, steps: Vec::new() });
             }
             _ => return false,
         }
+        true
+    }
+
+    /// Turns the spinner of the running step. Returns whether one shows.
+    pub fn tailnet_spin(&mut self) -> bool {
+        let is_running = match self.tailnet.overlays.last() {
+            Some(Overlay::Setup { stage, steps, .. }) => {
+                !matches!(stage, Stage::Failed { .. } | Stage::SignIn(_)) && step_at(stage, steps).is_some()
+            }
+            Some(Overlay::Companion(i)) => i.steps.iter().any(|s| s.state == "running"),
+            _ => false,
+        };
+        if !is_running {
+            return false;
+        }
+        self.tailnet.spin = (self.tailnet.spin + 1) % SPINNER.len() as u8;
         true
     }
 
@@ -430,7 +535,7 @@ pub(super) fn press(app: &mut App, button: Button) -> bool {
     let (is_yes, is_no) = (button == Button::Open, matches!(button, Button::Back | Button::Start));
     match top {
         Overlay::Busy(_) | Overlay::Setup { stage: Stage::Installing, .. } => return false,
-        Overlay::Setup { stage, goal, retry } => {
+        Overlay::Setup { stage, goal, retry, steps } => {
             if is_no {
                 app.tailnet.overlays.pop();
                 // whatever the job still says is for a closed screen
@@ -445,7 +550,10 @@ pub(super) fn press(app: &mut App, button: Button) -> bool {
                 }
                 Stage::Failed { .. } if is_yes => {
                     app.tailnet.overlays.pop();
-                    begin(app, goal, retry);
+                    match steps.is_empty() {
+                        true => begin(app, goal, retry),
+                        false => begin_steps(app, goal, retry, steps),
+                    }
                 }
                 _ => return false,
             }
@@ -472,10 +580,29 @@ pub(super) fn press(app: &mut App, button: Button) -> bool {
             app.tailnet.overlays.pop();
             answer(app, ask);
         }
+        Overlay::Companion(install) => match install.state.as_str() {
+            "ready" if is_yes => run(app, Job::CheckRestart),
+            "ready" if is_no => {
+                // the restart waits on the card for the next launch
+                app.tailnet.overlays.pop();
+                app.tailnet.job += 1;
+                run_quietly(app, Job::Leave);
+            }
+            "failed" if is_yes => {
+                app.tailnet.overlays.pop();
+                install_companion(app);
+            }
+            "failed" if is_no => {
+                app.tailnet.overlays.pop();
+                app.tailnet.job += 1;
+                run_quietly(app, Job::EndSetup);
+            }
+            _ => return false,
+        },
         Overlay::Ask(ask) if is_no => {
             app.tailnet.overlays.pop();
             match ask {
-                Ask::Share | Ask::SetupAgain(_) => run_quietly(app, Job::EndSetup),
+                Ask::Install | Ask::Share | Ask::SetupAgain(_) => run_quietly(app, Job::EndSetup),
                 Ask::Update(r) => {
                     app.tailnet.skipped = Some(r.version.clone());
                     app.actions.push(Action::Tailnet(Request::Skip(r.version)));
@@ -483,7 +610,6 @@ pub(super) fn press(app: &mut App, button: Button) -> bool {
                 _ => {}
             }
         }
-        Overlay::Code { can_restart: true, .. } if is_yes => run(app, Job::CheckRestart),
         Overlay::Code { .. } if is_no => {
             app.tailnet.overlays.pop();
             app.tailnet.job += 1;
@@ -502,6 +628,7 @@ fn answer(app: &mut App, ask: Ask) {
         }
     };
     match ask {
+        Ask::Install => install_companion(app),
         Ask::Share => open_or_say(app, Goal::Share),
         Ask::SetupAgain(_) => open_or_say(app, Goal::Setup),
         Ask::Restart => run(app, Job::Restart),
@@ -518,6 +645,15 @@ fn answer(app: &mut App, ask: Ask) {
             begin(app, Goal::Settings, Job::Remove);
         }
     }
+}
+
+/// Shows the VitaCompanion steps at the first one and has the service run
+/// them.
+fn install_companion(app: &mut App) {
+    let step = |id: &str, state: &str| crate::tailnet::InstallStep { id: id.into(), state: state.into(), error: None };
+    let steps = vec![step("download", "running"), step("copy", "waiting"), step("config", "waiting"), step("restart", "waiting")];
+    app.tailnet.overlays.push(Overlay::Companion(Install { version: String::new(), state: "running".into(), steps }));
+    run(app, Job::InstallCompanion);
 }
 
 /// × on a row of the Tailnet MCP menu.
@@ -543,7 +679,7 @@ fn pick(app: &mut App, index: usize) {
     match app.tailnet.update().cloned() {
         Some(release) if pick == Pick::Update => {
             let stage = Stage::Confirm(release);
-            app.tailnet.overlays.push(Overlay::Setup { stage, goal: Goal::Update, retry: Job::Look });
+            app.tailnet.overlays.push(Overlay::Setup { stage, goal: Goal::Update, retry: Job::Look, steps: Vec::new() });
         }
         _ if pick == Pick::Update => open(app, Goal::Update),
         _ => open(app, Goal::Settings),
@@ -579,12 +715,10 @@ pub(super) fn draw(app: &mut App) {
         Overlay::Setup { stage: Stage::SignIn(url), .. } => {
             return draw_code(app, "Sign in to Tailscale", &url, &cancel);
         }
-        Overlay::Code { url, can_restart } => {
-            return match can_restart {
-                true => draw_code(app, "Set up VitaCompanion", &url, &[("×", "Restart Vita"), ("○", "Cancel")]),
-                false => draw_code(app, "Connect a computer", &url, &[("○", "Close")]),
-            };
-        }
+        Overlay::Code { url } => return draw_code(app, "Connect a computer", &url, &[("○", "Close")]),
+        Overlay::Companion(install) => companion_screen(app.tailnet.spin, &install),
+        Overlay::Ask(Ask::Install) => warning(app),
+        Overlay::Setup { stage, steps, .. } if step_at(&stage, &steps).is_some() => steps_screen(app.tailnet.spin, &stage, &steps),
         Overlay::Setup { stage, .. } => match stage {
             Stage::Looking => (vec![heading("Looking for Tailnet MCP…", None)], cancel),
             Stage::Confirm(r) => (
@@ -596,21 +730,16 @@ pub(super) fn draw(app: &mut App) {
                 ],
                 vec![("×", verb), ("○", "Cancel")],
             ),
-            Stage::Downloading(r, done) => (
-                vec![
-                    heading("Downloading Tailnet MCP", None),
-                    Block::Progress { share: done as f64 / r.size.max(1) as f64, line: format!("Version {}, {}", r.version, of(done, r.size)) },
-                    Block::Gap(8),
-                ],
-                cancel,
-            ),
             Stage::Installing => (vec![heading("Installing Tailnet MCP…", None)], Vec::new()),
-            Stage::Starting | Stage::SignIn(_) => (vec![heading("Connecting to Tailscale…", None)], cancel),
-            Stage::Failed { title, reason } => (vec![heading(title, Some(reason))], vec![("×", "Try again"), ("○", "Cancel")]),
+            Stage::Downloading(..) | Stage::Starting | Stage::Connecting | Stage::SignIn(_) => {
+                (vec![heading("Connecting to Tailscale…", None)], cancel)
+            }
+            Stage::Failed { title, reason, .. } => (vec![heading(title, Some(reason))], vec![("×", "Try again"), ("○", "Cancel")]),
         },
         Overlay::Busy(title) => (vec![heading(title, None)], Vec::new()),
         Overlay::Ask(ask) => {
             let (title, note, yes, no) = match &ask {
+                Ask::Install => unreachable!("drawn by warning"),
                 Ask::Share => (
                     "Share VitaCompanion over Tailnet?",
                     Some("Your tailnet can then control this Vita without a password.".to_string()),
@@ -653,6 +782,92 @@ pub(super) fn draw(app: &mut App) {
     if has_hints {
         app.tailnet.hits = app.ops.hint_rects.iter().copied().zip(hints.iter().map(|(g, _)| button_of(g))).collect();
     }
+}
+
+type Hints = Vec<(&'static str, &'static str)>;
+
+/// A steps screen: each step with a spinner while it runs and a check once
+/// it's done, as a command-line tool shows them, and a failure's reason under
+/// the list.
+fn step_list(title: &str, steps: Vec<Block>, reason: Option<String>) -> Vec<Block> {
+    let mut blocks = vec![Block::Heading { title: title.into(), line: None }];
+    blocks.extend(steps);
+    blocks.extend(reason.map(|text| Block::Note { text, bold: false, muted: true }));
+    blocks.push(Block::Gap(12));
+    blocks
+}
+
+fn steps_screen(spin: u8, stage: &Stage, steps: &[Step]) -> (Vec<Block>, Hints) {
+    let at = step_at(stage, steps).unwrap_or(0);
+    let title = match steps.first() {
+        Some(Step::Download(_)) if steps.len() > 2 => "Setting up Tailnet MCP",
+        Some(Step::Download(_)) => "Updating Tailnet MCP",
+        _ => "Starting Tailnet MCP",
+    };
+    let is_failed = matches!(stage, Stage::Failed { .. });
+    let rows = steps.iter().enumerate().map(|(i, step)| {
+        let mark = match i.cmp(&at) {
+            std::cmp::Ordering::Less => Mark::Done,
+            std::cmp::Ordering::Equal if is_failed => Mark::Failed,
+            std::cmp::Ordering::Equal => Mark::Running(spin),
+            std::cmp::Ordering::Greater => Mark::Waiting,
+        };
+        let right = match (step, stage) {
+            (Step::Download(_), Stage::Downloading(r, done)) => Some(of(*done, r.size)),
+            _ => None,
+        };
+        Block::Step { mark, label: step.label(), right }
+    });
+    let (reason, hints) = match stage {
+        Stage::Failed { reason, .. } => (Some(reason.clone()), vec![("×", "Try again"), ("○", "Cancel")]),
+        Stage::Installing => (None, Vec::new()),
+        _ => (None, vec![("○", "Cancel")]),
+    };
+    (step_list(title, rows.collect(), reason), hints)
+}
+
+/// The VitaCompanion install as the service reports it. Steps 1 to 3 can't
+/// be stopped once begun, so the screen offers nothing until they end.
+fn companion_screen(spin: u8, install: &Install) -> (Vec<Block>, Hints) {
+    let rows = install.steps.iter().map(|step| {
+        let label = match step.id.as_str() {
+            "download" => format!("Download VitaCompanion {}", install.version).trim_end().to_string(),
+            "copy" => "Copy it to ur0:tai".into(),
+            "config" => "Add it to the taiHEN config".into(),
+            "restart" => "Restart the Vita".into(),
+            other => other.into(),
+        };
+        let mark = match step.state.as_str() {
+            "done" => Mark::Done,
+            "running" => Mark::Running(spin),
+            "failed" => Mark::Failed,
+            _ => Mark::Waiting,
+        };
+        Block::Step { mark, label, right: None }
+    });
+    let reason = install.steps.iter().find_map(|s| s.error.clone());
+    let hints = match install.state.as_str() {
+        "ready" => vec![("×", "Restart Vita"), ("○", "Later")],
+        "failed" => vec![("×", "Try again"), ("○", "Cancel")],
+        _ => Vec::new(),
+    };
+    (step_list("Installing VitaCompanion", rows.collect(), reason), hints)
+}
+
+/// What the warning before VitaCompanion is installed says.
+const WARNING: [&str; 3] = [
+    "VitaCompanion is made by devnoname120, not by liambsulliva, and VitDirStat doesn't support it.",
+    "Its ports have no password, so anyone on your Wi-Fi can read, change and delete your files and open apps.",
+    "It adds a kernel plugin that loads at every boot, so a faulty copy can stop the Vita from starting.",
+];
+
+fn warning(app: &mut App) -> (Vec<Block>, Hints) {
+    let mut blocks = vec![Block::Heading { title: "Install VitaCompanion?".into(), line: None }];
+    for line in WARNING {
+        blocks.push(Block::Text { lines: app.wrap(line, META, MODAL_TEXT_W) });
+    }
+    blocks.push(Block::Gap(8));
+    (blocks, vec![("×", "Install"), ("○", "Cancel")])
 }
 
 fn button_of(glyph: &str) -> Button {

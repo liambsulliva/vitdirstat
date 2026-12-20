@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::https::{Fetch, FetchError};
 use super::release::{self, Installed, Release, ReleaseError};
 use super::start::{StartError, Starter};
-use super::{Client, Error, Link, State};
+use super::{Client, Error, Install, Link, State};
 use crate::log::log;
 
 /// TLS and the promoter need more than the app's other threads.
@@ -30,8 +30,11 @@ pub enum Job {
     /// Starts the service and signs in, up to a working tailnet.
     Open,
     Share(bool),
-    /// Serves the VitaCompanion setup page.
+    /// Finds where VitaCompanion setup is: running, ready to restart, or
+    /// not begun.
     Setup,
+    /// Has the service install VitaCompanion, and follows its steps.
+    InstallCompanion,
     CheckRestart,
     /// Notes the restart on the card.
     Restart,
@@ -53,13 +56,20 @@ pub enum Event {
     Installing,
     Installed,
     Starting,
+    /// The service answered, so only Tailscale is left.
+    Connecting,
     /// The sign-in link to show.
     SignIn(String),
     Ready,
     Updated,
     Failed { title: &'static str, reason: String },
     Shared(bool),
-    SetupPage { url: String, can_restart: bool },
+    /// The "Connect a computer" page's address.
+    Page(String),
+    /// The warning before VitaCompanion is installed.
+    AskInstall,
+    /// Where the VitaCompanion install is.
+    Companion(Install),
     AskShare,
     /// VitaCompanion didn't start, with the failed check as the reason.
     SetupAgain(Option<&'static str>),
@@ -78,6 +88,7 @@ const NO_INSTALL: &str = "Tailnet MCP didn't install";
 const NO_START: &str = "Tailnet MCP didn't start";
 const NO_CONNECTION: &str = "Tailscale didn't connect";
 const NO_REMOVAL: &str = "Tailnet MCP wasn't removed";
+const NO_COMPANION: &str = "VitaCompanion didn't install";
 
 /// What only the Vita can do.
 pub trait Platform: Send {
@@ -206,6 +217,7 @@ impl Flow {
             Job::Open => self.open(talk),
             Job::Share(on) => self.share(on, talk),
             Job::Setup => self.setup(talk),
+            Job::InstallCompanion => self.install_companion(talk),
             Job::CheckRestart => self.check_restart(talk),
             Job::Restart => self.restart(talk),
             Job::SignOut => self.sign_out(talk),
@@ -364,6 +376,7 @@ impl Flow {
     fn connect(&self, talk: &Talk) -> Step<()> {
         talk.say(Event::Starting);
         let mut state = self.start(talk)?;
+        talk.say(Event::Connecting);
         let mut shown: Option<String> = None;
         let mut waiting = Instant::now();
         loop {
@@ -388,7 +401,7 @@ impl Flow {
                 }
                 Link::SigningIn { url: None } | Link::Connecting | Link::Offline => {
                     if shown.take().is_some() {
-                        talk.say(Event::Starting);
+                        talk.say(Event::Connecting);
                     }
                 }
             }
@@ -414,7 +427,7 @@ impl Flow {
         // the end of VitaCompanion setup, where the page says how to connect
         if on && state.setup.step != "none" {
             if let Some(url) = self.client.begin_setup().ok().and_then(|s| s.url) {
-                talk.say(Event::SetupPage { url, can_restart: false });
+                talk.say(Event::Page(url));
                 return Ok(());
             }
         }
@@ -423,21 +436,56 @@ impl Flow {
     }
 
     fn setup(&self, talk: &Talk) -> Step<()> {
+        let state = self.start(talk)?;
+        talk.check()?;
+        match &state.setup.install {
+            _ if state.companion_running => talk.say(Event::AskShare),
+            Some(i) if i.state == "running" => return self.follow(talk),
+            _ if state.setup.step == "ready" => talk.say(Event::Companion(ready(&state))),
+            _ => talk.say(Event::AskInstall),
+        }
+        Ok(())
+    }
+
+    fn install_companion(&self, talk: &Talk) -> Step<()> {
         self.start(talk)?;
-        let setup = self.client.begin_setup().map_err(|e| match e {
+        let setup = self.client.install_companion().map_err(|e| match e {
             Error::Status(409) => Stop::Say("Wi-Fi is off."),
             _ => Stop::Say("Tailnet MCP didn't answer."),
         })?;
-        if talk.is_cancelled() {
-            let _ = self.client.end_setup();
-            return Err(Stop::Cancelled);
+        if setup.step == "done" {
+            talk.say(Event::AskShare);
+            return Ok(());
         }
-        talk.say(match setup.url {
-            _ if setup.step == "done" => Event::AskShare,
-            Some(url) => Event::SetupPage { url, can_restart: true },
-            None => return Err(Stop::Say("Tailnet MCP didn't answer.")),
-        });
-        Ok(())
+        self.follow(talk)
+    }
+
+    /// Shows each step of the install until it waits for the restart, fails
+    /// or VitaCompanion runs. Closing the screen leaves the service to finish.
+    fn follow(&self, talk: &Talk) -> Step<()> {
+        let mut shown: Option<Install> = None;
+        let mut changed = Instant::now();
+        loop {
+            talk.check()?;
+            let state = self.client.state().map_err(|_| Stop::Failed(NO_START, "The service stopped.".into()))?;
+            if state.companion_running {
+                talk.say(Event::AskShare);
+                return Ok(());
+            }
+            let install = state.setup.install.clone().unwrap_or_else(|| ready(&state));
+            if shown.as_ref() != Some(&install) {
+                changed = Instant::now();
+                talk.say(Event::Companion(install.clone()));
+                shown = Some(install.clone());
+            }
+            match install.state.as_str() {
+                "running" if changed.elapsed() > self.waits.connect => {
+                    return Err(Stop::Failed(NO_COMPANION, "Tailnet MCP didn't answer.".into()));
+                }
+                "running" => std::thread::sleep(self.waits.poll),
+                _ => return Ok(()),
+            }
+        }
     }
 
     fn check_restart(&self, talk: &Talk) -> Step<()> {
@@ -525,11 +573,21 @@ impl Flow {
                 talk.say(Event::SetupAgain(missing(&state)));
                 return Ok(());
             }
-            _ => return self.setup(talk),
+            "ready" => {
+                talk.say(Event::Companion(ready(&state)));
+                return Ok(());
+            }
+            _ => {}
         }
         let _ = self.client.let_go();
         Ok(())
     }
+}
+
+/// The install as the service reports it, or as steps 1 to 3 done when it
+/// only kept the step on the card.
+fn ready(state: &State) -> Install {
+    state.setup.install.clone().filter(|i| i.state == "ready").unwrap_or_else(|| Install::ready("1.12"))
 }
 
 /// The check that keeps VitaCompanion from starting, if one fails.
@@ -713,7 +771,7 @@ mod tests {
         let release = r.release();
         let events = r.run(Job::Install { release, open: true });
         let url = "https://login.tailscale.com/a/x".to_string();
-        let want = [Event::Downloading(0), Event::Downloading(7), Event::Installing, Event::Installed, Event::Starting, Event::SignIn(url), Event::Ready];
+        let want = [Event::Downloading(0), Event::Downloading(7), Event::Installing, Event::Installed, Event::Starting, Event::Connecting, Event::SignIn(url), Event::Ready];
         assert_eq!(events, want);
         assert_eq!(r.calls(), ["install the vpk", "load"]);
         assert!(!std::path::Path::new(&r.flow.paths.vpk).exists());
@@ -783,7 +841,7 @@ mod tests {
     fn no_answer_from_tailscale_ends_the_wait() {
         let r = rig(v2("offline")).installed();
         let want = Event::Failed { title: NO_CONNECTION, reason: "Tailscale didn't answer.".into() };
-        assert_eq!(r.run(Job::Open), [Event::Starting, want]);
+        assert_eq!(r.run(Job::Open), [Event::Starting, Event::Connecting, want]);
     }
 
     #[test]
@@ -795,15 +853,14 @@ mod tests {
         assert_eq!(r.users(), 0, "sharing itself keeps the service");
         assert_eq!(r.run(Job::Share(false)), [Event::Shared(false)]);
         r.set(|v| v.step = "done");
-        let page = Event::SetupPage { url: "http://192.168.1.5:8080".into(), can_restart: false };
+        let page = Event::Page("http://192.168.1.5:8080".into());
         assert_eq!(r.run(Job::Share(true)), [Event::Shared(true), page]);
     }
 
     #[test]
     fn the_restart_waits_for_the_files() {
         let r = rig(V2 { files_missing: true, ..v2("up") }).installed();
-        let page = Event::SetupPage { url: "http://192.168.1.5:8080".into(), can_restart: true };
-        assert_eq!(r.run(Job::Setup), [page]);
+        assert_eq!(r.run(Job::Setup), [Event::AskInstall]);
         assert_eq!(r.run(Job::CheckRestart), [Event::Say(FILES_MISSING)]);
         assert_eq!(r.run(Job::Restart), [Event::Say(FILES_MISSING)]);
         r.set(|v| v.files_missing = false);
@@ -821,7 +878,36 @@ mod tests {
         assert_eq!(resume("restarting", true, false, false), [Event::AskShare]);
         assert_eq!(resume("restarting", false, false, false), [Event::SetupAgain(None)]);
         assert_eq!(resume("restarting", false, false, true), [Event::SetupAgain(Some(FILES_MISSING))]);
-        assert_eq!(resume("guide", false, false, false), [Event::SetupPage { url: "http://192.168.1.5:8080".into(), can_restart: true }]);
+        assert_eq!(resume("ready", false, false, false), [Event::Companion(Install::ready("1.12"))]);
+        assert_eq!(resume("installing", false, false, false), [], "an interrupted install stays quiet");
+    }
+
+    /// The step states of each install screen in `events`.
+    fn steps(events: &[Event]) -> Vec<Vec<String>> {
+        let states = |i: &Install| i.steps.iter().map(|s| s.state.clone()).collect();
+        events.iter().filter_map(|e| if let Event::Companion(i) = e { Some(states(i)) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_install_shows_each_step_and_waits_for_the_restart() {
+        let r = rig(v2("up")).installed();
+        assert_eq!(r.run(Job::Setup), [Event::AskInstall]);
+        let events = r.run(Job::InstallCompanion);
+        let want = [["done", "running", "waiting", "waiting"], ["done", "done", "running", "waiting"], ["done", "done", "done", "waiting"]];
+        assert_eq!(steps(&events), want);
+        assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.12"))], "Later leaves it ready");
+        r.set(|v| v.companion = true);
+        assert_eq!(r.run(Job::Setup), [Event::AskShare]);
+    }
+
+    #[test]
+    fn a_failed_step_stops_the_install_and_try_again_starts_over() {
+        let r = rig(V2 { install_fails: Some((1, "ur0 is full.")), ..v2("up") }).installed();
+        let events = r.run(Job::InstallCompanion);
+        assert_eq!(steps(&events), [["done", "failed", "waiting", "waiting"]]);
+        let Some(Event::Companion(failed)) = events.last() else { panic!("{events:?}") };
+        assert_eq!((failed.state.as_str(), failed.steps[1].error.as_deref()), ("failed", Some("ur0 is full.")));
+        assert_eq!(steps(&r.run(Job::InstallCompanion)).last().unwrap(), &["done", "done", "done", "waiting"]);
     }
 
     #[test]

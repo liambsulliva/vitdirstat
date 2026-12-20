@@ -15,12 +15,17 @@ pub(super) const MODAL_W: i32 = 520;
 /// The tallest a modal gets; a longer list scrolls inside it.
 pub(super) const MODAL_MAX_H: i32 = 496;
 const PAD: i32 = 24;
+/// How wide a line of text can be inside the panel's padding.
+pub(super) const MODAL_TEXT_W: i32 = MODAL_W - 2 - 2 * PAD;
 /// Above a heading's title.
 const HEAD_TOP: i32 = 16;
 const LINE_H: i32 = 23;
 const SMALL_H: i32 = 18;
 const ROW_H: i32 = 40;
 const FOOTER_H: i32 = 12 + LINE_H + 12;
+const STEP_H: i32 = 32;
+/// The column the marks of steps sit in.
+const MARK_W: i32 = 24;
 
 /// A checkbox at the start of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +44,19 @@ pub(super) enum Icon {
     /// A small outlined square for a folder.
     Folder,
 }
+
+/// Where a step of a running job is, as the mark before its label shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    Waiting,
+    /// A spinner at frame `n` of [`SPINNER`].
+    Running(u8),
+    Done,
+    Failed,
+}
+
+/// A command-line spinner's frames.
+pub(super) const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
 
 /// One choice row: a label, an optional muted line under it, and an
 /// optional muted text at the right.
@@ -86,6 +104,11 @@ pub(super) enum Block {
     Progress { share: f64, line: String },
     /// The destination picker's device line: "< uma0 >" and its room.
     Device { device: String, muted: bool, room: String },
+    /// One step of a running job: its mark, its label and a muted value at
+    /// the right, such as how much has downloaded.
+    Step { mark: Mark, label: String, right: Option<String> },
+    /// Lines of plain text, as [`App::wrap`] breaks them.
+    Text { lines: Vec<String> },
     /// Empty space.
     Gap(i32),
     /// The button hints under a rule, such as "× Open ○ Up".
@@ -107,6 +130,8 @@ impl Block {
             Block::Hold { .. } => 56,
             Block::Progress { .. } => 6 + 8 + LINE_H + 8,
             Block::Device { .. } => 8 + LINE_H + 8,
+            Block::Step { .. } => STEP_H,
+            Block::Text { lines } => lines.len() as i32 * LINE_H + 8,
             Block::Gap(h) => *h,
             Block::Footer(_) => 1 + FOOTER_H,
         }
@@ -174,6 +199,13 @@ impl App {
                     let ys = self.baseline(top + 8, LINE_H as f32, SMALL);
                     self.text(x + inner - rw, ys, &rm, fitted, palette::FG_MUTED);
                 }
+                Block::Text { lines } => {
+                    for (i, line) in lines.iter().enumerate() {
+                        let y = self.baseline(top + i as i32 * LINE_H, LINE_H as f32, META);
+                        self.text(x, y, line, META, palette::FG);
+                    }
+                }
+                Block::Step { mark, label, right } => self.modal_step(r, x, inner, *mark, label, right.as_deref()),
                 Block::Gap(_) => {}
                 Block::Footer(hints) => {
                     self.fill(Rect::new(left, top, width, 1), palette::BORDER);
@@ -188,6 +220,54 @@ impl App {
         }
         self.dirty = true;
         rects
+    }
+
+    /// `text` broken between words into lines no wider than `width`.
+    pub(super) fn wrap(&mut self, text: &str, style: Style, width: i32) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split(' ') {
+            match lines.last_mut() {
+                Some(line) if self.width(&format!("{line} {word}"), style) <= width => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                _ => lines.push(word.to_string()),
+            }
+        }
+        lines
+    }
+
+    fn modal_step(&mut self, r: Rect, x: i32, inner: i32, mark: Mark, label: &str, right: Option<&str>) {
+        let ink = if mark == Mark::Waiting { palette::FG_MUTED } else { palette::FG };
+        let y = self.baseline(r.y, STEP_H as f32, META);
+        match mark {
+            Mark::Waiting => {}
+            Mark::Running(n) => {
+                self.text(x, y, SPINNER[n as usize % SPINNER.len()], META.bold(), ink);
+            }
+            Mark::Done => self.tick_mark(x, r.y + (STEP_H - 12) / 2, ink),
+            Mark::Failed => {
+                self.text(x, y, "×", META.bold(), ink);
+            }
+        }
+        let mut room = inner - MARK_W;
+        if let Some(right) = right {
+            let w = self.width(right, META);
+            self.text(x + inner - w, y, right, META, palette::FG_MUTED);
+            room -= w + 16;
+        }
+        let (l, fitted) = self.fit(label, META, room);
+        self.text(x + MARK_W, y, &l, fitted, ink);
+    }
+
+    /// A 12 px check mark.
+    fn tick_mark(&mut self, x: i32, y: i32, ink: u8) {
+        for i in 0..4 {
+            self.fill(Rect::new(x + i, y + 6 + i, 2, 2), ink);
+        }
+        for i in 0..8 {
+            self.fill(Rect::new(x + 3 + i, y + 9 - i, 2, 2), ink);
+        }
     }
 
     fn modal_row(&mut self, r: Rect, spec: &RowSpec) {

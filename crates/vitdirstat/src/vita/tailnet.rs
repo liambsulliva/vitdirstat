@@ -2,6 +2,7 @@
 //! [`crate::tailnet::flow`], and the frontend's part of its screens.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::time::{Duration, Instant};
 
 use vitasdk_sys as sce;
 
@@ -18,6 +19,8 @@ const SKIPPED: &str = "ux0:data/VitDirStat/tailnet-skipped";
 /// Where the package unpacks before the promoter takes it.
 const STAGED: &str = "ux0:data/VitDirStat/tailnet-staged";
 const SHELL: &CStr = c"NPXS19999";
+/// How often the running step's spinner turns.
+const SPIN_EVERY: Duration = Duration::from_millis(120);
 
 #[repr(C)]
 struct TaiModuleArgs {
@@ -121,6 +124,7 @@ pub struct Control {
     has_checked: bool,
     /// The state last logged, which the device tests wait for.
     logged: String,
+    spun: Instant,
 }
 
 impl Control {
@@ -128,7 +132,7 @@ impl Control {
         app.set_firmware(firmware());
         app.tailnet.skipped = std::fs::read_to_string(SKIPPED).ok().filter(|v| !v.is_empty());
         if !app.tailnet.seen.is_supported() {
-            return Control { worker: None, has_checked: true, logged: String::new() };
+            return Control { worker: None, has_checked: true, logged: String::new(), spun: Instant::now() };
         }
         // a crash during a start or an install leaves the PS button locked
         Console.stay_open(false);
@@ -140,7 +144,7 @@ impl Control {
             waits: Waits::default(),
         };
         let worker = Worker::start(flow).inspect_err(|e| log!("can't start the tailnet thread: {e}")).ok();
-        Control { worker, has_checked: false, logged: String::new() }
+        Control { worker, has_checked: false, logged: String::new(), spun: Instant::now() }
     }
 
     fn run(&mut self, id: u64, job: Job) {
@@ -191,6 +195,10 @@ impl Control {
             changed |= app.tailnet_event(id, event);
         }
         changed |= app.tailnet_tick();
+        if self.spun.elapsed() >= SPIN_EVERY {
+            self.spun = Instant::now();
+            changed |= app.tailnet_spin();
+        }
         let now = format!("state={} {}", app.tailnet.seen.trace(), app.tailnet.trace());
         if now != self.logged {
             log!("tailnet: {now}");

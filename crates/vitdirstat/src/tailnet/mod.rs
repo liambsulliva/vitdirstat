@@ -87,11 +87,30 @@ pub struct State {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Setup {
-    /// `none`, `guide`, `restarting` or `done`.
+    /// `none`, `installing`, `ready`, `restarting` or `done`.
     pub step: String,
     pub url: Option<String>,
     pub files_missing: bool,
     pub config_missing: bool,
+    pub install: Option<Install>,
+}
+
+/// `setup.install`: the VitaCompanion install the service runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Install {
+    pub version: String,
+    /// `running`, `ready`, `done` or `failed`.
+    pub state: String,
+    pub steps: Vec<InstallStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallStep {
+    /// `download`, `copy`, `config` or `restart`.
+    pub id: String,
+    /// `waiting`, `running`, `done` or `failed`.
+    pub state: String,
+    pub error: Option<String>,
 }
 
 impl Setup {
@@ -101,7 +120,30 @@ impl Setup {
             url: text(&v["url"]),
             files_missing: v["files"] == "missing",
             config_missing: v["config"] == "missing",
+            install: Install::parse(&v["install"]),
         }
+    }
+}
+
+impl Install {
+    fn parse(v: &Value) -> Option<Install> {
+        let steps = v["steps"].as_array()?;
+        Some(Install {
+            version: text(&v["version"]).unwrap_or_default(),
+            state: text(&v["state"])?,
+            steps: steps
+                .iter()
+                .filter_map(|s| Some(InstallStep { id: text(&s["id"])?, state: text(&s["state"])?, error: text(&s["error"]) }))
+                .collect(),
+        })
+    }
+
+    /// Steps 1 to 3 done, waiting for the restart, as a launch after "Later"
+    /// finds it once the service has forgotten the run.
+    pub fn ready(version: &str) -> Install {
+        let step = |id: &str, state: &str| InstallStep { id: id.into(), state: state.into(), error: None };
+        let steps = vec![step("download", "done"), step("copy", "done"), step("config", "done"), step("restart", "waiting")];
+        Install { version: version.into(), state: "ready".into(), steps }
     }
 }
 
@@ -324,7 +366,13 @@ impl Client {
         self.ask("PUT", "/companion", &format!("{{\"shared\":{on}}}")).map(drop)
     }
 
-    /// Serves the setup page and returns its address.
+    /// Starts the VitaCompanion install, or finds it running or done.
+    pub fn install_companion(&self) -> Result<Setup, Error> {
+        let body = self.ask("POST", "/setup/install", "")?;
+        serde_json::from_str(&body).map(|v| Setup::parse(&v)).map_err(|_| Error::Status(500))
+    }
+
+    /// Serves the "Connect a computer" page and returns its address.
     pub fn begin_setup(&self) -> Result<Setup, Error> {
         let body = self.ask("POST", "/setup", "")?;
         serde_json::from_str(&body).map(|v| Setup::parse(&v)).map_err(|_| Error::Status(500))
@@ -529,6 +577,10 @@ pub(crate) mod mock {
         pub files_missing: bool,
         pub users: Vec<String>,
         pub stopped: bool,
+        /// Steps of the VitaCompanion install done so far, while one runs.
+        pub installed: Option<usize>,
+        /// The install step that fails, with its reason.
+        pub install_fails: Option<(usize, &'static str)>,
     }
 
     pub struct Mock {
@@ -652,9 +704,27 @@ pub(crate) mod mock {
 
     fn answer_v2(v: &mut V2, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
         let setup = |v: &V2| {
-            let url = if v.step == "guide" || v.step == "done" { "\"http://192.168.1.5:8080\"" } else { "null" };
+            let url = if v.step == "page" || v.step == "done" { "\"http://192.168.1.5:8080\"" } else { "null" };
             let files = if v.files_missing { "missing" } else { "ok" };
-            format!("{{\"step\":\"{}\",\"url\":{url},\"files\":\"{files}\",\"config\":\"ok\"}}", v.step)
+            let install = v.installed.map_or("null".to_string(), |n| {
+                let failed = v.install_fails.filter(|(at, _)| *at == n);
+                let steps: Vec<String> = ["download", "copy", "config", "restart"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        let (state, error) = match failed {
+                            Some((at, why)) if i == at => ("failed", format!("\"{why}\"")),
+                            _ if i < n => ("done", "null".into()),
+                            _ if i == n && n < 3 => ("running", "null".into()),
+                            _ => ("waiting", "null".into()),
+                        };
+                        format!("{{\"id\":\"{id}\",\"state\":\"{state}\",\"error\":{error}}}")
+                    })
+                    .collect();
+                let state = if failed.is_some() { "failed" } else if n >= 3 { "ready" } else { "running" };
+                format!("{{\"version\":\"1.12\",\"state\":\"{state}\",\"steps\":[{}]}}", steps.join(","))
+            });
+            format!("{{\"step\":\"{}\",\"url\":{url},\"files\":\"{files}\",\"config\":\"ok\",\"install\":{install}}}", v.step)
         };
         Some(match (method, path) {
             ("GET", "/state") => {
@@ -665,6 +735,13 @@ pub(crate) mod mock {
                         v.link = "up";
                     }
                     v.polls = v.polls.saturating_sub(1);
+                }
+                // one install step a read, as the service finishes them
+                if let Some(n) = v.installed.filter(|n| *n < 3 && v.install_fails.is_none_or(|(at, _)| at != *n)) {
+                    v.installed = Some(n + 1);
+                    if n + 1 == 3 {
+                        v.step = "ready";
+                    }
                 }
                 let url = v.url.filter(|_| shown == "signing_in").map_or("null".into(), |u| format!("\"{u}\""));
                 let body = format!(
@@ -694,12 +771,28 @@ pub(crate) mod mock {
                 v.shared = on;
                 (200, "{}".into())
             }
+            ("POST", "/setup/install") if v.companion => {
+                v.step = "done";
+                (200, setup(v))
+            }
+            ("POST", "/setup/install") => {
+                let is_failed = v.install_fails.is_some_and(|(at, _)| v.installed == Some(at));
+                if v.installed.is_none() || is_failed {
+                    (v.step, v.installed) = ("installing", Some(0));
+                }
+                if is_failed {
+                    v.install_fails = None;
+                }
+                (202, setup(v))
+            }
             ("POST", "/setup") => {
-                v.step = if v.companion { "done" } else { "guide" };
+                if v.step == "none" {
+                    v.step = "page";
+                }
                 (200, setup(v))
             }
             ("DELETE", "/setup") => {
-                v.step = "none";
+                (v.step, v.installed) = ("none", None);
                 (200, "{}".into())
             }
             ("POST", "/setup/restart") if v.files_missing => (409, "{\"missing\":[\"files\"]}".into()),

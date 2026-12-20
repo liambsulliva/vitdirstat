@@ -120,6 +120,30 @@ fn try_again_continues_from_the_step_that_failed() {
     assert_eq!(r.jobs(), first, "nothing is installed yet");
     r.say(Event::Installed).say(failed()).press(Button::Open);
     assert_eq!(r.jobs(), [Job::Open], "installed, so only the start is left");
+    assert_eq!(marks(&r), [Mark::Done, Mark::Done, Mark::Running(r.app.tailnet.spin), Mark::Waiting], "the steps already done stay listed");
+}
+
+/// The marks of the steps screen on top.
+fn marks(r: &Rig) -> Vec<Mark> {
+    let Some(Overlay::Setup { stage, steps, .. }) = r.app.tailnet.overlays.last() else { return Vec::new() };
+    let (blocks, _) = steps_screen(r.app.tailnet.spin, stage, steps);
+    blocks.into_iter().filter_map(|b| if let Block::Step { mark, .. } = b { Some(mark) } else { None }).collect()
+}
+
+#[test]
+fn each_step_spins_while_it_runs_and_a_failure_stops_on_its_step() {
+    use Mark::{Done, Failed, Running, Waiting};
+    let mut r = rig(None);
+    install(&mut r.app, Goal::Settings, release("1.0.0"));
+    assert_eq!(marks(&r), [Running(0), Waiting, Waiting, Waiting]);
+    assert!(r.app.tailnet_spin());
+    r.say(Event::Downloading(2_000_000)).say(Event::Installing).say(Event::Installed).say(Event::Starting);
+    assert_eq!(marks(&r), [Done, Done, Running(1), Waiting]);
+    r.say(Event::Connecting);
+    assert_eq!(marks(&r), [Done, Done, Done, Running(1)]);
+    r.say(Event::Failed { title: "Tailscale didn't connect", reason: "Tailscale didn't answer.".into() });
+    assert_eq!(marks(&r), [Done, Done, Done, Failed]);
+    assert!(!r.app.tailnet_spin(), "nothing runs");
 }
 
 #[test]
@@ -194,19 +218,44 @@ fn sharing_asks_first_and_turns_off_at_once() {
 }
 
 #[test]
-fn companion_setup_ends_in_a_restart_once_the_files_are_there() {
+fn companion_setup_warns_first_then_follows_the_steps_to_a_restart() {
     let mut r = rig(Some(("1.0.0", 2)));
     r.settings(COMPANION_KEY).say(Event::Ready);
     assert_eq!(r.jobs(), [Job::Open, Job::Setup]);
-    r.say(Event::SetupPage { url: PAGE.into(), can_restart: true });
-    assert_eq!(r.flow(), format!("page:{PAGE}:true"));
+    r.say(Event::AskInstall);
+    assert_eq!(r.flow(), "ask:install");
+    r.press(Button::Open);
+    assert_eq!((r.flow(), r.jobs()), ("companion:running:download".into(), vec![Job::InstallCompanion]));
+    assert!(r.app.tailnet_spin());
+    r.press(Button::Back);
+    assert_eq!(r.flow(), "companion:running:download", "the steps can't be stopped");
+    r.say(Event::Companion(Install::ready("1.12")));
+    assert_eq!(r.flow(), "companion:ready:");
+    assert!(!r.app.tailnet_spin(), "the restart waits for a press");
     r.press(Button::Open).say(Event::Say(FILES_MISSING));
     assert_eq!(r.app.toast.as_deref(), Some(FILES_MISSING));
-    assert_eq!(r.flow(), format!("page:{PAGE}:true"), "the code stays up");
+    assert_eq!(r.flow(), "companion:ready:", "the steps stay up");
     r.press(Button::Open).say(Event::AskRestart).press(Button::Open);
     assert_eq!(r.jobs(), [Job::CheckRestart, Job::CheckRestart, Job::Restart]);
     r.say(Event::RestartNow);
     assert_eq!(r.asked(), [Request::RestartVita]);
+}
+
+#[test]
+fn later_keeps_the_restart_and_try_again_starts_over() {
+    let mut r = rig(Some(("1.0.0", 2)));
+    r.app.tailnet_event(BACKGROUND, Event::Companion(Install::ready("1.12")));
+    assert!(r.app.tailnet_tick(), "a launch finds the restart still to do");
+    r.draw();
+    r.press(Button::Back);
+    assert_eq!((r.flow(), r.jobs()), ("none".into(), vec![Job::Leave]), "the step stays on the card");
+    let mut failed = Install::ready("1.12");
+    failed.state = "failed".into();
+    failed.steps[2] = crate::tailnet::InstallStep { id: "config".into(), state: "failed".into(), error: Some("No taiHEN config.".into()) };
+    r.say(Event::Companion(failed));
+    assert_eq!(r.flow(), "companion:failed:config");
+    r.press(Button::Open);
+    assert_eq!((r.flow(), r.jobs()), ("companion:running:download".into(), vec![Job::InstallCompanion]));
 }
 
 #[test]
@@ -236,14 +285,12 @@ fn launch_popups_wait_for_the_open_screen() {
 #[test]
 fn touch_presses_the_hints_and_rows() {
     let mut r = rig(Some(("1.0.0", 2)));
-    r.app.tailnet.overlays.push(Overlay::Code { url: PAGE.into(), can_restart: true });
+    r.app.tailnet.overlays.push(Overlay::Code { url: PAGE.into() });
     r.draw();
     let panel = r.app.panel.unwrap();
     assert_eq!(panel.w, panel.h, "the code's box is square");
-    let (restart, _) = r.app.tailnet.hits[0];
-    r.app.tap(restart.x + 4, restart.y + 4, &r.tree);
-    assert_eq!(r.jobs(), [Job::CheckRestart]);
-    r.app.tap(4, 100, &r.tree);
+    let (close, _) = r.app.tailnet.hits[0];
+    r.app.tap(close.x + 4, close.y + 4, &r.tree);
     assert_eq!((r.flow(), r.jobs()), ("none".into(), vec![Job::EndSetup]));
     r.app.settings.is_open = true;
     press_row(&mut r.app, MCP_KEY);
@@ -281,7 +328,10 @@ fn every_line_fits() {
         one_sentence(line);
         assert!(width(line, META) <= TOAST_W.min(POPUP_LINE_W + 200), "{line}");
     }
-    for ask in [Ask::Share, Ask::SetupAgain(Some(CONFIG_MISSING)), Ask::Restart, Ask::Update(release("1.10.10")), Ask::SignOut, Ask::Remove] {
+    for line in WARNING {
+        one_sentence(line);
+    }
+    for ask in [Ask::Install, Ask::Share, Ask::SetupAgain(Some(CONFIG_MISSING)), Ask::Restart, Ask::Update(release("1.10.10")), Ask::SignOut, Ask::Remove] {
         r.app.tailnet.overlays = vec![Overlay::Ask(ask)];
         r.draw();
         assert_eq!(r.app.tailnet.hits.len(), 2);
