@@ -125,8 +125,9 @@ await runMain(async () => {
   setTrace("");
   await vita(["cmd", `quit ${TITLE}`], false);
   if (!values["skip-install"]) await vita(["install", values.vpk]);
-  await vita(["launch", TITLE]);
   const log = new Log();
+  await log.expectLaunch();
+  await vita(["launch", TITLE]);
   if (!(await log.waitFor(UP, 60)) || !(await log.waitFor(LOADED, 600))) throw new Fatal("the app didn't come up; see " + LOG);
   await log.waitFor(/glyphs ready/, 30);
   await sleep(3);
