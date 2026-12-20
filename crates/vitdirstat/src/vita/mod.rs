@@ -494,7 +494,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         let gap_ms = last_take.elapsed().as_millis() as u32;
         last_take = Instant::now();
         let presses = pad.take();
-        for event in presses.into_iter().chain(events.poll_iter().filter(|e| !pad::is_sdl_button(e))) {
+        // background work queues actions with no input of its own, so a last empty event runs them
+        let idle = Event::Unknown { timestamp: 0, type_: 0 };
+        for event in presses.into_iter().chain(events.poll_iter().filter(|e| !pad::is_sdl_button(e))).chain([idle]) {
             let is_input = matches!(event, Event::ControllerButtonDown { .. } | Event::FingerDown { .. });
             if is_input {
                 // An input that sat in SDL's queue through a stall would act
