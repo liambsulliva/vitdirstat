@@ -1,21 +1,33 @@
-//! The Tailnet Daemon's local API, as tailvita-mcp's `tailnet/API.md`
-//! describes it: HTTP on `127.0.0.1:41112` with a bearer token from a file
-//! the daemon writes at every start. VitDirStat uses it to put its FTP port
-//! on the tailnet and to learn whether the tailnet is up and the Vita's
-//! address on it.
+//! Tailnet MCP: its releases, its start and its local API, as tailvita-mcp's
+//! `tailnet/API.md` describes them. The API is HTTP on `127.0.0.1:41112`
+//! with a bearer token from a file the service writes at every start.
 //!
-//! The app never reads the daemon's own config, which holds the auth key.
+//! The app never reads the service's own config, which can hold an auth key.
+
+pub mod flow;
+pub mod https;
+pub mod release;
+pub mod start;
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+use serde_json::Value;
+
 use crate::ftp::Server;
 
 pub const API: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 41112);
 pub const TOKEN_PATH: &str = "ux0:data/tailscale-vita-api/token";
-/// The daemon's app folder; the Tailnet row shows only when it exists.
-pub const DAEMON_APP: &str = "ux0:app/TVIT00013";
+/// Tailnet MCP's app, and the service in the same package.
+pub const APP_ID: &str = "TVIT00013";
+#[cfg_attr(not(any(feature = "usb-real", feature = "usb-stub")), allow(dead_code))]
+pub const SERVICE_ID: &str = "TVIT00014";
+pub const APP_DIR: &str = "ux0:app/TVIT00013";
+/// Where the service keeps its files.
+pub const SERVICE_DIR: &str = "ux0:data/tailnet-listener";
+/// VitDirStat, as the service counts its users.
+const OWN_ID: &str = "VDST00001";
 /// Where the forwarded port is kept while a session runs, so the next
 /// launch can take back a forward that a quit from the home screen left.
 pub const SAVED_FORWARD: &str = "ux0:data/VitDirStat/tailnet-forward";
@@ -25,6 +37,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The daemon answers a POST once the port is bound, waiting up to 3 s for
 /// the bind (API.md, "Answer time").
 const POST_TIMEOUT: Duration = Duration::from_secs(4);
+/// Signing out waits for Tailscale to confirm it.
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -50,6 +64,74 @@ impl Node {
     }
 }
 
+/// `tailnet.state` in `GET /state`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    SignedOut { expired: bool },
+    /// The link shows as a QR code; `None` until Tailscale sends it.
+    SigningIn { url: Option<String> },
+    Connecting,
+    Up,
+    Offline,
+    Error(String),
+}
+
+/// `GET /state`, as far as the app uses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub link: Link,
+    pub name: Option<String>,
+    pub companion_running: bool,
+    pub shared: bool,
+    pub setup: Setup,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    /// `none`, `guide`, `restarting` or `done`.
+    pub step: String,
+    pub url: Option<String>,
+    pub files_missing: bool,
+    pub config_missing: bool,
+}
+
+impl Setup {
+    fn parse(v: &Value) -> Setup {
+        Setup {
+            step: v["step"].as_str().unwrap_or("none").to_string(),
+            url: text(&v["url"]),
+            files_missing: v["files"] == "missing",
+            config_missing: v["config"] == "missing",
+        }
+    }
+}
+
+impl State {
+    fn parse(body: &str) -> Option<State> {
+        let v: Value = serde_json::from_str(body).ok()?;
+        let t = &v["tailnet"];
+        let link = match t["state"].as_str()? {
+            "signed_out" => Link::SignedOut { expired: t["expired"] == true },
+            "signing_in" => Link::SigningIn { url: text(&t["login_url"]) },
+            "connecting" => Link::Connecting,
+            "up" => Link::Up,
+            "offline" => Link::Offline,
+            _ => Link::Error(text(&t["error"]).unwrap_or_default()),
+        };
+        Some(State {
+            link,
+            name: text(&t["name"]),
+            companion_running: v["companion"]["running"] == true,
+            shared: v["companion"]["shared"] == true,
+            setup: Setup::parse(&v["setup"]),
+        })
+    }
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// What `POST /forward` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Added {
@@ -58,6 +140,7 @@ pub enum Added {
     Pending,
 }
 
+#[derive(Clone)]
 pub struct Client {
     pub addr: SocketAddr,
     pub token_path: String,
@@ -81,7 +164,11 @@ impl Client {
     fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), Error> {
         let token = self.token()?;
         let send = || -> io::Result<(u16, String)> {
-            let read = if method == "POST" { POST_TIMEOUT } else { READ_TIMEOUT };
+            let read = match (method, path) {
+                ("POST", "/logout") => LOGOUT_TIMEOUT,
+                ("GET", _) => READ_TIMEOUT,
+                _ => POST_TIMEOUT,
+            };
             let mut s = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)?;
             s.set_read_timeout(Some(read))?;
             s.set_write_timeout(Some(READ_TIMEOUT))?;
@@ -114,8 +201,68 @@ impl Client {
         }
     }
 
+    /// `Status(404)` means a build from before API version 2.
+    pub fn state(&self) -> Result<State, Error> {
+        match self.request("GET", "/state", "")? {
+            (200, body) => State::parse(&body).ok_or(Error::Status(500)),
+            (status, _) => Err(Error::Status(status)),
+        }
+    }
+
+    fn ask(&self, method: &str, path: &str, body: &str) -> Result<String, Error> {
+        match self.request(method, path, body)? {
+            (200..=299, body) => Ok(body),
+            (status, _) => Err(Error::Status(status)),
+        }
+    }
+
+    pub fn login(&self) -> Result<(), Error> {
+        self.ask("POST", "/login", "").map(drop)
+    }
+
+    pub fn cancel_login(&self) -> Result<(), Error> {
+        self.ask("DELETE", "/login", "").map(drop)
+    }
+
+    pub fn logout(&self) -> Result<(), Error> {
+        self.ask("POST", "/logout", "").map(drop)
+    }
+
+    pub fn share(&self, on: bool) -> Result<(), Error> {
+        self.ask("PUT", "/companion", &format!("{{\"shared\":{on}}}")).map(drop)
+    }
+
+    /// Serves the setup page and returns its address.
+    pub fn begin_setup(&self) -> Result<Setup, Error> {
+        let body = self.ask("POST", "/setup", "")?;
+        serde_json::from_str(&body).map(|v| Setup::parse(&v)).map_err(|_| Error::Status(500))
+    }
+
+    pub fn end_setup(&self) -> Result<(), Error> {
+        self.ask("DELETE", "/setup", "").map(drop)
+    }
+
+    /// Notes the restart on the card. A 409 means a check says something is
+    /// missing, which `GET /state` names.
+    pub fn note_restart(&self) -> Result<(), Error> {
+        self.ask("POST", "/setup/restart", "").map(drop)
+    }
+
+    /// Keeps the service running while a screen of this app needs it.
+    pub fn hold(&self) -> Result<(), Error> {
+        self.ask("POST", "/app", &format!("{{\"app\":\"{OWN_ID}\"}}")).map(drop)
+    }
+
+    pub fn let_go(&self) -> Result<(), Error> {
+        self.ask("DELETE", &format!("/app?app={OWN_ID}"), "").map(drop)
+    }
+
+    pub fn stop(&self) -> Result<(), Error> {
+        self.ask("POST", "/stop", "").map(drop)
+    }
+
     pub fn add(&self, port: u16) -> Result<Added, Error> {
-        match self.request("POST", "/forward", &format!("{{\"port\":{port},\"kind\":\"ftp\"}}"))? {
+        match self.request("POST", "/forward", &format!("{{\"port\":{port},\"kind\":\"ftp\",\"app\":\"{OWN_ID}\"}}"))? {
             (200 | 201, _) => Ok(Added::Listening),
             (202, _) => Ok(Added::Pending),
             (status, _) => Err(Error::Status(status)),
@@ -170,7 +317,7 @@ fn numbers(body: &str, key: &str) -> Vec<u64> {
 /// Why Tailnet mode can't start, as the dialog says it.
 pub fn failure(e: &Error) -> &'static str {
     match e {
-        Error::NotRunning => "Open the Tailnet Daemon first",
+        Error::NotRunning => "Tailnet MCP isn't running",
         Error::Status(400) => "This port can't go over Tailnet",
         Error::Status(409) => "Tailnet has no free forward",
         Error::Status(_) => "Tailnet couldn't open the port",
@@ -272,6 +419,24 @@ pub(crate) mod mock {
         /// Forwards listed as failed.
         pub failed: Vec<u16>,
         pub requests: Vec<String>,
+        pub bodies: Vec<String>,
+        /// What `GET /state` answers; `None` is a build from before API 2.
+        pub v2: Option<V2>,
+    }
+
+    /// The parts of API version 2 the mock acts out.
+    #[derive(Clone, Default)]
+    pub struct V2 {
+        pub link: &'static str,
+        /// Reads of `/state` until a sign-in or a connection is done.
+        pub polls: u32,
+        pub url: Option<&'static str>,
+        pub companion: bool,
+        pub shared: bool,
+        pub step: &'static str,
+        pub files_missing: bool,
+        pub users: Vec<String>,
+        pub stopped: bool,
     }
 
     pub struct Mock {
@@ -322,6 +487,10 @@ pub(crate) mod mock {
                     r.read_exact(&mut body).unwrap();
                     let token = std::fs::read_to_string(&tp).unwrap_or_default();
                     let (status, out) = answer(&st, line.trim(), &auth, &token, &String::from_utf8_lossy(&body));
+                    // a stopped service is gone with its token
+                    if st.lock().unwrap().v2.as_mut().is_some_and(|v| std::mem::take(&mut v.stopped)) {
+                        let _ = std::fs::remove_file(tp.with_file_name("token"));
+                    }
                     let _ = write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{out}");
                 }
             });
@@ -332,6 +501,7 @@ pub(crate) mod mock {
     fn answer(st: &Mutex<State>, line: &str, auth: &str, token: &str, body: &str) -> (u16, String) {
         let mut s = st.lock().unwrap();
         s.requests.push(line.to_string());
+        s.bodies.push(body.to_string());
         if auth != format!("Bearer {token}") || token.is_empty() {
             return (401, "{\"error\":\"unauthorized\"}".into());
         }
@@ -339,7 +509,11 @@ pub(crate) mod mock {
             return (status, "{}".into());
         }
         let mut parts = line.split(' ');
-        match (parts.next().unwrap(), parts.next().unwrap()) {
+        let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
+        if let Some(reply) = s.v2.as_mut().and_then(|v| answer_v2(v, method, path, body)) {
+            return reply;
+        }
+        match (method, path) {
             ("GET", "/node") if s.up => (200, "{\"tailnet\":\"up\",\"ip\":\"100.64.0.7\",\"name\":\"vita.example.ts.net\"}".into()),
             ("GET", "/node") => (200, "{\"tailnet\":\"down\",\"ip\":null,\"name\":null}".into()),
             (_, "/node") => (405, "{}".into()),
@@ -382,6 +556,79 @@ pub(crate) mod mock {
             }
             _ => (404, "{}".into()),
         }
+    }
+
+    fn answer_v2(v: &mut V2, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+        let setup = |v: &V2| {
+            let url = if v.step == "guide" || v.step == "done" { "\"http://192.168.1.5:8080\"" } else { "null" };
+            let files = if v.files_missing { "missing" } else { "ok" };
+            format!("{{\"step\":\"{}\",\"url\":{url},\"files\":\"{files}\",\"config\":\"ok\"}}", v.step)
+        };
+        Some(match (method, path) {
+            ("GET", "/state") => {
+                let is_waiting = v.link == "connecting" || (v.link == "signing_in" && v.url.is_some());
+                let shown = v.link;
+                if is_waiting {
+                    if v.polls == 0 {
+                        v.link = "up";
+                    }
+                    v.polls = v.polls.saturating_sub(1);
+                }
+                let url = v.url.filter(|_| shown == "signing_in").map_or("null".into(), |u| format!("\"{u}\""));
+                let body = format!(
+                    "{{\"version\":\"1.0.0\",\"api\":2,\"tailnet\":{{\"state\":\"{shown}\",\"ip\":null,\"name\":\"vita.example.ts.net\",\"login_url\":{url},\"expired\":false,\"error\":null}},\"companion\":{{\"running\":{},\"version\":null,\"shared\":{},\"ports\":\"closed\"}},\"setup\":{},\"users\":[]}}",
+                    v.companion, v.shared, setup(v)
+                );
+                (200, body)
+            }
+            ("POST", "/login") => {
+                v.link = "signing_in";
+                (202, "{}".into())
+            }
+            ("DELETE", "/login") => {
+                v.link = "signed_out";
+                (200, "{}".into())
+            }
+            ("POST", "/logout") if v.link == "up" => {
+                (v.link, v.shared) = ("signed_out", false);
+                (200, "{}".into())
+            }
+            ("POST", "/logout") => (409, "{}".into()),
+            ("PUT", "/companion") => {
+                let on = body.contains("true");
+                if on && !v.companion {
+                    return Some((409, "{}".into()));
+                }
+                v.shared = on;
+                (200, "{}".into())
+            }
+            ("POST", "/setup") => {
+                v.step = if v.companion { "done" } else { "guide" };
+                (200, setup(v))
+            }
+            ("DELETE", "/setup") => {
+                v.step = "none";
+                (200, "{}".into())
+            }
+            ("POST", "/setup/restart") if v.files_missing => (409, "{\"missing\":[\"files\"]}".into()),
+            ("POST", "/setup/restart") => {
+                v.step = "restarting";
+                (200, setup(v))
+            }
+            ("POST", "/app") => {
+                v.users.push(body.to_string());
+                (200, "{}".into())
+            }
+            ("DELETE", "/app?app=VDST00001") => {
+                v.users.clear();
+                (200, "{}".into())
+            }
+            ("POST", "/stop") => {
+                v.stopped = true;
+                (200, "{}".into())
+            }
+            _ => return None,
+        })
     }
 
     impl Drop for Mock {
@@ -484,7 +731,7 @@ mod tests {
         assert_eq!(open(&m.client, 2121, || { started = true; server(free_port()) }).err().as_deref(), Some("Tailnet offline"));
         assert!(!started, "started a server for an offline tailnet");
         let off = Mock::start(None);
-        assert_eq!(open(&off.client, 2121, || server(free_port())).err().as_deref(), Some("Open the Tailnet Daemon first"));
+        assert_eq!(open(&off.client, 2121, || server(free_port())).err().as_deref(), Some("Tailnet MCP isn't running"));
     }
 
     #[test]
@@ -573,6 +820,28 @@ mod tests {
         std::fs::remove_file(&m.client.token_path).unwrap();
         clear_saved(&m.client, &saved);
         assert!(std::fs::metadata(&saved).is_ok(), "forgot a forward it couldn't take back");
+    }
+
+    #[test]
+    fn state_reads_what_the_app_shows() {
+        let m = Mock::start(Some("0123abcd"));
+        assert_eq!(m.client.state(), Err(Error::Status(404)), "an API 1 build");
+        m.state.lock().unwrap().v2 = Some(mock::V2 { link: "up", companion: true, shared: true, step: "none", ..Default::default() });
+        let s = m.client.state().unwrap();
+        assert_eq!((s.link, s.name.as_deref()), (Link::Up, Some("vita.example.ts.net")));
+        assert!(s.companion_running && s.shared && s.setup.url.is_none() && !s.setup.files_missing);
+        let parse = |t: &str| State::parse(&format!("{{\"tailnet\":{t}}}")).map(|s| s.link);
+        assert_eq!(parse(r#"{"state":"signed_out","expired":true}"#), Some(Link::SignedOut { expired: true }));
+        assert_eq!(parse(r#"{"state":"signing_in","login_url":null}"#), Some(Link::SigningIn { url: None }));
+        assert_eq!(parse(r#"{"state":"error","error":"why"}"#), Some(Link::Error("why".into())));
+        assert_eq!(State::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn a_forward_names_this_app() {
+        let m = Mock::start(Some("0123abcd"));
+        m.client.add(2121).unwrap();
+        assert!(m.state.lock().unwrap().bodies.iter().any(|b| b.contains("\"app\":\"VDST00001\"")));
     }
 
     #[test]

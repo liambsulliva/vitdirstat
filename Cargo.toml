@@ -18,3 +18,5 @@ opt-level = 2
 # rars builds for the Vita only with the patch in vendor/rars (see its VITDIRSTAT.md).
 [patch.crates-io]
 rars = { path = "vendor/rars" }
+# ring has no Vita target without this branch, which Tailnet MCP uses too.
+ring = { git = "https://github.com/vita-rust/ring", branch = "v0.17.14-vita" }
