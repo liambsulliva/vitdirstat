@@ -54,6 +54,10 @@ impl Starter<'_> {
             return Err(StartError::Cancelled);
         }
         let _ = std::fs::create_dir_all(self.dir);
+        // the person's own way to keep SceShell untouched, which no start works without
+        if std::fs::metadata(self.path("no-shell-module")).is_ok() {
+            return Err(StartError::Failed);
+        }
         let attempts = self.path("open-attempts");
         if std::fs::read(&attempts).map_or(0, |b| b.len() as u64) >= MAX_ATTEMPTS {
             let _ = std::fs::remove_file(&attempts);

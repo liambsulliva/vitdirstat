@@ -24,7 +24,7 @@ A disk usage analyzer for the PS Vita that draws your storage as a block treemap
 
 ## Roadmap
 
-- v1.1.0 will set up Tailnet MCP from the app, so you can reach the FTP server over your tailnet. See the [plan](docs/tailnet-mcp.md).
+- v1.1.0 will set up Tailnet MCP from the app, so you can reach the FTP server over your tailnet. It's built and waiting for its [tests on the Vita](docs/tailnet-mcp.md#release-gate).
 - USB mode will let a computer mount the Vita as a drive. For now, "Start USB mode" is greyed out.
 
 ## Layout

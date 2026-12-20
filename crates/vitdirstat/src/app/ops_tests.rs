@@ -141,7 +141,7 @@ fn start_menu_lists_file_operations() {
     select(&mut app, &tree, "ux0:data/gamex");
     press(&mut app, &tree, &[Button::Start]);
     let items: Vec<String> = app.menu_items(&tree).iter().map(|i| format!("{i:?}")).collect();
-    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Ftp", "Settings"]);
+    assert_eq!(items, ["Details", "Mark", "Copy", "Move", "Rename", "NewFolder", "Delete", "Device", "Rescan", "Export", "Ftp", "Tailnet", "Settings"]);
     // → jumps to the right column, → again picks the next device there.
     press(&mut app, &tree, &[Button::Right]);
     assert_eq!(field(&app.trace(&tree), "menu"), "Device:ux0");

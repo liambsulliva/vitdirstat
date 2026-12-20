@@ -153,7 +153,7 @@ impl App {
             }
         }
         let mut global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
-        global.extend(super::connect::menu_items(self).into_iter().map(|item| Row::new(item, "").blocked(super::connect::note(self, item))));
+        global.extend(super::connect::menu_items().into_iter().map(|item| Row::new(item, "").blocked(super::connect::blocked(self, item))));
         if self.has_usb_item() {
             // In the Connect group, after FTP and Tailnet and before Settings.
             let mut usb = Row::new(MenuItem::Usb, "Start USB mode");

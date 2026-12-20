@@ -21,7 +21,6 @@ pub const API: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCAL
 pub const TOKEN_PATH: &str = "ux0:data/tailscale-vita-api/token";
 /// Tailnet MCP's app, and the service in the same package.
 pub const APP_ID: &str = "TVIT00013";
-#[cfg_attr(not(any(feature = "usb-real", feature = "usb-stub")), allow(dead_code))]
 pub const SERVICE_ID: &str = "TVIT00014";
 pub const APP_DIR: &str = "ux0:app/TVIT00013";
 /// Where the service keeps its files.
@@ -130,6 +129,99 @@ impl State {
 
 fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The firmware versions Tailnet MCP's SceShell module knows.
+const FIRMWARE: [u32; 4] = [0x0360, 0x0365, 0x0367, 0x0368];
+
+/// Tailnet MCP as the app last saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The Vita's real firmware, as `0x0365` for 3.65.
+    pub firmware: u32,
+    pub installed: Option<release::Installed>,
+    /// `None` while the service isn't running.
+    pub link: Option<Link>,
+    pub name: Option<String>,
+    /// `None` until the service has run since VitDirStat saw it.
+    pub signed_in: Option<bool>,
+    pub shared: bool,
+    pub companion_running: bool,
+}
+
+impl Seen {
+    pub fn is_supported(&self) -> bool {
+        FIRMWARE.contains(&self.firmware)
+    }
+
+    pub fn firmware_name(&self) -> String {
+        format!("{:x}.{:02x}", self.firmware >> 8, self.firmware & 0xff)
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.link == Some(Link::Up)
+    }
+
+    pub fn is_too_new(&self) -> bool {
+        self.installed.as_ref().is_some_and(release::Installed::is_too_new)
+    }
+
+    /// Takes in what the service says, or that it isn't running.
+    pub fn read(&mut self, client: &Client) {
+        let state = match client.state() {
+            // a build from before API 2 only says whether the tailnet is up
+            Err(Error::Status(404)) => client.node().map(|n| State {
+                link: if n.up { Link::Up } else { Link::Offline },
+                name: n.name,
+                companion_running: self.companion_running,
+                shared: self.shared,
+                setup: Setup::default(),
+            }),
+            state => state,
+        };
+        let Ok(state) = state else {
+            (self.link, self.name) = (None, None);
+            return;
+        };
+        match state.link {
+            Link::Up => self.signed_in = Some(true),
+            Link::SignedOut { .. } | Link::SigningIn { .. } => self.signed_in = Some(false),
+            _ => {}
+        }
+        (self.link, self.name) = (Some(state.link), state.name);
+        (self.shared, self.companion_running) = (state.shared, state.companion_running);
+    }
+
+    /// For the trace line, which never names the sign-in link.
+    pub fn trace(&self) -> &'static str {
+        match (&self.installed, &self.link) {
+            (None, _) => "absent",
+            (_, None) => "NotRunning",
+            (_, Some(Link::Up)) => "Up",
+            (_, Some(Link::Offline)) => "Offline",
+            (_, Some(Link::Connecting)) => "Connecting",
+            (_, Some(Link::SignedOut { .. })) => "SignedOut",
+            (_, Some(Link::SigningIn { .. })) => "SigningIn",
+            (_, Some(Link::Error(_))) => "Error",
+        }
+    }
+}
+
+/// Asks the service to end. Builds from before API 2 only watch two files.
+pub fn ask_to_stop(client: &Client, dir: &str) {
+    if client.stop().is_err() {
+        let _ = std::fs::remove_file(format!("{dir}/keepalive"));
+        let _ = std::fs::write(format!("{dir}/stop"), b"");
+    }
+}
+
+/// Whether VitaCompanion's command port answers, for when the service isn't
+/// there to ask.
+pub fn is_companion_running() -> bool {
+    let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 1338);
+    let Ok(mut sock) = TcpStream::connect_timeout(&addr, READ_TIMEOUT) else { return false };
+    let _ = sock.set_read_timeout(Some(READ_TIMEOUT));
+    sock.write_all(b"version\n").is_ok() && sock.read(&mut [0; 64]).is_ok_and(|n| n > 0)
 }
 
 /// What `POST /forward` did.
@@ -835,6 +927,22 @@ mod tests {
         assert_eq!(parse(r#"{"state":"signing_in","login_url":null}"#), Some(Link::SigningIn { url: None }));
         assert_eq!(parse(r#"{"state":"error","error":"why"}"#), Some(Link::Error("why".into())));
         assert_eq!(State::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn seen_follows_the_service_and_remembers_the_sign_in() {
+        let m = Mock::start(Some("0123abcd"));
+        let mut seen = Seen { firmware: 0x0365, ..Seen::default() };
+        assert!(seen.is_supported() && !Seen { firmware: 0x0374, ..Seen::default() }.is_supported());
+        assert_eq!((seen.firmware_name(), seen.trace()), ("3.65".into(), "absent"));
+        seen.read(&m.client);
+        assert!(seen.is_up(), "an API 1 build answers /node only");
+        m.state.lock().unwrap().v2 = Some(mock::V2 { link: "signed_out", shared: true, step: "none", ..Default::default() });
+        seen.read(&m.client);
+        assert_eq!((seen.signed_in, seen.shared), (Some(false), true));
+        std::fs::remove_file(&m.client.token_path).unwrap();
+        seen.read(&m.client);
+        assert_eq!((seen.link.clone(), seen.signed_in), (None, Some(false)));
     }
 
     #[test]

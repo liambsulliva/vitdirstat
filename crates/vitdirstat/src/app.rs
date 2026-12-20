@@ -25,6 +25,7 @@ mod ops_tests;
 pub use ops::{ConflictView, JobView, Request, Side};
 pub mod usb_ui;
 pub mod connect;
+pub mod tailnet;
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
@@ -115,6 +116,7 @@ pub enum Action {
     /// File operation requests wait in [`App::take_requests`].
     Ops,
     Connect(connect::Request),
+    Tailnet(tailnet::Request),
     Settings(crate::settings::Event),
 }
 
@@ -262,6 +264,8 @@ pub struct App {
     pub viewers: viewer::Viewers,
     /// FTP.
     pub connect: connect::Connect,
+    /// Tailnet MCP: its state and its screens.
+    pub tailnet: tailnet::Tailnet,
     /// The settings and their screen; derefs to [`crate::settings::Settings`].
     pub settings: settings::Screen,
 }
@@ -270,6 +274,7 @@ impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
         let mut settings = settings::Screen::default();
         connect::register(&mut settings);
+        tailnet::register(&mut settings);
         usb_ui::register(&mut settings);
         ops::register(&mut settings);
         App {
@@ -320,6 +325,7 @@ impl App {
             usb: Default::default(),
             viewers: Default::default(),
             connect: Default::default(),
+            tailnet: Default::default(),
             settings,
         }
     }
@@ -585,6 +591,9 @@ impl App {
         if self.ops_open() {
             return self.press_ops(button, tree);
         }
+        if self.tailnet.is_open() {
+            return tailnet::press(self, button);
+        }
         if self.settings.is_open {
             let changed = settings::press(self, button);
             self.take_expert_confirm();
@@ -668,6 +677,9 @@ impl App {
         }
         if self.ops_open() {
             return self.tap_ops(x, y, tree);
+        }
+        if self.tailnet.is_open() {
+            return tailnet::tap(self, x, y);
         }
         if self.settings.is_open {
             let changed = settings::tap(self, x, y);
@@ -794,7 +806,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -810,7 +822,8 @@ impl App {
             self.ops_trace(),
             self.expert(),
             self.viewers.trace(),
-            self.connect.trace(),
+            self.connect.trace(&self.tailnet.seen),
+            self.tailnet.trace(),
             self.settings.trace(),
             self.usb_trace(),
         )
@@ -1162,6 +1175,7 @@ impl App {
         self.draw_details_panel(tree);
         connect::draw(self);
         settings::draw(self);
+        tailnet::draw(self);
         self.ops.backdrop = self.ops_open().then(|| self.pixels.clone());
         self.draw_ops(tree);
         viewer::draw(self);

@@ -1,6 +1,6 @@
 //! The Vita side of the Connect group: the network library, Wi-Fi state,
-//! the FTP server's file access and its start and stop, and the Tailnet
-//! Daemon, which a background thread checks every few seconds.
+//! the FTP server's file access and its start and stop, and the state of
+//! Tailnet MCP, which a background thread checks every few seconds.
 
 use std::ffi::CStr;
 use std::io::{self, Read, Write};
@@ -19,13 +19,18 @@ use vitdirstat_core::{DirSource, Rules};
 
 use super::io::VitaSource;
 use crate::app::App;
-use crate::app::connect::{self as ui, FtpShown, Request, Tailnet, Via};
+use crate::app::connect::{self as ui, FtpShown, Request, Via};
 use crate::ftp::{self, FtpEntry, FtpFs, Server};
 use crate::log::log;
+use crate::tailnet::{Seen, flow};
 use crate::{settings, store, tailnet};
 
 /// How often the watch thread checks Wi-Fi, the daemon and the forward.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
+/// How often it asks VitaCompanion itself, while Settings is open.
+const COMPANION_EVERY: Duration = Duration::from_secs(10);
+/// Whether the Vita was signed in when the service last ran.
+const SIGNED_IN: &str = "ux0:data/VitDirStat/tailnet-signed-in";
 /// The network library's working memory.
 const NET_MEMORY: usize = 1024 * 1024;
 
@@ -44,8 +49,9 @@ pub struct Connections {
 #[derive(Default)]
 struct Watched {
     wifi: bool,
-    /// `None` while the daemon isn't installed.
-    tailnet: Option<Tailnet>,
+    tailnet: Seen,
+    /// Settings is open and shows whether VitaCompanion runs.
+    wants_companion: bool,
     forward: Option<u16>,
 }
 
@@ -53,8 +59,32 @@ fn lock_watched(w: &Mutex<Watched>) -> std::sync::MutexGuard<'_, Watched> {
     w.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Brings `seen` up to date with the card and the service, and notes a
+/// change of sign-in for the next launch.
+fn look(seen: &mut Seen, client: &tailnet::Client) {
+    if crate::usb::lock::is_on_usb(tailnet::APP_DIR) {
+        (seen.link, seen.name) = (None, None);
+        return;
+    }
+    seen.installed = flow::installed_at(tailnet::APP_DIR);
+    let was_signed_in = seen.signed_in;
+    if seen.installed.is_some() {
+        seen.read(client);
+    } else {
+        // an update takes the app away for a moment, and a removal leaves the Vita signed in
+        (seen.link, seen.name) = (None, None);
+    }
+    if seen.link.is_none() {
+        seen.shared = std::fs::read_to_string(format!("{}/sharing", tailnet::SERVICE_DIR)).is_ok_and(|t| t.trim() == "on");
+    }
+    if seen.signed_in != was_signed_in {
+        let _ = std::fs::write(SIGNED_IN, if seen.signed_in == Some(true) { "yes" } else { "no" });
+    }
+}
+
 fn watch(watched: Arc<Mutex<Watched>>, net_ready: bool) {
     let client = tailnet::Client::default();
+    let mut companion_at: Option<Instant> = None;
     // A forward a quit from the home screen left behind takes one of the
     // daemon's two places until it's taken back.
     if !crate::usb::lock::is_on_usb(tailnet::SAVED_FORWARD) {
@@ -62,19 +92,23 @@ fn watch(watched: Arc<Mutex<Watched>>, net_ready: bool) {
     }
     loop {
         let wifi = net_ready && wifi_ip().is_some();
-        let installed = std::fs::metadata(tailnet::DAEMON_APP).is_ok();
-        let state = installed.then(|| match client.node() {
-            Ok(n) if n.up => Tailnet::Up,
-            Ok(_) => Tailnet::Offline,
-            Err(_) => Tailnet::NotRunning,
-        });
+        let (mut seen, wants_companion) = {
+            let w = lock_watched(&watched);
+            (w.tailnet.clone(), w.wants_companion)
+        };
+        look(&mut seen, &client);
+        if seen.link.is_none() && wants_companion && companion_at.is_none_or(|t| t.elapsed() >= COMPANION_EVERY) {
+            seen.companion_running = tailnet::is_companion_running();
+            companion_at = Some(Instant::now());
+        }
+        let is_up = seen.is_up();
         let forward = {
             let mut w = lock_watched(&watched);
-            (w.wifi, w.tailnet) = (wifi, state);
+            (w.wifi, w.tailnet) = (wifi, seen);
             w.forward
         };
         // A daemon restart drops its forwards and changes the token.
-        if let Some(port) = forward.filter(|_| state == Some(Tailnet::Up)) {
+        if let Some(port) = forward.filter(|_| is_up) {
             let wanted = || lock_watched(&watched).forward == Some(port);
             if !tailnet::keep(&client, port, wanted) && wanted() {
                 log!("tailnet forward for {port} is gone and couldn't be added again");
@@ -95,9 +129,11 @@ impl Connections {
             net_ready,
             starting: None,
             watched: {
-                let watched = Arc::new(Mutex::new(Watched::default()));
+                let signed_in = std::fs::read_to_string(SIGNED_IN).ok().map(|t| t == "yes");
+                let tailnet = Seen { firmware: app.tailnet.seen.firmware, signed_in, ..Seen::default() };
+                let watched = Arc::new(Mutex::new(Watched { tailnet, ..Watched::default() }));
                 let w = Arc::clone(&watched);
-                let spawned = thread::Builder::new().name("connect-watch".into()).stack_size(64 * 1024).spawn(move || watch(w, net_ready));
+                let spawned = thread::Builder::new().name("connect-watch".into()).stack_size(128 * 1024).spawn(move || watch(w, net_ready));
                 if let Err(e) = spawned {
                     log!("can't start the watch thread: {e}");
                 }
@@ -117,13 +153,20 @@ impl Connections {
         if self.finish_start(app) {
             return true;
         }
-        let (wifi, tailnet) = {
-            let w = lock_watched(&self.watched);
-            (w.wifi, w.tailnet)
-        };
-        let changed = wifi != app.connect.wifi || tailnet != app.connect.tailnet;
-        (app.connect.wifi, app.connect.tailnet) = (wifi, tailnet);
+        let mut w = lock_watched(&self.watched);
+        w.wants_companion = app.settings_open();
+        let mut changed = w.wifi != app.connect.wifi;
+        app.connect.wifi = w.wifi;
+        if w.tailnet != app.tailnet.seen {
+            app.tailnet.seen = w.tailnet.clone();
+            changed = true;
+        }
         changed
+    }
+
+    /// The switch just moved, ahead of the watch thread's next look.
+    pub fn note_shared(&self, on: bool) {
+        lock_watched(&self.watched).tailnet.shared = on;
     }
 
     pub fn handle(&mut self, request: Request, app: &mut App) -> Option<String> {

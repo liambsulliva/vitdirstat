@@ -39,19 +39,28 @@ use super::stub;
 use crate::log::log;
 
 #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
-const TAILNET_DAEMON: &str = "TVIT00013";
-
-#[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
 
 #[cfg(any(feature = "usb-real", feature = "usb-stub"))]
 fn tailnet_running() -> bool {
-    let mut pid: sce::SceUID = 0;
-    let name = c(TAILNET_DAEMON);
-    // SAFETY: `pid` is written, `name` is NUL-terminated.
-    unsafe { sce::sceAppMgrGetIdByName(&mut pid, name.as_ptr()) >= 0 }
+    [crate::tailnet::APP_ID, crate::tailnet::SERVICE_ID].iter().any(|id| {
+        let mut pid: sce::SceUID = 0;
+        let name = c(id);
+        // SAFETY: `pid` is written, `name` is NUL-terminated.
+        unsafe { sce::sceAppMgrGetIdByName(&mut pid, name.as_ptr()) >= 0 }
+    })
+}
+
+/// The shell's events, which its lock calls need, set up once.
+pub fn shell_events() {
+    static EVENTS: std::sync::Once = std::sync::Once::new();
+    EVENTS.call_once(|| {
+        // SAFETY: plain call; the lock calls need it once per process.
+        let r = unsafe { vitasdk_sys::sceShellUtilInitEvents(0) };
+        log!("shell events: {r:#010x}");
+    });
 }
 
 /// The real backend. Stub builds leave it out, so they can't load the
@@ -205,16 +214,6 @@ mod real {
         }
     }
 
-    /// The shell's events, which its lock calls need, set up once.
-    fn shell_events() {
-        static EVENTS: std::sync::Once = std::sync::Once::new();
-        EVENTS.call_once(|| {
-            // SAFETY: plain call; the lock calls need it once per process.
-            let r = unsafe { sce::sceShellUtilInitEvents(0) };
-            log!("usb: shell events: {r:#010x}");
-        });
-    }
-
     /// At launch: nothing of this run can hold the PS button or the menus
     /// yet, so whatever is locked in the app's name goes.
     pub fn unlock_at_launch() {
@@ -308,11 +307,13 @@ mod real {
         }
 
         fn close_tailnet(&mut self) -> Result<(), Failure> {
-            let name = c(TAILNET_DAEMON);
+            crate::tailnet::ask_to_stop(&crate::tailnet::Client::default(), crate::tailnet::SERVICE_DIR);
+            let name = c(crate::tailnet::APP_ID);
+            // the session waits for both to be gone, so an app that wasn't open is no failure
             // SAFETY: NUL-terminated title ID.
             let r = unsafe { sce::sceAppMgrDestroyAppByName(name.as_ptr()) };
-            log!("usb: close {TAILNET_DAEMON}: {r:#010x}");
-            if r < 0 { Err(Failure::TailnetStuck) } else { Ok(()) }
+            log!("usb: close {}: {r:#010x}", crate::tailnet::APP_ID);
+            Ok(())
         }
 
         fn close_apps(&mut self) {

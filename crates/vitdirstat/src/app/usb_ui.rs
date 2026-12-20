@@ -353,7 +353,7 @@ mod tests {
         assert!(!app.menu_items(&tree).contains(&MenuItem::Usb));
         let (app, tree) = app_supported();
         let items = app.menu_items(&tree);
-        assert_eq!(items[items.len() - 3..], [MenuItem::Ftp, MenuItem::Usb, MenuItem::Settings]);
+        assert_eq!(items[items.len() - 3..], [MenuItem::Tailnet, MenuItem::Usb, MenuItem::Settings]);
     }
 
     fn app_supported() -> (App, Tree) {
@@ -427,10 +427,11 @@ mod tests {
         assert_eq!(app.usb_blocks(MenuItem::Export).as_deref(), Some("ux0 is connected over USB."));
         assert!(app.usb_blocks(MenuItem::Rescan).is_some());
         assert_eq!(app.usb_blocks(MenuItem::Device), None);
-        // START, ↑↑ to USB, ↑↑ past FTP to Export, ×: a toast, no export.
+        // START, ↑↑ to USB, ↑↑↑ past Tailnet and FTP to Export, ×: a toast, no export.
         to_usb_row(&mut app, &tree);
-        app.press(Button::Up, &tree);
-        app.press(Button::Up, &tree);
+        for _ in 0..3 {
+            app.press(Button::Up, &tree);
+        }
         app.press(Button::Open, &tree);
         assert_eq!(app.toast.as_deref(), Some("ux0 is connected over USB."));
         assert_eq!(app.take_actions(), [Action::Toast]);

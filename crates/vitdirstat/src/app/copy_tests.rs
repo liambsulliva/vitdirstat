@@ -12,17 +12,17 @@ use crate::font::NoFont;
 use crate::usb::session::{Ending, Failure};
 
 /// The toast's widest message, as `draw_toast` truncates it.
-const TOAST_W: i32 = 640 - 34;
+pub(super) const TOAST_W: i32 = 640 - 34;
 /// A note in the Start menu's left column, as `draw_menu_row` truncates it.
 const MENU_NOTE_W: i32 = 760 - 2 - 320 - 1 - 40;
 /// The USB popup's line, inside its padding.
-const POPUP_LINE_W: i32 = 520 - 2 - 2 * 24;
+pub(super) const POPUP_LINE_W: i32 = 520 - 2 - 2 * 24;
 
-fn width(s: &str, style: text::Style) -> i32 {
+pub(super) fn width(s: &str, style: text::Style) -> i32 {
     text::width(&mut NoFont, s, style)
 }
 
-fn one_sentence(s: &str) {
+pub(super) fn one_sentence(s: &str) {
     let inner = s.trim_end_matches(['.', '?', '!']);
     assert!(!inner.contains(". ") && !inner.contains("; "), "{s:?} is more than one sentence");
 }

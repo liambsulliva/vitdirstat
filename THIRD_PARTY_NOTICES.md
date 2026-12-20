@@ -32,3 +32,15 @@ SOFTWARE.
 
 `vendor/rars` is [rars](https://github.com/bitplane/rars) 0.13.1 under the Apache License 2.0,
 with the changes listed in `vendor/rars/VITDIRSTAT.md`. Its licence is `vendor/rars/COPYING`.
+
+## ring
+
+The TLS code uses [ring](https://github.com/briansmith/ring) 0.17.14 from the
+[vita-rust fork](https://github.com/vita-rust/ring/tree/v0.17.14-vita), which adds the Vita.
+It's under the Apache License 2.0 and the ISC License, and its BoringSSL parts keep their
+own notices in that repository's `LICENSE` files.
+
+## webpki-roots
+
+The root certificates are Mozilla's, from [webpki-roots](https://github.com/rustls/webpki-roots)
+1.0.12 under the [Community Data License Agreement, Permissive, version 2.0](https://cdla.dev/permissive-2-0/).

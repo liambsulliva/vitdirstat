@@ -362,21 +362,28 @@ Copy, Move, Rename, New folder, Delete and Details act on the selection and on e
 
 ### Tailnet
 
-- "Start FTP over Tailnet" shows in the Connect group only while the Tailnet Daemon from tailvita is installed (`ux0:app/TVIT00013`). A background thread checks the daemon every 3 seconds. The app never reads the daemon's config, which holds the auth key.
-- The row greys with the reason on a line under it, as the mockup draws it, and pressing it says the reason as a toast:
-  - "Open the Tailnet Daemon bubble first.": no token file, a refused connection or a 401.
-  - "Tailnet offline.": `GET /node` reports the tailnet down.
+- Tailnet MCP, the app from tailvita-mcp (bubble `TVIT00013`, service `TVIT00014`), puts the Vita on a tailnet. VitDirStat installs, starts, updates and removes it, and controls it through the local API, version 2, which `tailnet/API.md` in that repo describes. The app never reads the service's config or identity.
+- "Start FTP over Tailnet" always shows in the Connect group, with "Set up" at its right until Tailnet MCP is installed. The row greys with the reason on a line under it, and pressing it says the reason as a toast:
+  - "Not on firmware 3.74.": the real firmware isn't 3.60, 3.65, 3.67 or 3.68.
+  - "Update VitDirStat first.": the installed Tailnet MCP has a newer API version.
+  - "Wi-Fi is off." and "Tailnet offline.": no Wi-Fi, or the service runs but Tailscale doesn't answer.
   - "FTP is running on Wi-Fi.": one FTP session runs at a time, and the Wi-Fi row greys with "FTP is running over Tailnet." the same way.
-  - "Port 21 can't go over Tailnet.": the daemon only forwards ports from 1024 up.
+  - "Port 21 can't go over Tailnet.": the service only forwards ports from 1024 up.
+- With the tailnet up, the row starts FTP at once. Otherwise setup opens at the first step this Vita still needs: find the release, confirm, download, install, start, sign in. "Try again" runs the step that failed. ○ cancels every step but the install.
+- One thread runs these jobs in order (`tailnet/flow.rs`), and the screens (`app/tailnet.rs`) only send jobs and show events. Each job carries an id, so a late event from a cancelled one changes nothing. The PS button is locked while the service starts and while the promoter works, because closing the app then has restarted the Vita.
+- Releases come from `tailvita-mcp` on GitHub over HTTPS with rustls and ring, with Mozilla's root certificates built in. Redirects are followed only to GitHub's hosts. The size and the SHA-256 must match before the promoter sees the file, and the download is deleted afterwards or at the next launch. The promoter takes the package from `ux0:data/VitDirStat/tailnet-staged`.
+- Two rows in Settings, under Connections, open screens instead of stepping through values. "Tailnet MCP" shows the sign-in state and opens a menu with Update, Sign out or Sign in, and Remove. "VitaCompanion over Tailnet" is the sharing switch, or opens VitaCompanion setup while VitaCompanion isn't running. It's left out on other firmware.
+- At launch, once Wi-Fi is up and only with Tailnet MCP installed, VitDirStat continues an open VitaCompanion setup and checks for a newer release. What they find waits until no other screen is open. "Not now" on an update is kept in `ux0:data/VitDirStat/tailnet-skipped`, and the last known sign-in state in `ux0:data/VitDirStat/tailnet-signed-in`.
+- QR codes have a 4-module quiet zone and 6 px modules in a square box. The sign-in link never goes into the log or the trace line.
 - Either start row reads "Wait for FTP to start." while a start is under way. The server starts on its own thread, so the dialog opens at once and reads "Starting…" until the address and PIN are ready.
-- Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp"}` to the daemon on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
+- Starting it checks `/node`, starts the server on 127.0.0.1 only, then sends `POST /forward {"port":2121,"kind":"ftp","app":"VDST00001"}` to the service on 127.0.0.1:41112 with the bearer token from `ux0:data/tailscale-vita-api/token`. A 202 (the tailnet went down meanwhile) removes the forward again and the dialog reads "Tailnet offline". A 409 reads "Tailnet has no free forward", and other errors read "Tailnet couldn't open the port".
 - The dialog is the FTP dialog titled "FTP over Tailnet", with the address `ftp://<MagicDNS name>:2121` (or the tailnet IP when there's no name). The footer shows "FTP <tailnet IP>:2121". The menu row reads "Stop FTP over Tailnet", with the same stop confirm.
 - The server answers PASV with 127.0.0.1; the daemon's forwarder rewrites it to the tailnet IP and carries the data connections.
-- One watch thread does every network and daemon call: Wi-Fi state, `/node`, and keeping the forward. Starting runs on its own thread and stopping sends its `DELETE` from another, so the frame never waits on the daemon.
+- One watch thread keeps the state on screen current: Wi-Fi, `GET /state` (or `/node` on a build from before API 2), and the forward. Starting runs on its own thread and stopping sends its `DELETE` from another, so the frame never waits on the daemon.
 - While the session runs, the watch thread checks `GET /forward` and posts the forward again when it's missing or listed as `failed`, as after a daemon restart. If the session stopped while that post was in flight, it removes the forward again.
 - A `POST` gets 4 s to answer, since the daemon answers once the port is bound; other requests get 2 s. After a failed `POST` (anything but 400 or 409), the app sends `DELETE` for the port, since the forward may exist anyway.
 - Quitting the app stops the server and removes the forward. The forwarded port is also noted in `ux0:data/VitDirStat/tailnet-forward`, so a forward left by a quit from the home screen is removed at the next launch, before it can fill one of the daemon's two places.
-- Tailnet and USB can't run at once: the daemon writes to the memory card.
+- Tailnet and USB can't run at once: the service writes to the memory card. USB mode stops it, and it starts again afterwards if VitaCompanion is shared.
 
 ### USB
 
@@ -501,7 +508,7 @@ Every version tag publishes a full GitHub release. The tag must match the worksp
 
 Version 1.0 ships file operations, FTP, Tailnet, archive extraction, app installs and viewers. USB mode stays on the roadmap until it passes the hardware checks above.
 
-Version 1.1.0 adds installing and controlling Tailnet MCP, planned in [tailnet-mcp.md](tailnet-mcp.md). It ships only when every test in that file's release gate passes.
+Version 1.1.0 adds installing and controlling Tailnet MCP, whose decisions are in [tailnet-mcp.md](tailnet-mcp.md). It ships only when every test in that file's release gate passes.
 
 ## Open questions for hardware
 

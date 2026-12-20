@@ -51,6 +51,8 @@ pub struct Github {
 impl Github {
     pub fn new() -> Github {
         let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        // deprecated for its missing post-quantum exchange, which the Vita's ring has no code for
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

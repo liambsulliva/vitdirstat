@@ -7,5 +7,6 @@
 - Mockup: `cd mockup && npm ci && npm run dev`; checks with `npm run check && npm run build`.
 - End-to-end on the Vita: `node test/e2e.mts` installs the release VPK, drives the app with human-timed buttons and touches through VitaCompanion, and checks the state line the app logs after each input while `ux0:data/VitDirStat/trace` exists. It runs only non-destructive flows; anything that deletes or uninstalls needs Liam's OK first.
 - Real file operations on the Vita: `node test/e2e_real.mts --fixtures DIR` copies, moves, deletes, extracts, installs and uninstalls its own test files. Ask Liam before each run.
+- Tailnet MCP on the Vita: `node test/e2e_tailnet.mts --only ftp,share,install` starts its service, shares VitaCompanion for a moment, and removes and reinstalls it. Ask Liam before each run.
 - Never use `std::fs` metadata for file sizes on the Vita; it truncates sizes of 2 GiB and up. Use `sceIoDread`.
 - Look: flat interface, square corners, no glow. Treemap tiles use GrandPerspective-style shading and have no borders or labels (see docs/spec.md).

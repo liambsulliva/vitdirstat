@@ -15,7 +15,9 @@ use vitdirstat_core::{Rect, palette};
 use crate::ftp::{DEFAULT_PORT, Ur0Access};
 use crate::settings::{Choice, Row, Section, Settings};
 use super::{Action, App, Button, MENU_ROW_H, MenuItem};
+use super::tailnet::Goal;
 use crate::ftp::Stats;
+use crate::tailnet::Seen;
 
 const DIALOG_W: i32 = 520;
 const STOP_W: i32 = 480;
@@ -46,14 +48,6 @@ pub enum Via {
     Tailnet,
 }
 
-/// The Tailnet Daemon as last checked, when it's installed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tailnet {
-    NotRunning,
-    Offline,
-    Up,
-}
-
 /// The running server as the dialog shows it.
 pub struct FtpShown {
     pub via: Via,
@@ -80,8 +74,6 @@ pub struct Connect {
     pub starting: bool,
     /// Why the last start failed, shown in the dialog instead.
     pub failure: Option<String>,
-    /// `None` while the Tailnet Daemon isn't installed: no Tailnet row.
-    pub tailnet: Option<Tailnet>,
     /// The network the last start was for, for the dialog's title.
     pub(super) via: Option<Via>,
     pub(super) overlay: Option<Overlay>,
@@ -100,7 +92,7 @@ impl Connect {
         self.overlay = Some(Overlay::Dialog);
     }
 
-    pub(super) fn trace(&self) -> String {
+    pub(super) fn trace(&self, seen: &Seen) -> String {
         let ftp = match (&self.ftp, &self.failure) {
             (Some(f), _) => f.address.clone(),
             // Not "starting": the tests find each launch in the log by
@@ -115,8 +107,7 @@ impl Connect {
         let pin = self.ftp.as_ref().and_then(|f| f.pin.clone()).unwrap_or_default();
         let item = self.footer.map_or(String::new(), |r| format!("{},{}", r.x + r.w / 2, r.y + r.h / 2));
         let via = self.ftp.as_ref().map(|f| f.via).or(self.via).map_or("none".to_string(), |v| format!("{v:?}"));
-        let tailnet = self.tailnet.map_or("absent".to_string(), |t| format!("{t:?}"));
-        format!("ftp={ftp} via={via} pin={pin} ftpitem={item} connect={overlay} wifi={} tailnet={tailnet}", self.wifi)
+        format!("ftp={ftp} via={via} pin={pin} ftpitem={item} connect={overlay} wifi={} tailnet={}", self.wifi, seen.trace())
     }
 }
 
@@ -170,13 +161,8 @@ pub fn ftp_settings(settings: &Settings) -> FtpSettings {
 }
 
 /// The Connect rows, then Settings.
-pub(super) fn menu_items(app: &App) -> Vec<MenuItem> {
-    let mut items = vec![MenuItem::Ftp];
-    if app.connect.tailnet.is_some() {
-        items.push(MenuItem::Tailnet);
-    }
-    items.push(MenuItem::Settings);
-    items
+pub(super) fn menu_items() -> Vec<MenuItem> {
+    vec![MenuItem::Ftp, MenuItem::Tailnet, MenuItem::Settings]
 }
 
 fn running(app: &App) -> Option<Via> {
@@ -185,48 +171,42 @@ fn running(app: &App) -> Option<Via> {
 
 /// The line under a row that can't run now, which the menu also says as a
 /// toast when the row is pressed anyway.
-pub(super) fn note(app: &App, item: MenuItem) -> Option<String> {
-    blocked(app, item).map(str::to_string)
-}
-
-/// Why a row can't start now, as the line under it says.
-fn blocked(app: &App, item: MenuItem) -> Option<&'static str> {
-    match item {
-        MenuItem::Ftp | MenuItem::Tailnet if app.connect.starting => Some("Wait for FTP to start."),
-        MenuItem::Ftp if running(app) == Some(Via::Tailnet) => Some("FTP is running over Tailnet."),
-        MenuItem::Tailnet => match (running(app), app.connect.tailnet) {
-            (Some(Via::Tailnet), _) => None,
-            (Some(Via::Wifi), _) => Some("FTP is running on Wi-Fi."),
-            (_, Some(Tailnet::NotRunning) | None) => Some("Open the Tailnet Daemon bubble first."),
-            (_, Some(Tailnet::Offline)) => Some("Tailnet offline."),
-            _ if ftp_settings(&app.settings).port < 1024 => {
-                Some("Port 21 can't go over Tailnet.")
-            }
-            _ => None,
+pub(super) fn blocked(app: &App, item: MenuItem) -> Option<String> {
+    let why = match (item, running(app)) {
+        (MenuItem::Ftp | MenuItem::Tailnet, _) if app.connect.starting => "Wait for FTP to start.",
+        (MenuItem::Ftp, Some(Via::Tailnet)) => "FTP is running over Tailnet.",
+        (MenuItem::Tailnet, Some(Via::Wifi)) => "FTP is running on Wi-Fi.",
+        (MenuItem::Tailnet, None) => match super::tailnet::blocked(app) {
+            None if ftp_settings(&app.settings).port < 1024 => "Port 21 can't go over Tailnet.",
+            why => return why,
         },
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(why.into())
 }
 
 /// × on a Connect or Settings row.
 pub(super) fn run(app: &mut App, item: MenuItem) {
     app.close_overlay();
     if let Some(why) = blocked(app, item) {
-        app.say(why);
+        app.say(&why);
         return;
     }
-    let via = if item == MenuItem::Tailnet { Via::Tailnet } else { Via::Wifi };
     match item {
         MenuItem::Ftp | MenuItem::Tailnet if running(app).is_some() => app.connect.overlay = Some(Overlay::StopConfirm),
-        MenuItem::Ftp | MenuItem::Tailnet => {
-            app.connect.failure = None;
-            app.connect.via = Some(via);
-            let request = if via == Via::Tailnet { Request::StartTailnet } else { Request::StartFtp };
-            app.actions.push(Action::Connect(request));
-        }
+        MenuItem::Ftp => start(app, Via::Wifi),
+        MenuItem::Tailnet if app.tailnet.seen.is_up() => start(app, Via::Tailnet),
+        MenuItem::Tailnet => super::tailnet::open(app, Goal::Ftp),
         MenuItem::Settings => app.settings.open(),
         _ => {}
     }
+}
+
+pub(super) fn start(app: &mut App, via: Via) {
+    app.connect.failure = None;
+    app.connect.via = Some(via);
+    let request = if via == Via::Tailnet { Request::StartTailnet } else { Request::StartFtp };
+    app.actions.push(Action::Connect(request));
 }
 
 /// Buttons while a Connect screen is open. Returns true when the screen
@@ -315,7 +295,8 @@ pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, right: i32, t
         // A blocked row says why on the line under it, so it needs no state.
         MenuItem::Ftp => ("Start FTP server", if block.is_some() { "" } else if app.connect.wifi { sign_in } else { "Wi-Fi off" }),
         MenuItem::Tailnet if running(app) == Some(Via::Tailnet) => ("Stop FTP over Tailnet", ""),
-        MenuItem::Tailnet => ("Start FTP over Tailnet", if block.is_some() { "" } else { sign_in }),
+        MenuItem::Tailnet if block.is_some() => ("Start FTP over Tailnet", ""),
+        MenuItem::Tailnet => ("Start FTP over Tailnet", if app.tailnet.seen.installed.is_some() { sign_in } else { "Set up" }),
         _ => ("Settings", ""),
     };
     let colour = if block.is_some() { palette::FG_MUTED } else { palette::FG };
@@ -530,6 +511,7 @@ mod tests {
     use super::*;
     use crate::app::{Status, Usage};
     use crate::font::NoFont;
+    use crate::tailnet::{Link, release::Installed};
     use vitdirstat_core::Tree;
 
     fn app() -> (App, Tree) {
@@ -541,6 +523,11 @@ mod tests {
         let mut app = App::new(&tree, Box::new(NoFont));
         app.relayout(&tree, Status { usage: Usage { total: 1 << 30, free: 1 << 29 }, ..Status::default() });
         (app, tree)
+    }
+
+    fn seen(link: Option<Link>) -> Seen {
+        let installed = Some(Installed::Release { version: "1.0.0".into(), api: 2 });
+        Seen { firmware: 0x0365, installed, link, ..Seen::default() }
     }
 
     fn requests(app: &mut App) -> Vec<Request> {
@@ -625,17 +612,22 @@ mod tests {
     }
 
     #[test]
-    fn tailnet_row_shows_only_with_the_daemon_and_greys_with_a_reason() {
+    fn tailnet_row_greys_with_a_reason_and_starts_at_once_when_up() {
         let (mut app, tree) = app();
-        assert!(!app.menu_items(&tree).contains(&MenuItem::Tailnet));
-        app.connect.tailnet = Some(Tailnet::NotRunning);
+        app.connect.wifi = true;
+        app.tailnet.seen = seen(None);
+        app.tailnet.seen.firmware = 0x0374;
         pick_item(&mut app, &tree, MenuItem::Tailnet);
-        assert_eq!(app.toast.as_deref(), Some("Open the Tailnet Daemon bubble first."));
-        assert!(requests(&mut app).is_empty());
-        app.connect.tailnet = Some(Tailnet::Offline);
+        assert_eq!(app.toast.as_deref(), Some("Not on firmware 3.74."));
+        app.tailnet.seen = seen(Some(Link::Offline));
         pick_item(&mut app, &tree, MenuItem::Tailnet);
         assert_eq!(app.toast.as_deref(), Some("Tailnet offline."));
-        app.connect.tailnet = Some(Tailnet::Up);
+        app.connect.wifi = false;
+        pick_item(&mut app, &tree, MenuItem::Tailnet);
+        assert_eq!(app.toast.as_deref(), Some("Wi-Fi is off."));
+        assert!(requests(&mut app).is_empty());
+        app.connect.wifi = true;
+        app.tailnet.seen = seen(Some(Link::Up));
         app.settings.set("ftp_port", "21");
         pick_item(&mut app, &tree, MenuItem::Tailnet);
         assert!(app.toast.as_deref().unwrap().starts_with("Port 21 can't go over Tailnet."));
@@ -647,7 +639,8 @@ mod tests {
     #[test]
     fn one_session_at_a_time() {
         let (mut app, tree) = app();
-        app.connect.tailnet = Some(Tailnet::Up);
+        app.connect.wifi = true;
+        app.tailnet.seen = seen(Some(Link::Up));
         app.connect.ftp = Some(FtpShown {
             via: Via::Tailnet,
             address: "ftp://vita.example.ts.net:2121".into(),

@@ -308,14 +308,12 @@ impl Flow {
     fn stop_service(&self) -> Result<bool, ()> {
         let needed = match self.client.state() {
             Ok(state) => {
-                let _ = self.client.stop();
+                super::ask_to_stop(&self.client, &self.paths.service);
                 state.shared
             }
             Err(Error::NotRunning) if !self.platform.is_service_running() => return Ok(false),
             Err(_) => {
-                // builds from before API 2 only watch these two files
-                let _ = std::fs::remove_file(format!("{}/keepalive", self.paths.service));
-                let _ = std::fs::write(format!("{}/stop", self.paths.service), b"");
+                super::ask_to_stop(&self.client, &self.paths.service);
                 true
             }
         };

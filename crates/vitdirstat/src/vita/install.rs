@@ -237,6 +237,35 @@ fn promote(staged: &str) -> Result<(), String> {
     with_promoter(|| unsafe { vitasdk_sys::scePromoterUtilityPromotePkgWithRif(path.as_ptr(), 1) })
 }
 
+/// Unpacks `vpk` into `staged` and installs it. Nothing stays in `staged`.
+pub fn install_package(vpk: &str, staged: &str) -> Result<(), String> {
+    use vitdirstat_core::fileop::{Job, Op, remove_all};
+    let clear = || match remove_all(&mut VitaCard, staged) {
+        Err(e) if !e.is_not_found() => log!("can't clear {staged}: {}", e.describe()),
+        _ => {}
+    };
+    clear();
+    let job = Job::new(1, Op::Install, Some("ux0:app".into()), &[vpk.to_string()], 0);
+    let result = VitaCard.make_dir(staged).map_err(|e| e.describe()).and_then(|()| {
+        Installer::new().produce(&mut VitaCard, &job.items[0], staged, &mut |_, _| {}).map_err(|e| e.reason)?;
+        write_head_bin(&mut VitaCard, staged)?;
+        promote(staged)
+    });
+    clear();
+    result
+}
+
+/// Has the promoter remove an app and its LiveArea bubble.
+pub fn delete_title(title_id: &str) -> Result<(), String> {
+    let tid = std::ffi::CString::new(title_id).map_err(|_| "Bad title ID.".to_string())?;
+    // SAFETY: the title ID lives until the call returns.
+    with_promoter(|| unsafe { vitasdk_sys::scePromoterUtilityDeletePkg(tid.as_ptr()) })?;
+    if VitaCard.stat(&format!("ux0:app/{title_id}")).is_ok() {
+        return Err("The promoter left its app folder in place.".into());
+    }
+    Ok(())
+}
+
 /// The modal's one line for a promoter error.
 fn promote_error(code: u32) -> String {
     match code {

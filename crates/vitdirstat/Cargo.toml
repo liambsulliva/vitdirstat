@@ -71,4 +71,4 @@ assets = "static"
 # are restricted APIs.
 vita_make_fself_flags = []
 # Raises the main memory budget to 365 MiB.
-vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.00", "-s", "VERSION=01.00"]
+vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.10", "-s", "VERSION=01.10"]

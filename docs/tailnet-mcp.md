@@ -1,6 +1,6 @@
-# Tailnet MCP add-on (planned for v1.1.0)
+# Tailnet MCP add-on (v1.1.0)
 
-VitDirStat installs and controls Tailnet MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. Its first release is 1.0.0, and the two apps have separate version numbers. None of this is built yet. The mockup shows every screen. When a part is built, its rules move into `spec.md`.
+VitDirStat installs and controls Tailnet MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. Its first release is 1.0.0, and the two apps have separate version numbers. The app has every part below and passes its host tests, but the device tests in the release gate haven't run. `spec.md` describes how it's built, and the mockup shows every screen.
 
 ## What each repo owns
 
@@ -25,7 +25,7 @@ Tailnet MCP also works on its own, with its own screen. VitDirStat learns everyt
 - **Restart.** VitaCompanion setup includes restarting the Vita. The progress is a file on the memory card, so the next launch continues from it. A launch before the restart shows the setup code again, because copying the files means leaving for VitaShell. Restart Vita is refused while the files or the config lines are missing. After sharing is turned on, the same page shows how to connect a computer.
 - **Screenshots.** New installs don't load the kernel helper or open port 1339. Existing installs keep theirs, also when VitDirStat starts the service before the bubble has been opened.
 - **Updates.** With Tailnet MCP installed, VitDirStat checks at launch and asks "New version available, update?". After "Not now" it asks again only for a newer version, and the skipped one stays in Settings. If the installed Tailnet MCP has a newer API version than VitDirStat knows, VitDirStat never downgrades it. The Tailnet FTP and Tailnet MCP rows say "Update VitDirStat first", and only Remove still works.
-- **Remove.** Deletes the app and leaves the Vita signed in. Signing out is a separate action and needs the tailnet up, because Tailscale has to hear about it.
+- **Remove.** Deletes the app and leaves the Vita signed in. Signing out is a separate action and needs the tailnet up, because Tailscale has to hear about it. If Tailscale doesn't confirm it, a toast says that the Vita may still be signed in.
 - **Interrupted install or sign-in.** Nothing shows at the next launch. A partial download is deleted, and pressing the row continues from the first unfinished step.
 - **QR screens.** A square box with the heading, code and link centered, and the button hints on the left.
 
@@ -46,6 +46,6 @@ v1.1.0 is ready only when all of these pass on the same commit. A skipped test c
    - An existing install, with its identity and screenshots, survives an update.
 4. Tailnet MCP's own suite, the 43 tests in its `tailnet/TESTS.md`, on the exact release VitDirStat downloads. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
 
-Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run before the rest is built, because the design depends on them.
+Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run first, because the design depends on them.
 
-The VitDirStat side waits for tests 2 and 3 in Tailnet MCP's `tailnet/TESTS.md`. The Vita's launcher log up to 2026-11-24 has 835 service starts that ended within 5 seconds, and every run of five or more recovered only after the bubble was opened. The likely cause is that the system ends the service while the bubble's LiveArea card is closed, which would rule out starting it from VitDirStat.
+`node test/e2e_tailnet.mts --only <sections>` runs the add-on tests that need no hand on the Vita, one section at a time.

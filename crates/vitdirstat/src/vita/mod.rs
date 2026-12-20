@@ -13,6 +13,7 @@ mod rescan;
 mod memory;
 mod install;
 mod produce;
+mod tailnet;
 mod viewer;
 
 use std::io::{Seek, SeekFrom, Write};
@@ -31,10 +32,12 @@ use vitdirstat_core::ownership;
 use vitdirstat_core::report::{self, DeviceScan};
 use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
 
+use crate::app::tailnet::Request as TailnetRequest;
 use crate::app::{Action, App, Button, Status, Usage};
 use crate::store;
 use crate::usb::lock as usb_lock;
 use crate::log::log;
+use crate::tailnet::flow::Job;
 use io::{SAFE_MODE_ERROR, VitaSource};
 
 const DATA_DIR: &str = "ux0:data/VitDirStat";
@@ -445,6 +448,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     app.set_usb_support(usb.supported);
     // Settings closed while their device was on USB, saved once it's back.
     let mut settings_waiting = false;
+    let mut tail = tailnet::Control::new(&mut app);
     let mut conn = connect::Connections::new(&mut app, devices.iter().map(|d| d.name.to_string()).collect());
     // An index into `devices`, or `devices.len()` for All.
     let mut open = 0;
@@ -608,6 +612,23 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                         needs_layout = true;
                     }
                     Action::Settings(_) => needs_layout = true,
+                    // a restart would cut off whatever is being written
+                    Action::Tailnet(TailnetRequest::Run { job: Job::Restart, .. } | TailnetRequest::RestartVita)
+                        if fileops.is_busy() || usb.is_busy() || jobs.exporting.load(std::sync::atomic::Ordering::Acquire) =>
+                    {
+                        jobs.say("Wait for the running job to finish.".into());
+                    }
+                    Action::Tailnet(TailnetRequest::RestartVita) => {
+                        conn.handle(crate::app::connect::Request::StopFtp, &mut app);
+                        if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
+                            log!("can't save settings: {e}");
+                        }
+                        tailnet::restart();
+                    }
+                    Action::Tailnet(request) => {
+                        tail.handle(request);
+                        needs_layout = true;
+                    }
                     Action::Connect(request) => {
                         if let Some(message) = conn.handle(request, &mut app) {
                             lock(&jobs.messages).push(message);
@@ -636,6 +657,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         if let Some(ending) = usb.take_ending() {
             log!("usb: {ending:?}");
             jobs.say(ending.message());
+            tail.after_usb(&app);
         }
         if settings_waiting && !usb_lock::is_on_usb(crate::settings::PATH) {
             settings_waiting = false;
@@ -659,6 +681,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
 
         needs_layout |= conn.tick(&mut app);
+        needs_layout |= tail.tick(&mut app, |on| conn.note_shared(on));
         // Messages from background work and failed saves, one at a time.
         let mut news: Vec<String> = std::mem::take(&mut *lock(&jobs.messages));
         for d in devices {
@@ -775,6 +798,7 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
 
         let busy = !done
             || conn.keeps_awake()
+            || app.tailnet.is_open()
             || jobs.exporting.load(std::sync::atomic::Ordering::Acquire)
             || fileops.is_busy()
             || usb.is_busy()

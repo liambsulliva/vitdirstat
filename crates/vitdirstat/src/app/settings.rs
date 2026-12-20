@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use vitdirstat_core::text::{BODY, META, SMALL, Style};
 use vitdirstat_core::{Rect, palette};
 
-use super::{Action, App, Button, SCREEN_H, SCREEN_W};
+use super::{Action, App, Button, SCREEN_H, SCREEN_W, tailnet};
 use crate::settings::{Event, Section, Settings};
 
 const TITLE: Style = Style::new(28);
@@ -53,8 +53,12 @@ impl Screen {
         if !self.is_open {
             return "settings=closed".into();
         }
-        let row = self.settings.rows().get(self.row).map_or("", |r| r.key);
+        let row = self.key();
         format!("settings={row}:{}", self.settings.get(row))
+    }
+
+    fn key(&self) -> &'static str {
+        self.settings.rows().get(self.row).map_or("", |r| r.key)
     }
 
     /// Where each row and heading sits in the list, before scrolling:
@@ -101,6 +105,10 @@ fn report(app: &mut App, event: Option<Event>) {
 /// ↑ ↓ move, ← → change, × steps forward, ○ or START close.
 pub(super) fn press(app: &mut App, button: Button) -> bool {
     let n = app.settings.rows().len();
+    let key = app.settings.key();
+    if button == Button::Open && tailnet::press_row(app, key) {
+        return true;
+    }
     match button {
         Button::Up if n > 0 => app.settings.row = (app.settings.row + n - 1) % n,
         Button::Down if n > 0 => app.settings.row = (app.settings.row + 1) % n,
@@ -142,12 +150,22 @@ pub(super) fn tap(app: &mut App, x: i32, y: i32) -> bool {
     let hit = app.settings.layout().into_iter().find(|&(top, h, i, _)| i.is_some() && at >= top && at < top + h);
     let Some((_, _, Some(i), _)) = hit else { return false };
     let on_value = x >= SCREEN_W as i32 - PAD_X - VALUE_W;
-    if i == app.settings.row || on_value {
+    let is_chosen = i == app.settings.row || on_value;
+    app.settings.row = i;
+    let key = app.settings.key();
+    if is_chosen && !tailnet::press_row(app, key) {
         let e = app.settings.step(i, 1);
         report(app, e);
     }
-    app.settings.row = i;
     true
+}
+
+impl App {
+    /// Whether the Settings screen is open, for the frontend.
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_open
+    }
 }
 
 pub(super) fn draw(app: &mut App) {
@@ -184,10 +202,11 @@ pub(super) fn draw(app: &mut App) {
                     let hy = app.baseline(top, h as f32, SMALL);
                     app.text_on(end + 6, hy, &hint, fitted, palette::FG_MUTED, ground);
                 }
-                let (style, colour) = if choice.is_muted { (META, palette::FG_MUTED) } else { (META.bold(), palette::FG) };
-                let w = app.width(choice.label, style);
+                let (value, is_muted) = tailnet::row_value(app, row.key).unwrap_or((choice.label.into(), choice.is_muted));
+                let (style, colour) = if is_muted { (META, palette::FG_MUTED) } else { (META.bold(), palette::FG) };
+                let w = app.width(&value, style);
                 let vy = app.baseline(top, h as f32, style);
-                app.text_on(right - w, vy, choice.label, style, colour, ground);
+                app.text_on(right - w, vy, &value, style, colour, ground);
             }
         }
     }

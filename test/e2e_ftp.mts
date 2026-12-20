@@ -4,11 +4,9 @@
 // and Settings (changing a value and changing it back, so nothing is saved)
 // with human-timed buttons and touches, and signs in from this machine with
 // the PIN the app shows. Only reads go over FTP: PWD, CWD, LIST, NLST, SIZE
-// and RETR. Tailnet mode is checked only up to "the daemon isn't running",
-// since the Vita's daemon has no local API until Liam approves the new build;
-// the rest runs against a mock on the host (`cargo test -p vitdirstat
-// tailnet`). Writes, deletes and renames are tested on the host (`cargo test
-// -p vitdirstat ftp`), never on the card.
+// and RETR. FTP over Tailnet is in test/e2e_tailnet.mts. Writes, deletes and
+// renames are tested on the host (`cargo test -p vitdirstat ftp`), never on
+// the card.
 //
 // Runs on its own or as a section of test/e2e.mts.
 //
@@ -69,8 +67,8 @@ async function listing() {
     .join("\n");
 }
 
-const menuOpen = (v: string | undefined) => v !== "closed";
-const starts = (prefix: string) => (v: string | undefined) => (v ?? "").startsWith(prefix);
+export const menuOpen = (v: string | undefined) => v !== "closed";
+export const starts = (prefix: string) => (v: string | undefined) => (v ?? "").startsWith(prefix);
 
 /** With the menu open, ↑ until the highlighted row is `row`, one checked
  * press at a time. ↑ from the first row wraps to the last. */
@@ -84,36 +82,28 @@ async function toRow(s: Suite, h: Hands, row: string, name: string) {
 }
 
 /** START, ↑ to `row`, ×, then checks `expect`. */
-async function openRow(s: Suite, h: Hands, row: string, name: string, expect: Expect) {
+export async function openRow(s: Suite, h: Hands, row: string, name: string, expect: Expect) {
   await s.step("START opens the menu", () => h.press("start"), { menu: menuOpen });
   if (await toRow(s, h, row, name)) await s.step(`× runs ${name}`, () => h.press("cross"), expect);
 }
 
-/** The Tailnet row on a Vita whose daemon doesn't serve the local API (not
- * installed, not running, or a build from before it). */
+/** The Tailnet row always shows, and the Tailnet MCP row in Settings opens
+ * its menu. Nothing is started or changed. */
 async function tailnetSection(s: Suite, h: Hands) {
   say("Tailnet");
-  const state = s.state.tailnet;
-  if (state === "absent") {
-    await s.step("START opens the menu", () => h.press("start"), { menu: menuOpen });
-    const seen = new Set<string>();
-    for (let i = 0; i < 8; i++) {
-      seen.add((s.state.menu ?? "").split(":")[0]);
-      await s.step("↑ walks the menu", () => h.press("up"));
-    }
-    s.check("no Tailnet row without the daemon", !seen.has("Tailnet"), JSON.stringify([...seen]));
-    await s.step("○ closes the menu", () => h.press("circle"), { menu: "closed" });
-    return;
-  }
-  s.check("the daemon reads as not running", state === "NotRunning", `tailnet=${state}`);
-  await openRow(s, h, "Tailnet", "Start FTP over Tailnet", {
-    menu: starts("Tailnet:"),
-    connect: "none",
-    ftp: "off",
-    toast: "Open the Tailnet Daemon bubble first.",
-  });
-  await s.shot("tailnet-not-running");
+  await s.step("START opens the menu", () => h.press("start"), { menu: menuOpen });
+  await toRow(s, h, "Tailnet", "Start FTP over Tailnet");
+  await s.shot("tailnet-menu");
   await s.step("○ closes the menu", () => h.press("circle"), { menu: "closed" });
+  if (s.state.tailnet === "absent") return;
+  await openRow(s, h, "Settings", "Settings", { settings: v => v !== "closed" });
+  for (let i = 0; i < 12 && !(s.state.settings ?? "").startsWith("tailnet_mcp:"); i++) {
+    await s.step("↓ looks for Tailnet MCP", () => h.press("down"), { settings: v => v !== "closed" });
+  }
+  await s.step("× opens its menu", () => h.press("cross"), { flow: starts("manage:") });
+  await s.shot("tailnet-manage");
+  await s.step("○ closes it", () => h.press("circle"), { flow: "none", settings: starts("tailnet_mcp:") });
+  await s.step("○ closes Settings", () => h.press("circle"), { settings: "closed" });
 }
 
 /** Whether `run` throws; any error counts, as a refused or dropped session does. */
@@ -268,10 +258,8 @@ async function signedIn(
     }
   }
   s.check("the Vita stays awake while FTP runs", await log.waitFor(/power: .*busy=true/, 40), "no busy power line");
-  if (![undefined, "absent"].includes(s.state.tailnet)) {
-    await openRow(s, h, "Tailnet", "Start FTP over Tailnet", { connect: "none", toast: "FTP is running on Wi-Fi." });
-    await s.step("○ closes the menu", () => h.press("circle"), { menu: "closed" });
-  }
+  await openRow(s, h, "Tailnet", "Start FTP over Tailnet", { connect: "none", toast: "FTP is running on Wi-Fi." });
+  await s.step("○ closes the menu", () => h.press("circle"), { menu: "closed" });
   await openRow(s, h, "Ftp", "Stop FTP server", { connect: "StopConfirm" });
   await s.step("× stops it", () => h.press("cross"), { connect: "none", ftp: "off", toast: starts("FTP stopped") });
   await s.shot("ftp-stopped");

@@ -147,6 +147,11 @@ impl Settings {
         }
     }
 
+    /// Takes a row away that this Vita has no use for.
+    pub fn unregister(&mut self, key: &str) {
+        self.rows.retain(|r| r.key != key);
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
