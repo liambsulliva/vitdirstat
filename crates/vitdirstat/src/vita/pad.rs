@@ -46,9 +46,13 @@ impl PadReader {
                     // SAFETY: SDL's tick counter may be read from any thread.
                     let at = unsafe { sdl2::sys::SDL_GetTicks() };
                     sampler.sample(buttons, at, &mut found);
+                    let mut queue = out.lock().unwrap_or_else(|e| e.into_inner());
+                    if queue.is_empty() && found.is_empty() {
+                        found.extend(sampler.repeat(at));
+                    }
                     if !found.is_empty() {
                         last_change = std::time::Instant::now();
-                        out.lock().unwrap_or_else(|e| e.into_inner()).append(&mut found);
+                        queue.append(&mut found);
                     }
                 }
                 let busy = sampler.held() != 0 || last_change.elapsed() < QUIET_AFTER;

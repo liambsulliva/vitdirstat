@@ -25,6 +25,13 @@ pub const TRACKED: [u32; 14] = [
     0x0800, // PS TV R1
 ];
 
+/// The D-pad, which repeats while held so a list or the map can be scrubbed.
+const DIRECTIONS: u32 = 0x0010 | 0x0040 | 0x0080 | 0x0020;
+/// How long a direction is held before it repeats, in ms.
+pub const REPEAT_AFTER: u32 = 300;
+/// The time between repeats, in ms.
+pub const REPEAT_EVERY: u32 = 50;
+
 /// One button going down or up, at `at` (the frontend's clock, in ms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
@@ -37,6 +44,8 @@ pub struct Edge {
 #[derive(Default)]
 pub struct Sampler {
     held: u32,
+    /// The direction pressed last, while it's held, and when it next repeats.
+    repeat: Option<(u32, u32)>,
 }
 
 impl Sampler {
@@ -53,10 +62,28 @@ impl Sampler {
         }
         for &bit in &TRACKED {
             if changed & bit != 0 {
-                out.push(Edge { bit, down: buttons & bit != 0, at });
+                let down = buttons & bit != 0;
+                out.push(Edge { bit, down, at });
+                if down && bit & DIRECTIONS != 0 {
+                    self.repeat = Some((bit, at + REPEAT_AFTER));
+                } else if !down && self.repeat.is_some_and(|(held, _)| held == bit) {
+                    self.repeat = None;
+                }
             }
         }
         self.held = buttons;
+    }
+
+    /// Another press of the held direction, once it's due at `at`. The
+    /// caller asks only after the last press was taken, so a slow frame
+    /// can't stack repeats that run on after the button is let go.
+    pub fn repeat(&mut self, at: u32) -> Option<Edge> {
+        let (bit, due) = self.repeat?;
+        if at < due {
+            return None;
+        }
+        self.repeat = Some((bit, at + REPEAT_EVERY));
+        Some(Edge { bit, down: true, at })
     }
 }
 
@@ -184,6 +211,37 @@ mod tests {
         let edges = run(&[(0, UP | CROSS), (40, CROSS), (80, 0)], 120);
         assert_eq!(edges.iter().filter(|e| e.down).count(), 2);
         assert_eq!(edges.iter().filter(|e| !e.down).count(), 2);
+    }
+
+    /// The downs a held button gives, sampled every 4 ms until `until`.
+    fn repeats(timeline: &[(u32, u32)], until: u32) -> Vec<(u32, u32)> {
+        let mut s = Sampler::default();
+        let mut out = Vec::new();
+        let mut state = 0;
+        for t in (0..=until).step_by(4) {
+            if let Some(&(_, b)) = timeline.iter().rev().find(|(at, _)| *at <= t) {
+                state = b;
+            }
+            s.sample(state, t, &mut out);
+            out.extend(s.repeat(t));
+        }
+        out.iter().filter(|e| e.down).map(|e| (e.bit, e.at)).collect()
+    }
+
+    #[test]
+    fn a_held_direction_repeats_until_let_go() {
+        let downs = repeats(&[(0, UP), (500, 0)], 700);
+        let at: Vec<u32> = downs.iter().map(|d| d.1).collect();
+        assert_eq!(at, [0, 300, 352, 404, 456], "a press, then one every 50 ms after 300 ms");
+        assert_eq!(repeats(&[(0, UP), (150, 0)], 700).len(), 1, "a tap never repeats");
+    }
+
+    #[test]
+    fn only_directions_repeat_and_only_the_last_one_pressed() {
+        assert_eq!(repeats(&[(0, CROSS), (800, 0)], 900).len(), 1, "× stays one press");
+        let downs = repeats(&[(0, UP), (100, UP | 0x0040), (600, UP), (700, 0)], 800);
+        assert!(downs.iter().filter(|d| d.1 > 100).all(|d| d.0 == 0x0040), "{downs:?}");
+        assert_eq!(downs.iter().filter(|d| d.1 >= 600).count(), 0, "letting go of ↓ stops it, even with ↑ held");
     }
 
     #[test]
