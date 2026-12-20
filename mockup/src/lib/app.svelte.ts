@@ -323,6 +323,8 @@ export interface SettingRow {
 const VIEWS: View[] = ['map', 'largest', 'marked'];
 const HOLD_STEPS = [1000, 1500, 2000, 3000];
 const FTP_PORTS = [2121, 2122, 1337, 21];
+//* the rows a list shows, as the app works out VISIBLE_ROWS: 544 px less the header, footer and list bar, in 48 px rows
+const LIST_PAGE_ROWS = Math.floor((544 - 48 - 40 - 40) / 48);
 const PART_LABEL: Record<Part, string> = {
 	base: 'Base app',
 	update: 'Update',
@@ -2927,9 +2929,9 @@ class App {
 			case 'down':
 				return set(index + 1);
 			case 'left':
-				return set(index - 8);
+				return set(index - LIST_PAGE_ROWS);
 			case 'right':
-				return set(index + 8);
+				return set(index + LIST_PAGE_ROWS);
 			case 'cross':
 				if (v === 'marked' && index === rows.length) return this.openDelete();
 				if (rows[index]) this.openRow(rows[index].id);

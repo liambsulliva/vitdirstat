@@ -202,7 +202,7 @@ Signals the default rules use (details and sources in `docs/research.md`):
 
 | Button | Treemap or list focused | Sidebar focused |
 |---|---|---|
-| D-pad | move between tiles spatially (or rows in a list) | move through legend rows |
+| D-pad | move between tiles spatially; in a list ↑ and ↓ move a row, and ← and → a page of the rows it shows, stopping at the first and last | move through legend rows |
 | × | go into folder, or open file details | solo that type |
 | ○ | up one level | clear highlight, focus back to the main area |
 | △ | cycle view: Map, Largest, Marked | same |

@@ -32,6 +32,8 @@ mod copy_tests;
 mod relayout_tests;
 #[cfg(test)]
 mod tree_swap_tests;
+#[cfg(test)]
+mod list_paging_tests;
 pub mod settings;
 
 pub const HEADER_H: i32 = 48;
@@ -984,6 +986,8 @@ impl App {
         let row = match button {
             Button::Up => self.row.saturating_sub(1),
             Button::Down => (self.row + 1).min(self.last_row()),
+            Button::Left => self.row.saturating_sub(VISIBLE_ROWS),
+            Button::Right => (self.row + VISIBLE_ROWS).min(self.last_row()),
             Button::Open => return self.open_row(tree),
             // ○ in Marked goes back to the map, as in the mockup.
             Button::Back if self.mode == Mode::Marked => {
