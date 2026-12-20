@@ -508,7 +508,7 @@ Every version tag publishes a full GitHub release. The tag must match the worksp
 
 Version 1.0 ships file operations, FTP, Tailnet, archive extraction, app installs and viewers. USB mode stays on the roadmap until it passes the hardware checks above.
 
-Version 1.1.0 adds installing and controlling Tailnet MCP, whose decisions are in [tailnet-mcp.md](tailnet-mcp.md). It ships only when every test in that file's release gate passes.
+Version 1.1.0 adds installing and controlling Tailnet MCP, whose decisions are in [tailnet-mcp.md](tailnet-mcp.md). It also lets a held direction scrub a list or the map, keeps a list open when × opens a folder from it, pages through lists with ← and →, and sorts lists by name, date modified or size, in either order. It ships only when every test in that file's release gate passes, and these list changes have passed their own tests on the Vita.
 
 ## Open questions for hardware
 
