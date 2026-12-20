@@ -724,7 +724,7 @@ pub(crate) mod mock {
                     })
                     .collect();
                 let state = if failed.is_some() { "failed" } else if n >= 3 { "ready" } else { "running" };
-                format!("{{\"version\":\"1.12\",\"state\":\"{state}\",\"steps\":[{}]}}", steps.join(","))
+                format!("{{\"version\":\"1.08\",\"state\":\"{state}\",\"steps\":[{}]}}", steps.join(","))
             });
             format!("{{\"step\":\"{}\",\"url\":{url},\"files\":\"{files}\",\"config\":\"ok\",\"install\":{install}}}", v.step)
         };

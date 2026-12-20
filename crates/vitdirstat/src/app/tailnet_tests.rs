@@ -12,6 +12,8 @@ const PAGE: &str = "http://192.168.4.37:8080";
 struct Rig {
     app: App,
     tree: Tree,
+    /// The screens read the USB lock, which tests elsewhere take.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 fn release(version: &str) -> Release {
@@ -24,7 +26,8 @@ fn rig(installed: Option<(&str, u32)>) -> Rig {
     app.connect.wifi = true;
     app.tailnet.seen.firmware = 0x0365;
     app.tailnet.seen.installed = installed.map(|(v, api)| Installed::Release { version: v.into(), api });
-    let mut r = Rig { app, tree };
+    let _serial = crate::usb::lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = Rig { app, tree, _serial };
     r.draw();
     r
 }
@@ -236,7 +239,7 @@ fn companion_setup_warns_first_then_follows_the_steps_to_a_restart() {
     assert!(r.app.tailnet_spin());
     r.press(Button::Back);
     assert_eq!(r.flow(), "companion:running:download", "the steps can't be stopped");
-    r.say(Event::Companion(Install::ready("1.12")));
+    r.say(Event::Companion(Install::ready("1.08")));
     assert_eq!(r.flow(), "companion:ready:");
     assert!(!r.app.tailnet_spin(), "the restart waits for a press");
     r.press(Button::Open).say(Event::Say(FILES_MISSING));
@@ -251,12 +254,12 @@ fn companion_setup_warns_first_then_follows_the_steps_to_a_restart() {
 #[test]
 fn later_keeps_the_restart_and_try_again_starts_over() {
     let mut r = rig(Some(("1.0.0", 2)));
-    r.app.tailnet_event(BACKGROUND, Event::Companion(Install::ready("1.12")));
+    r.app.tailnet_event(BACKGROUND, Event::Companion(Install::ready("1.08")));
     assert!(r.app.tailnet_tick(), "a launch finds the restart still to do");
     r.draw();
     r.press(Button::Back);
     assert_eq!((r.flow(), r.jobs()), ("none".into(), vec![Job::Leave]), "the step stays on the card");
-    let mut failed = Install::ready("1.12");
+    let mut failed = Install::ready("1.08");
     failed.state = "failed".into();
     failed.steps[2] = crate::tailnet::InstallStep { id: "config".into(), state: "failed".into(), detail: None, error: Some("No taiHEN config.".into()) };
     r.say(Event::Companion(failed));

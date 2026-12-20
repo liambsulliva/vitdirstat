@@ -587,7 +587,7 @@ impl Flow {
 /// The install as the service reports it, or as steps 1 to 3 done when it
 /// only kept the step on the card.
 fn ready(state: &State) -> Install {
-    state.setup.install.clone().filter(|i| i.state == "ready").unwrap_or_else(|| Install::ready("1.12"))
+    state.setup.install.clone().filter(|i| i.state == "ready").unwrap_or_else(|| Install::ready("1.08"))
 }
 
 /// The check that keeps VitaCompanion from starting, if one fails.
@@ -878,7 +878,7 @@ mod tests {
         assert_eq!(resume("restarting", true, false, false), [Event::AskShare]);
         assert_eq!(resume("restarting", false, false, false), [Event::SetupAgain(None)]);
         assert_eq!(resume("restarting", false, false, true), [Event::SetupAgain(Some(FILES_MISSING))]);
-        assert_eq!(resume("ready", false, false, false), [Event::Companion(Install::ready("1.12"))]);
+        assert_eq!(resume("ready", false, false, false), [Event::Companion(Install::ready("1.08"))]);
         assert_eq!(resume("installing", false, false, false), [], "an interrupted install stays quiet");
     }
 
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(steps(&events), want);
         let Some(Event::Companion(first)) = events.first() else { panic!("{events:?}") };
         assert_eq!(first.steps.iter().map(|s| s.detail.as_deref()).collect::<Vec<_>>(), [None, Some("Working on copy"), None, None]);
-        assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.12"))], "Later leaves it ready");
+        assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.08"))], "Later leaves it ready");
         r.set(|v| v.companion = true);
         assert_eq!(r.run(Job::Setup), [Event::AskShare]);
     }
