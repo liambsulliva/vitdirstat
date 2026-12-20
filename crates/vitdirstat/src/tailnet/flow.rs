@@ -895,6 +895,8 @@ mod tests {
         let events = r.run(Job::InstallCompanion);
         let want = [["done", "running", "waiting", "waiting"], ["done", "done", "running", "waiting"], ["done", "done", "done", "waiting"]];
         assert_eq!(steps(&events), want);
+        let Some(Event::Companion(first)) = events.first() else { panic!("{events:?}") };
+        assert_eq!(first.steps.iter().map(|s| s.detail.as_deref()).collect::<Vec<_>>(), [None, Some("Working on copy"), None, None]);
         assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.12"))], "Later leaves it ready");
         r.set(|v| v.companion = true);
         assert_eq!(r.run(Job::Setup), [Event::AskShare]);

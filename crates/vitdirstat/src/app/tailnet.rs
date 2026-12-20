@@ -650,7 +650,7 @@ fn answer(app: &mut App, ask: Ask) {
 /// Shows the VitaCompanion steps at the first one and has the service run
 /// them.
 fn install_companion(app: &mut App) {
-    let step = |id: &str, state: &str| crate::tailnet::InstallStep { id: id.into(), state: state.into(), error: None };
+    let step = |id: &str, state: &str| crate::tailnet::InstallStep { id: id.into(), state: state.into(), detail: None, error: None };
     let steps = vec![step("download", "running"), step("copy", "waiting"), step("config", "waiting"), step("restart", "waiting")];
     app.tailnet.overlays.push(Overlay::Companion(Install { version: String::new(), state: "running".into(), steps }));
     run(app, Job::InstallCompanion);
@@ -786,14 +786,12 @@ pub(super) fn draw(app: &mut App) {
 
 type Hints = Vec<(&'static str, &'static str)>;
 
-/// A steps screen: each step with a spinner while it runs and a check once
-/// it's done, as a command-line tool shows them, and a failure's reason under
-/// the list.
-fn step_list(title: &str, steps: Vec<Block>, reason: Option<String>) -> Vec<Block> {
-    let mut blocks = vec![Block::Heading { title: title.into(), line: None }];
+/// A steps screen: each step with a spinner while it runs and a dot once
+/// it's done, as a command-line tool shows them.
+fn step_list(title: &str, steps: Vec<Block>) -> Vec<Block> {
+    let mut blocks = vec![Block::Heading { title: title.into(), line: None }, Block::Gap(4)];
     blocks.extend(steps);
-    blocks.extend(reason.map(|text| Block::Note { text, bold: false, muted: true }));
-    blocks.push(Block::Gap(12));
+    blocks.push(Block::Gap(16));
     blocks
 }
 
@@ -812,18 +810,19 @@ fn steps_screen(spin: u8, stage: &Stage, steps: &[Step]) -> (Vec<Block>, Hints) 
             std::cmp::Ordering::Equal => Mark::Running(spin),
             std::cmp::Ordering::Greater => Mark::Waiting,
         };
-        let right = match (step, stage) {
+        let detail = match (step, stage) {
             (Step::Download(_), Stage::Downloading(r, done)) => Some(of(*done, r.size)),
+            (_, Stage::Failed { reason, .. }) if mark == Mark::Failed => Some(reason.clone()),
             _ => None,
         };
-        Block::Step { mark, label: step.label(), right }
+        Block::Step { mark, label: step.label(), detail }
     });
-    let (reason, hints) = match stage {
-        Stage::Failed { reason, .. } => (Some(reason.clone()), vec![("×", "Try again"), ("○", "Cancel")]),
-        Stage::Installing => (None, Vec::new()),
-        _ => (None, vec![("○", "Cancel")]),
+    let hints = match stage {
+        Stage::Failed { .. } => vec![("×", "Try again"), ("○", "Cancel")],
+        Stage::Installing => Vec::new(),
+        _ => vec![("○", "Cancel")],
     };
-    (step_list(title, rows.collect(), reason), hints)
+    (step_list(title, rows.collect()), hints)
 }
 
 /// The VitaCompanion install as the service reports it. Steps 1 to 3 can't
@@ -843,15 +842,19 @@ fn companion_screen(spin: u8, install: &Install) -> (Vec<Block>, Hints) {
             "failed" => Mark::Failed,
             _ => Mark::Waiting,
         };
-        Block::Step { mark, label, right: None }
+        let detail = match mark {
+            Mark::Running(_) => step.detail.clone(),
+            Mark::Failed => step.error.clone(),
+            _ => None,
+        };
+        Block::Step { mark, label, detail }
     });
-    let reason = install.steps.iter().find_map(|s| s.error.clone());
     let hints = match install.state.as_str() {
         "ready" => vec![("×", "Restart Vita"), ("○", "Later")],
         "failed" => vec![("×", "Try again"), ("○", "Cancel")],
         _ => Vec::new(),
     };
-    (step_list("Installing VitaCompanion", rows.collect(), reason), hints)
+    (step_list("Installing VitaCompanion", rows.collect()), hints)
 }
 
 /// What the warning before VitaCompanion is installed says.

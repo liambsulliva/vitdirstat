@@ -23,9 +23,10 @@ const LINE_H: i32 = 23;
 const SMALL_H: i32 = 18;
 const ROW_H: i32 = 40;
 const FOOTER_H: i32 = 12 + LINE_H + 12;
-const STEP_H: i32 = 32;
+const STEP_H: i32 = 40;
 /// The column the marks of steps sit in.
 const MARK_W: i32 = 24;
+const DOT: i32 = 10;
 
 /// A checkbox at the start of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,9 +105,9 @@ pub(super) enum Block {
     Progress { share: f64, line: String },
     /// The destination picker's device line: "< uma0 >" and its room.
     Device { device: String, muted: bool, room: String },
-    /// One step of a running job: its mark, its label and a muted value at
-    /// the right, such as how much has downloaded.
-    Step { mark: Mark, label: String, right: Option<String> },
+    /// One step of a running job: its mark, its label and a muted line under
+    /// it, such as what the running step is doing or why it failed.
+    Step { mark: Mark, label: String, detail: Option<String> },
     /// Lines of plain text, as [`App::wrap`] breaks them.
     Text { lines: Vec<String> },
     /// Empty space.
@@ -130,7 +131,7 @@ impl Block {
             Block::Hold { .. } => 56,
             Block::Progress { .. } => 6 + 8 + LINE_H + 8,
             Block::Device { .. } => 8 + LINE_H + 8,
-            Block::Step { .. } => STEP_H,
+            Block::Step { detail, .. } => STEP_H + detail.as_ref().map_or(0, |_| SMALL_H + 4),
             Block::Text { lines } => lines.len() as i32 * LINE_H + 8,
             Block::Gap(h) => *h,
             Block::Footer(_) => 1 + FOOTER_H,
@@ -205,7 +206,7 @@ impl App {
                         self.text(x, y, line, META, palette::FG);
                     }
                 }
-                Block::Step { mark, label, right } => self.modal_step(r, x, inner, *mark, label, right.as_deref()),
+                Block::Step { mark, label, detail } => self.modal_step(r, x, inner, *mark, label, detail.as_deref()),
                 Block::Gap(_) => {}
                 Block::Footer(hints) => {
                     self.fill(Rect::new(left, top, width, 1), palette::BORDER);
@@ -237,36 +238,36 @@ impl App {
         lines
     }
 
-    fn modal_step(&mut self, r: Rect, x: i32, inner: i32, mark: Mark, label: &str, right: Option<&str>) {
+    fn modal_step(&mut self, r: Rect, x: i32, inner: i32, mark: Mark, label: &str, detail: Option<&str>) {
         let ink = if mark == Mark::Waiting { palette::FG_MUTED } else { palette::FG };
-        let y = self.baseline(r.y, STEP_H as f32, META);
+        let style = if mark == Mark::Done { META.bold() } else { META };
+        let y = self.baseline(r.y, STEP_H as f32, style);
         match mark {
             Mark::Waiting => {}
             Mark::Running(n) => {
                 self.text(x, y, SPINNER[n as usize % SPINNER.len()], META.bold(), ink);
             }
-            Mark::Done => self.tick_mark(x, r.y + (STEP_H - 12) / 2, ink),
+            Mark::Done => self.dot(x + 2, r.y + (STEP_H - DOT) / 2, ink),
             Mark::Failed => {
                 self.text(x, y, "×", META.bold(), ink);
             }
         }
-        let mut room = inner - MARK_W;
-        if let Some(right) = right {
-            let w = self.width(right, META);
-            self.text(x + inner - w, y, right, META, palette::FG_MUTED);
-            room -= w + 16;
-        }
-        let (l, fitted) = self.fit(label, META, room);
+        let (l, fitted) = self.fit(label, style, inner - MARK_W);
         self.text(x + MARK_W, y, &l, fitted, ink);
+        if let Some(detail) = detail {
+            let (d, fitted) = self.fit(detail, SMALL, inner - MARK_W);
+            let y = self.baseline(r.y + STEP_H - 6, SMALL_H as f32, SMALL);
+            self.text(x + MARK_W, y, &d, fitted, palette::FG_MUTED);
+        }
     }
 
-    /// A 12 px check mark.
-    fn tick_mark(&mut self, x: i32, y: i32, ink: u8) {
-        for i in 0..4 {
-            self.fill(Rect::new(x + i, y + 6 + i, 2, 2), ink);
-        }
-        for i in 0..8 {
-            self.fill(Rect::new(x + 3 + i, y + 9 - i, 2, 2), ink);
+    /// A round dot, `DOT` px across.
+    fn dot(&mut self, x: i32, y: i32, ink: u8) {
+        let r = DOT as f32 / 2.0;
+        for row in 0..DOT {
+            let dy = row as f32 + 0.5 - r;
+            let half = (r * r - dy * dy).sqrt().round() as i32;
+            self.fill(Rect::new(x + DOT / 2 - half, y + row, 2 * half, 1), ink);
         }
     }
 

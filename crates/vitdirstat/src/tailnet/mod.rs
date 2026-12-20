@@ -110,6 +110,8 @@ pub struct InstallStep {
     pub id: String,
     /// `waiting`, `running`, `done` or `failed`.
     pub state: String,
+    /// What the running step is doing now.
+    pub detail: Option<String>,
     pub error: Option<String>,
 }
 
@@ -133,7 +135,7 @@ impl Install {
             state: text(&v["state"])?,
             steps: steps
                 .iter()
-                .filter_map(|s| Some(InstallStep { id: text(&s["id"])?, state: text(&s["state"])?, error: text(&s["error"]) }))
+                .filter_map(|s| Some(InstallStep { id: text(&s["id"])?, state: text(&s["state"])?, detail: text(&s["detail"]), error: text(&s["error"]) }))
                 .collect(),
         })
     }
@@ -141,7 +143,7 @@ impl Install {
     /// Steps 1 to 3 done, waiting for the restart, as a launch after "Later"
     /// finds it once the service has forgotten the run.
     pub fn ready(version: &str) -> Install {
-        let step = |id: &str, state: &str| InstallStep { id: id.into(), state: state.into(), error: None };
+        let step = |id: &str, state: &str| InstallStep { id: id.into(), state: state.into(), detail: None, error: None };
         let steps = vec![step("download", "done"), step("copy", "done"), step("config", "done"), step("restart", "waiting")];
         Install { version: version.into(), state: "ready".into(), steps }
     }
@@ -712,13 +714,13 @@ pub(crate) mod mock {
                     .iter()
                     .enumerate()
                     .map(|(i, id)| {
-                        let (state, error) = match failed {
-                            Some((at, why)) if i == at => ("failed", format!("\"{why}\"")),
-                            _ if i < n => ("done", "null".into()),
-                            _ if i == n && n < 3 => ("running", "null".into()),
-                            _ => ("waiting", "null".into()),
+                        let (state, detail, error) = match failed {
+                            Some((at, why)) if i == at => ("failed", "null".into(), format!("\"{why}\"")),
+                            _ if i < n => ("done", "null".into(), "null".into()),
+                            _ if i == n && n < 3 => ("running", format!("\"Working on {id}\""), "null".into()),
+                            _ => ("waiting", "null".into(), "null".into()),
                         };
-                        format!("{{\"id\":\"{id}\",\"state\":\"{state}\",\"error\":{error}}}")
+                        format!("{{\"id\":\"{id}\",\"state\":\"{state}\",\"detail\":{detail},\"error\":{error}}}")
                     })
                     .collect();
                 let state = if failed.is_some() { "failed" } else if n >= 3 { "ready" } else { "running" };

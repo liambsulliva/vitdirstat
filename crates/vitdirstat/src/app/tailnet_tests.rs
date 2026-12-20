@@ -123,6 +123,13 @@ fn try_again_continues_from_the_step_that_failed() {
     assert_eq!(marks(&r), [Mark::Done, Mark::Done, Mark::Running(r.app.tailnet.spin), Mark::Waiting], "the steps already done stay listed");
 }
 
+/// The muted lines under the steps of the VitaCompanion screen on top.
+fn details(r: &Rig) -> Vec<Option<String>> {
+    let Some(Overlay::Companion(install)) = r.app.tailnet.overlays.last() else { return Vec::new() };
+    let (blocks, _) = companion_screen(0, install);
+    blocks.into_iter().filter_map(|b| if let Block::Step { detail, .. } = b { Some(detail) } else { None }).collect()
+}
+
 /// The marks of the steps screen on top.
 fn marks(r: &Rig) -> Vec<Mark> {
     let Some(Overlay::Setup { stage, steps, .. }) = r.app.tailnet.overlays.last() else { return Vec::new() };
@@ -251,9 +258,10 @@ fn later_keeps_the_restart_and_try_again_starts_over() {
     assert_eq!((r.flow(), r.jobs()), ("none".into(), vec![Job::Leave]), "the step stays on the card");
     let mut failed = Install::ready("1.12");
     failed.state = "failed".into();
-    failed.steps[2] = crate::tailnet::InstallStep { id: "config".into(), state: "failed".into(), error: Some("No taiHEN config.".into()) };
+    failed.steps[2] = crate::tailnet::InstallStep { id: "config".into(), state: "failed".into(), detail: None, error: Some("No taiHEN config.".into()) };
     r.say(Event::Companion(failed));
     assert_eq!(r.flow(), "companion:failed:config");
+    assert_eq!(details(&r), [None, None, Some("No taiHEN config.".into()), None], "the reason sits under its step");
     r.press(Button::Open);
     assert_eq!((r.flow(), r.jobs()), ("companion:running:download".into(), vec![Job::InstallCompanion]));
 }
