@@ -11,20 +11,23 @@
 // setup and the restart need a person at the Vita, so the release gate in
 // docs/tailnet-mcp.md lists them and this file doesn't run them.
 //
-// Usage: node test/e2e_tailnet.mts --only ftp[,share,install] [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
+// Usage: node test/e2e_tailnet.mts --only ftp[,share,install] [--ip TAILNET_IP] [--seed N] [--skip-install] [--vpk PATH] [--out DIR]
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { Fatal, Human, LOADED, LOG, Log, Suite, TITLE, UP, VPK, now, randomSeed, report, runMain, say, sleep, vita } from "./device.mts";
 import { openRow, starts } from "./e2e_ftp.mts";
+import { Ftp, type Route } from "./ftp.mts";
 import { protect, setTrace } from "./traceflag.mts";
 
+const SMALL = "/ux0:/data/VitDirStat/settings.toml";
 const SECTIONS = ["ftp", "share", "install"];
 /** A failure names its reason in the log, so waiting stops there too. */
 const FAILED = /tailnet: .*flow=failed:(\S+)/;
 
 interface Run {
+  ip?: string;
   s: Suite;
   h: Human;
   log: Log;
@@ -42,7 +45,28 @@ const reaches = async ({ s, log }: Run, name: string, want: RegExp, seconds: num
     if (!hit) await sleep(1);
   }
   s.check(name, hit !== undefined && !FAILED.test(hit), hit ?? `no line like ${want.source} in ${seconds} s`);
-  await s.shot(name.replaceAll(/\W+/g, "-"));
+};
+
+/** Signs in over the tailnet with the PIN on screen and reads a small file.
+ * `ip` stands in for the name where this machine can't resolve it. */
+const transfer = async ({ s, ip }: Run) => {
+  const [, name, port] = /^ftp:\/\/([\w.-]+):(\d+)$/.exec(s.state.ftp ?? "") ?? [];
+  const host = ip ?? name;
+  if (!host) return s.fail("the dialog shows an address", `ftp=${s.state.ftp}`);
+  const route: Route = { route: "tailnet", host, ftp: Number(port), socks: null, close: () => {} };
+  try {
+    const ftp = await Ftp.open(route, host, Number(port), 20);
+    try {
+      await ftp.login("anyone", s.state.pin ?? "");
+      const size = await ftp.size(SMALL);
+      const data = await ftp.retr(SMALL);
+      s.check("a file arrives whole over the tailnet", size !== null && size > 0 && data.length === size, `${data.length} of ${size} bytes`);
+    } finally {
+      ftp.close();
+    }
+  } catch (e) {
+    s.fail("a computer signs in over the tailnet", String(e));
+  }
 };
 
 const ftp = async (run: Run) => {
@@ -56,6 +80,7 @@ const ftp = async (run: Run) => {
     tailnet: "Up",
     ftp: v => /^ftp:\/\/[\w.-]+:\d+$/.test(v ?? ""),
   });
+  await transfer(run);
   await s.step("× closes the dialog", () => h.press("cross"), { connect: "none", via: "Tailnet" });
   await openRow(s, h, "Tailnet", "Stop FTP over Tailnet", { connect: "StopConfirm" });
   await s.step("× stops it", () => h.press("cross"), { ftp: "off", toast: starts("FTP stopped") });
@@ -64,6 +89,8 @@ const ftp = async (run: Run) => {
     return;
   }
   await reaches(run, "the service ends once nothing needs it", /tailnet: state=NotRunning/, 120);
+  // a system screenshot beside VitDirStat ends the service, so it waits until here
+  await s.shot("after-the-stop");
 };
 
 /** Opens Settings on the row with `key`. */
@@ -111,6 +138,7 @@ await runMain(async () => {
     options: {
       only: { type: "string", default: "" },
       seed: { type: "string" },
+      ip: { type: "string" },
       "skip-install": { type: "boolean", default: false },
       vpk: { type: "string", default: VPK },
       out: { type: "string", default: join(tmpdir(), "vitdirstat-e2e-tailnet") },
@@ -134,7 +162,7 @@ await runMain(async () => {
   const h = new Human(seed);
   const s = new Suite(h, log, values.out);
   await s.step("△ shows the state", () => h.press("triangle"));
-  const run = { s, h, log };
+  const run = { s, h, log, ip: values.ip };
   if (picked.includes("ftp")) await ftp(run);
   if (picked.includes("share")) await share(run);
   if (picked.includes("install")) await install(run);
