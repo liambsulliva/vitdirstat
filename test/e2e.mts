@@ -76,17 +76,25 @@ async function dataListing() {
   return splitLines(out).filter(l => l.trim() && !l.startsWith("vita:"));
 }
 
+/** settings.toml without the list sort, which L and R save as they change it. */
+async function settingsButSort(log: Log) {
+  const local = join(log.dir, "settings.toml");
+  await vita(["get", "ux0:data/VitDirStat/settings.toml", local]);
+  return splitLines(readFileSync(local, "utf8")).filter(l => !l.startsWith("list_sort")).join("\n");
+}
+
 const halfWritten = (l: string) => /\.(tmp|bak)$/.test(l.trimEnd());
 
 /** Hundreds of presses from a seed: human-paced runs, fast bursts that land
  * several inputs in one frame, and two senders at once so commands overlap.
  * No input may be lost or doubled, the app must keep answering, and nothing
  * may be left half-written. */
-async function spamSection(s: Suite, h: Human, log: Log, seed: number) {
+export async function spamSection(s: Suite, h: Human, log: Log, seed: number) {
   say("input spam");
   const rng = new Rng(seed ^ 0x5eed);
   const buttons = ["up", "down", "left", "right", "cross", "circle", "triangle", "square", "select", "start", "l", "r"];
   const before = await dataListing();
+  const settingsBefore = await settingsButSort(log);
 
   const burst = (seq: string[], hold: number, gap: number) =>
     vita(["cmd", seq.map(b => `press ${b};wait ${hold}ms;release ${b};wait ${gap}ms`).join(";")]);
@@ -151,12 +159,17 @@ async function spamSection(s: Suite, h: Human, log: Log, seed: number) {
   const leftovers = (await dataListing()).filter(halfWritten);
   s.check("no half-written files are left", !leftovers.length, leftovers.join("; "));
   const added = (await dataListing()).filter(
-    l => !before.includes(l) && !/(log(\.1)?\.txt|\.md|\.csv|cache-\w+\.bin)$/.test(l.trimEnd()),
+    l => !before.includes(l) && !/(log(\.1)?\.txt|\.md|\.csv|cache-\w+\.bin|settings\.toml)$/.test(l.trimEnd()),
   );
   s.check("spam created nothing unexpected", !added.length, added.join("; "));
+  const settingsAfter = await settingsButSort(log);
+  s.check("spam changed no setting but the list sort", settingsAfter === settingsBefore, settingsAfter);
   await relaunch(h, log);
   lines = await log.lines();
   s.check("every cache still loads after the spam", !lines.some(l => l.includes("ignoring")), "a cache was ignored");
+  await s.step("△ opens Largest", () => h.press("triangle"), { mode: "Largest" });
+  for (let i = 0; i < 3 && s.state.sort !== "size"; i++) await s.step("L steps the sort back to size", () => h.press("l"), { mode: "Largest" });
+  await s.step("△ △ goes back to the map", () => h.press("triangle", "triangle"), { mode: "Map", sort: "size" });
 }
 
 /** Kills the app at a random moment while an export writes its 15 MB report,
