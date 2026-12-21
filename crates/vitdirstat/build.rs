@@ -10,7 +10,7 @@ fn main() {
         println!("cargo::rustc-link-arg=-Wl,--defsym,__sce_headroom=0x1000");
         let sdk = std::env::var("VITASDK").expect("VITASDK must point to VitaSDK");
         println!("cargo::rustc-link-search=native={sdk}/arm-vita-eabi/lib");
-        // vitasdk-sys has no taiHEN feature; starting Tailvita-MCP loads its
+        // vitasdk-sys has no taiHEN feature; starting Tailvita MCP loads its
         // SceShell module through taiHEN's user library, and USB mode its
         // kernel module.
         println!("cargo::rustc-link-lib=static=taihen_stub");

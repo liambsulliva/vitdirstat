@@ -1,4 +1,4 @@
-//! The Vita side of Tailvita-MCP: what only the Vita can do for the jobs in
+//! The Vita side of Tailvita MCP: what only the Vita can do for the jobs in
 //! [`crate::tailnet::flow`], and the frontend's part of its screens.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};

@@ -21,11 +21,11 @@ export const SETUP_FAILED: Record<
 	Exclude<SetupFailure, 'none'>,
 	{ title: string; reason: string }
 > = {
-	download: { title: "Tailvita-MCP didn't download", reason: "GitHub didn't answer." },
-	hash: { title: "Tailvita-MCP didn't download", reason: 'The file arrived damaged.' },
+	download: { title: "Tailvita MCP didn't download", reason: "GitHub didn't answer." },
+	hash: { title: "Tailvita MCP didn't download", reason: 'The file arrived damaged.' },
 	install: {
-		title: "Tailvita-MCP didn't install",
+		title: "Tailvita MCP didn't install",
 		reason: 'The promoter refused it with error 0x80870004.'
 	},
-	start: { title: "Tailvita-MCP didn't start", reason: 'Restart the Vita, then try again.' }
+	start: { title: "Tailvita MCP didn't start", reason: 'Restart the Vita, then try again.' }
 };

@@ -1,6 +1,6 @@
 //! The Vita side of the Connect group: the network library, Wi-Fi state,
 //! the FTP server's file access and its start and stop, and the state of
-//! Tailvita-MCP, which a background thread checks every few seconds.
+//! Tailvita MCP, which a background thread checks every few seconds.
 
 use std::ffi::CStr;
 use std::io::{self, Read, Write};

@@ -116,7 +116,7 @@ fn cancel_stops_the_job_and_its_late_events() {
 #[test]
 fn try_again_continues_from_the_step_that_failed() {
     let mut r = rig(None);
-    let failed = || Event::Failed { title: "Tailvita-MCP didn't start", reason: "Restart the Vita, then try again.".into() };
+    let failed = || Event::Failed { title: "Tailvita MCP didn't start", reason: "Restart the Vita, then try again.".into() };
     install(&mut r.app, Goal::Settings, release("1.0.0"));
     let first = r.jobs();
     r.say(failed()).press(Button::Open);
@@ -192,7 +192,7 @@ fn a_newer_tailnet_mcp_only_offers_remove() {
     r.press(Button::Back);
     assert_eq!(r.flow(), "busy");
     r.say(Event::Removed);
-    assert_eq!((r.flow(), r.app.toast.as_deref()), ("none".into(), Some("Tailvita-MCP removed.")));
+    assert_eq!((r.flow(), r.app.toast.as_deref()), ("none".into(), Some("Tailvita MCP removed.")));
 }
 
 #[test]

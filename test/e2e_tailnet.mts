@@ -1,11 +1,11 @@
-// End-to-end tests of the Tailvita-MCP add-on on a real PS Vita that is
+// End-to-end tests of the Tailvita MCP add-on on a real PS Vita that is
 // already signed in to Tailscale. Ask Liam before each run: these tests
 // start the service in SceShell, and `install` removes and installs an app.
 //
 //   ftp      starts the service without its bubble, runs FTP over Tailnet,
 //            and checks that the service ends by itself afterwards
 //   share    turns VitaCompanion sharing on and off again
-//   install  removes Tailvita-MCP and installs the newest release
+//   install  removes Tailvita MCP and installs the newest release
 //
 // The service must be stopped when `ftp` begins. Signing in, VitaCompanion
 // setup and the restart need a person at the Vita, so the release gate in
@@ -123,7 +123,7 @@ const install = async (run: Run) => {
   }
   await s.step("× asks", () => h.press("cross"), { flow: "ask:remove" });
   await s.step("× removes", () => h.press("cross"), {});
-  await reaches(run, "Tailvita-MCP is gone", /state=absent flow=none/, 60);
+  await reaches(run, "Tailvita MCP is gone", /state=absent flow=none/, 60);
   const left = await vita(["ls", "ux0:app/TVIT00013"], false);
   s.check("its app folder is gone", !left.includes("eboot.bin"), left);
   await s.step("× sets it up", () => h.press("cross"), { flow: v => v === "looking" || starts("confirm:")(v) });

@@ -10,9 +10,9 @@
 	const rows = $derived(app.tailnetActions());
 </script>
 
-<Panel label="Tailvita-MCP" width={520}>
+<Panel label="Tailvita MCP" width={520}>
 	<div class="flex flex-col gap-0.5 px-6 py-4">
-		<h2 class="text-heading font-bold tracking-[-0.02em]">Tailvita-MCP {app.daemonVersion}</h2>
+		<h2 class="text-heading font-bold tracking-[-0.02em]">Tailvita MCP {app.daemonVersion}</h2>
 		{#if app.sim.tailnet === 'running'}
 			<p class="text-meta text-muted">vita.tailnet-name.ts.net</p>
 		{/if}

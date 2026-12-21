@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 vitdirstat-core = { path = "../vitdirstat-core" }
-# Tailvita-MCP's releases from GitHub, its local API, and the QR codes.
+# Tailvita MCP's releases from GitHub, its local API, and the QR codes.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 ring = "0.17.14"

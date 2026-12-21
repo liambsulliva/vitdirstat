@@ -1,4 +1,4 @@
-//! The Tailvita-MCP screens, as the mockup's `TailnetSetup.svelte`,
+//! The Tailvita MCP screens, as the mockup's `TailnetSetup.svelte`,
 //! `TailnetManage.svelte`, `Ask.svelte` and `LinkCode.svelte` draw them,
 //! and the two Settings rows that open them. The app only asks: the jobs in
 //! [`crate::tailnet::flow`] do the work and answer with events.
@@ -73,9 +73,9 @@ enum Step {
 impl Step {
     fn label(&self) -> String {
         match self {
-            Step::Download(version) => format!("Download Tailvita-MCP {version}"),
-            Step::Install => "Install Tailvita-MCP".into(),
-            Step::Start => "Start Tailvita-MCP".into(),
+            Step::Download(version) => format!("Download Tailvita MCP {version}"),
+            Step::Install => "Install Tailvita MCP".into(),
+            Step::Start => "Start Tailvita MCP".into(),
             Step::Connect => "Connect to Tailscale".into(),
         }
     }
@@ -233,7 +233,7 @@ const fn action_row(key: &'static str, label: &'static str) -> Row {
 }
 
 pub fn register(settings: &mut Settings) {
-    settings.register(action_row(MCP_KEY, "Tailvita-MCP"));
+    settings.register(action_row(MCP_KEY, "Tailvita MCP"));
     settings.register(action_row(COMPANION_KEY, "VitaCompanion over Tailnet"));
 }
 
@@ -328,7 +328,7 @@ fn begin_steps(app: &mut App, goal: Goal, job: Job, steps: Vec<Step>) {
     };
     app.tailnet.overlays.push(match job {
         Job::SignOut => Overlay::Busy("Signing out…"),
-        Job::Remove => Overlay::Busy("Removing Tailvita-MCP…"),
+        Job::Remove => Overlay::Busy("Removing Tailvita MCP…"),
         _ => Overlay::Setup { stage, goal, retry: job.clone(), steps },
     });
     run(app, job);
@@ -428,7 +428,7 @@ impl App {
             Event::Ready => self.tailnet_ready(),
             Event::Updated => {
                 end_progress(self);
-                self.say("Tailvita-MCP is up to date.");
+                self.say("Tailvita MCP is up to date.");
             }
             Event::Shared(on) => {
                 self.tailnet.seen.shared = on;
@@ -463,7 +463,7 @@ impl App {
             Event::Removed => {
                 self.tailnet.overlays.clear();
                 (self.tailnet.latest, self.tailnet.skipped) = (None, None);
-                self.say("Tailvita-MCP removed.");
+                self.say("Tailvita MCP removed.");
             }
             Event::Say(line) => {
                 end_progress(self);
@@ -656,7 +656,7 @@ fn install_companion(app: &mut App) {
     run(app, Job::InstallCompanion);
 }
 
-/// × on a row of the Tailvita-MCP menu.
+/// × on a row of the Tailvita MCP menu.
 fn pick(app: &mut App, index: usize) {
     let (pick, _) = app.tailnet.picks().swap_remove(index);
     if pick == Pick::Remove {
@@ -720,17 +720,17 @@ pub(super) fn draw(app: &mut App) {
         Overlay::Ask(Ask::Install) => warning(app),
         Overlay::Setup { stage, steps, .. } if step_at(&stage, &steps).is_some() => steps_screen(app.tailnet.spin, &stage, &steps),
         Overlay::Setup { stage, .. } => match stage {
-            Stage::Looking => (vec![heading("Looking for Tailvita-MCP…", None)], cancel),
+            Stage::Looking => (vec![heading("Looking for Tailvita MCP…", None)], cancel),
             Stage::Confirm(r) => (
                 vec![
-                    heading(&format!("{verb} Tailvita-MCP?"), None),
+                    heading(&format!("{verb} Tailvita MCP?"), None),
                     info("Version", format!("{}, experimental", r.version)),
                     info("Download", format::size(r.size)),
                     Block::Gap(16),
                 ],
                 vec![("×", verb), ("○", "Cancel")],
             ),
-            Stage::Installing => (vec![heading("Installing Tailvita-MCP…", None)], Vec::new()),
+            Stage::Installing => (vec![heading("Installing Tailvita MCP…", None)], Vec::new()),
             Stage::Downloading(..) | Stage::Starting | Stage::Connecting | Stage::SignIn(_) => {
                 (vec![heading("Connecting to Tailscale…", None)], cancel)
             }
@@ -753,15 +753,15 @@ pub(super) fn draw(app: &mut App) {
                     "Restart",
                     "Cancel",
                 ),
-                Ask::Update(r) => ("New version available, update?", Some(format!("Tailvita-MCP {}", r.version)), "Update", "Not now"),
+                Ask::Update(r) => ("New version available, update?", Some(format!("Tailvita MCP {}", r.version)), "Update", "Not now"),
                 Ask::SignOut => ("Sign out of Tailscale?", None, "Sign out", "Cancel"),
-                Ask::Remove => ("Remove Tailvita-MCP?", None, "Remove", "Cancel"),
+                Ask::Remove => ("Remove Tailvita MCP?", None, "Remove", "Cancel"),
             };
             (vec![heading(title, note)], vec![("×", yes), ("○", no)])
         }
         Overlay::Manage { index } => {
             let version = app.tailnet.seen.installed.as_ref().and_then(|i| i.version()).unwrap_or_default();
-            let title = format!("Tailvita-MCP {version}");
+            let title = format!("Tailvita MCP {version}");
             let name = app.tailnet.seen.name.clone().filter(|_| app.tailnet.seen.is_up());
             let mut blocks = vec![heading(title.trim_end(), name)];
             let rows = app.tailnet.picks();
@@ -798,9 +798,9 @@ fn step_list(title: &str, steps: Vec<Block>) -> Vec<Block> {
 fn steps_screen(spin: u8, stage: &Stage, steps: &[Step]) -> (Vec<Block>, Hints) {
     let at = step_at(stage, steps).unwrap_or(0);
     let title = match steps.first() {
-        Some(Step::Download(_)) if steps.len() > 2 => "Setting up Tailvita-MCP",
-        Some(Step::Download(_)) => "Updating Tailvita-MCP",
-        _ => "Starting Tailvita-MCP",
+        Some(Step::Download(_)) if steps.len() > 2 => "Setting up Tailvita MCP",
+        Some(Step::Download(_)) => "Updating Tailvita MCP",
+        _ => "Starting Tailvita MCP",
     };
     let is_failed = matches!(stage, Stage::Failed { .. });
     let rows = steps.iter().enumerate().map(|(i, step)| {

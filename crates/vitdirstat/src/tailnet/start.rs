@@ -1,4 +1,4 @@
-//! Starts Tailvita-MCP's service without opening its bubble, by the numbered
+//! Starts Tailvita MCP's service without opening its bubble, by the numbered
 //! steps in tailvita-mcp's `tailnet/API.md`. The file names and their order
 //! are part of API version 2.
 
@@ -26,7 +26,7 @@ pub struct Starter<'a> {
     pub client: &'a Client,
     /// `ux0:data/tailnet-listener`.
     pub dir: &'a str,
-    /// Tailvita-MCP's app folder, which holds the module.
+    /// Tailvita MCP's app folder, which holds the module.
     pub app_dir: &'a str,
     /// Loads the module at a path into SceShell.
     pub load: &'a dyn Fn(&str),

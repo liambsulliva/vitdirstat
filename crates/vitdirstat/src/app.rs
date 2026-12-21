@@ -269,7 +269,7 @@ pub struct App {
     pub viewers: viewer::Viewers,
     /// FTP.
     pub connect: connect::Connect,
-    /// Tailvita-MCP: its state and its screens.
+    /// Tailvita MCP: its state and its screens.
     pub tailnet: tailnet::Tailnet,
     /// The settings and their screen; derefs to [`crate::settings::Settings`].
     pub settings: settings::Screen,
