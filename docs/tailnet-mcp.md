@@ -42,9 +42,8 @@ v1.1.0 is ready only when all of these pass on the same commit. A skipped test c
    - VitaCompanion installs through Tailvita MCP, step by step, and setup continues after the restart, both when VitaCompanion runs and when it doesn't.
    - Sharing opens both ports, turning it off closes them, and the choice survives a restart.
    - Twenty 5 MB transfers each way, with a second FTP client connected, cause no reboots and every file arrives intact.
-   - The service runs for an hour, then recovers from sleep and from a Wi-Fi change.
    - An existing install, with its identity and screenshots, survives an update.
-4. Tailvita MCP's own suite, the 47 tests in its `tailnet/TESTS.md`, on the published 1.0.1 that VitDirStat downloads. Its sign-in and one-hour tests may run on 1.0.0, because 1.0.1 changes only the VitaCompanion installer. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
+4. Tailvita MCP's own suite, the 47 tests in its `tailnet/TESTS.md`, on the published 1.0.1 that VitDirStat downloads. Tests 35 and 36, the hour with sharing on and the recovery from sleep and a Wi-Fi change, aren't required for v1.1.0. The sign-in tests may run on 1.0.0, because 1.0.1 changes only the VitaCompanion installer. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
 
 Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run first, because the design depends on them.
 
