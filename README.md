@@ -12,6 +12,8 @@ A disk usage analyzer for the PS Vita that draws your storage as a block treemap
 - Sorts files into Games, Apps, Media, Saves, System, Cruft and Other with ordered rules.
 - Groups each game or app with its updates, DLC, mods, data and saves in a Library tab.
 - Lists the biggest files and folders in a Largest view, and the ones you mark with □ in a Marked view.
+- Sorts those lists by size, name or date modified, in either order.
+- Scrubs through a list or the map while you hold a direction, and pages through lists with ← and →.
 - Greys out every other type when you tap one in the legend.
 - Opens the last scan straight away and rescans when you ask.
 - Exports a report of every device to `ux0:data/VitDirStat/reports/` as Markdown and CSV.
@@ -20,12 +22,10 @@ A disk usage analyzer for the PS Vita that draws your storage as a block treemap
 - Shows text, images and `param.sfo` details, plays audio and lets you inspect files in hex.
 - Extracts ZIP, 7z, RAR and tar archives.
 - Installs apps from VPKs and unpacked folders. You can choose which files to keep when you uninstall an app.
-- Runs an FTP server over Wi-Fi.
+- Runs an FTP server over Wi-Fi, or over your tailnet with [Tailnet MCP](https://github.com/liambsulliva/tailvita-mcp), which VitDirStat can install for you.
 
 ## Roadmap
 
-- v1.1.0 will set up Tailnet MCP from the app, so you can reach the FTP server over your tailnet. It's built and waiting for its [tests on the Vita](docs/tailnet-mcp.md#release-gate).
-- v1.1.0 will also let you hold a direction to scrub a list or the map, page through lists with ← and →, and sort lists by name, date modified or size. Lists stay open when you open a folder from them.
 - USB mode will let a computer mount the Vita as a drive. For now, "Start USB mode" is greyed out.
 - A text editor will let you change text files on the Vita. For now, the text viewer only reads them.
 
