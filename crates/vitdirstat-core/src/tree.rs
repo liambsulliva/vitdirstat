@@ -32,7 +32,7 @@ pub mod flags {
     pub const SCANNED: u8 = 1 << 1;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
     /// Logical bytes of this file, or of everything below this directory.
     pub size: u64,
@@ -49,6 +49,10 @@ pub struct Node {
     pub flags: u8,
     /// Category and subtype packed by [`crate::rules::Classification::pack`].
     pub class: u8,
+    /// When the entry was last modified, in seconds since the Unix epoch
+    /// (UTC), or 0 if unknown. It fits in the padding, so a node stays 48
+    /// bytes.
+    pub mtime: u32,
 }
 
 impl Node {
@@ -78,8 +82,15 @@ impl Tree {
     /// counts logical bytes.
     pub fn new(root_name: &str, cluster: u64) -> Tree {
         let mut tree = Tree { nodes: Vec::new(), names: String::new(), cluster, unscanned: NO_NODE };
-        tree.push(NO_NODE, root_name, NodeKind::Dir, 0);
+        tree.restart(root_name);
         tree
+    }
+
+    pub fn restart(&mut self, root_name: &str) {
+        self.nodes.clear();
+        self.names.clear();
+        self.unscanned = NO_NODE;
+        self.push(NO_NODE, root_name, NodeKind::Dir, 0);
     }
 
     pub fn root(&self) -> NodeId {
@@ -192,8 +203,13 @@ impl Tree {
     /// Relinks every sibling list largest first, by `metric`. Ties keep
     /// name order so two scans of one card lay out the same.
     pub fn sort_children(&mut self, metric: Metric) {
+        self.sort_children_batch(metric, 0, usize::MAX);
+    }
+
+    //* finish each sibling list before handing the tree back to the UI
+    pub fn sort_children_batch(&mut self, metric: Metric, start: usize, mut budget: usize) -> usize {
         let mut kids = Vec::new();
-        for id in 0..self.nodes.len() {
+        for id in start..self.nodes.len() {
             if self.nodes[id].first_child == NO_NODE {
                 continue;
             }
@@ -208,7 +224,12 @@ impl Tree {
                 self.nodes[pair[0] as usize].next_sibling = pair[1];
             }
             self.nodes[*kids.last().unwrap() as usize].next_sibling = NO_NODE;
+            if kids.len() >= budget {
+                return id + 1;
+            }
+            budget -= kids.len();
         }
+        self.nodes.len()
     }
 
     /// The node at `path`, such as `ux0:data/gamex`, when the tree has
@@ -240,8 +261,8 @@ impl Tree {
         let mut new_of_sub = vec![NO_NODE; sub.nodes.len()];
         {
             let (src, dst) = (&self.nodes[0], &mut out.nodes[0]);
-            (dst.size, dst.allocated, dst.files, dst.flags, dst.class, dst.kind) =
-                (src.size, src.allocated, src.files, src.flags, src.class, src.kind);
+            (dst.size, dst.allocated, dst.files, dst.flags, dst.class, dst.kind, dst.mtime) =
+                (src.size, src.allocated, src.files, src.flags, src.class, src.kind, src.mtime);
         }
         map[0] = 0;
         // (from `sub`, source id, new parent). Children go on the stack in
@@ -263,7 +284,7 @@ impl Tree {
             let new = out.push(parent, tree.name(id), n.kind, n.flags);
             {
                 let o = &mut out.nodes[new as usize];
-                (o.size, o.allocated, o.files, o.class) = (n.size, n.allocated, n.files, n.class);
+                (o.size, o.allocated, o.files, o.class, o.mtime) = (n.size, n.allocated, n.files, n.class, n.mtime);
             }
             if from_sub {
                 new_of_sub[id as usize] = new;
@@ -340,7 +361,7 @@ impl Tree {
                     first_child: shift(n.first_child),
                     next_sibling: shift(n.next_sibling),
                     name_offset: n.name_offset + names,
-                    ..n.clone()
+                    ..*n
                 });
             }
             let root = &mut all.nodes[offset as usize];
@@ -376,7 +397,7 @@ impl Tree {
             let name = if parent == NO_NODE { self.path(old) } else { self.name(old).to_string() };
             let new = out.push(parent, &name, n.kind, n.flags);
             let copy = &mut out.nodes[new as usize];
-            (copy.size, copy.allocated, copy.files, copy.class) = (n.size, n.allocated, n.files, n.class);
+            (copy.size, copy.allocated, copy.files, copy.class, copy.mtime) = (n.size, n.allocated, n.files, n.class, n.mtime);
             let start = stack.len();
             stack.extend(self.children(old).map(|c| (c, new)));
             stack[start..].reverse();
@@ -424,6 +445,7 @@ impl Tree {
             kind,
             flags,
             class: 0,
+            mtime: 0,
         });
         id
     }
@@ -483,6 +505,32 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     #[test]
+    fn a_node_stays_48_bytes() {
+        assert_eq!(std::mem::size_of::<Node>(), 48);
+    }
+
+    #[test]
+    fn copies_keep_modified_times() {
+        let mut t = Tree::new("ux0:", 0);
+        let data = t.add_dir(t.root(), "data");
+        let kept = t.add_file(t.root(), "kept.txt", 1);
+        let old = t.add_file(data, "old.txt", 1);
+        t.node_mut(data).mtime = 10;
+        t.node_mut(kept).mtime = 20;
+        t.node_mut(old).mtime = 30;
+        let mut sub = Tree::new("ux0:data", 0);
+        let new = sub.add_file(sub.root(), "new.txt", 2);
+        sub.node_mut(new).mtime = 40;
+        let (g, _) = t.graft(data, &sub);
+        let time = |tree: &Tree, path: &str| tree.node(tree.find(path).unwrap()).mtime;
+        assert_eq!((time(&g, "ux0:data"), time(&g, "ux0:kept.txt"), time(&g, "ux0:data/new.txt")), (10, 20, 40));
+        let s = t.subtree(data);
+        assert_eq!((s.node(s.root()).mtime, time(&s, "ux0:data/old.txt")), (10, 30));
+        let (all, offsets) = Tree::combine(&[&t]);
+        assert_eq!(all.node(offsets[0] + old).mtime, 30);
+    }
+
+    #[test]
     fn totals_roll_up_to_every_ancestor() {
         let mut t = Tree::new("ux0:", 0);
         let data = t.add_dir(t.root(), "data");
@@ -528,6 +576,50 @@ mod tests {
         t.sort_children(Metric::Logical);
         let names: Vec<_> = t.children(t.root()).map(|c| t.name(c)).collect();
         assert_eq!(names, ["a", "c", "d", "b"]);
+    }
+
+    #[test]
+    fn a_rescan_reuses_memory_and_starts_with_an_empty_root() {
+        let mut tree = Tree::new("ux0:", 32768);
+        let dir = tree.add_dir(0, "folder");
+        tree.add_file(dir, "large", 3 << 30);
+        tree.set_unscanned(100);
+        tree.node_mut(0).flags = flags::UNREADABLE;
+        let space = (tree.nodes.capacity(), tree.names.capacity());
+        tree.restart("ux0:");
+        assert_eq!(tree, Tree::new("ux0:", 32768));
+        assert_eq!((tree.nodes.capacity(), tree.names.capacity()), space);
+        tree.set_unscanned(10);
+        tree.add_file(0, "next", 1);
+        assert_eq!(tree.scanned(Metric::Allocated), 32768);
+    }
+
+    #[test]
+    fn sorting_in_batches_keeps_whole_sibling_lists() {
+        let mut tree = Tree::new("ux0:", 4096);
+        for i in 0..16 {
+            let dir = tree.add_dir(0, &format!("d{i}"));
+            for j in 0..i * 3 {
+                tree.add_file(dir, &format!("file{j}"), (j * 1234) % 7301);
+            }
+        }
+        for metric in [Metric::Allocated, Metric::Logical] {
+            let mut sorted = tree.clone();
+            sorted.sort_children(metric);
+            for budget in [0, 1, 11, 32, 240, 2048] {
+                let mut partial = tree.clone();
+                let mut next = 0;
+                while next < tree.len() {
+                    let end = partial.sort_children_batch(metric, next, budget);
+                    assert!(end > next);
+                    for id in next..end {
+                        assert!(partial.children(id as NodeId).eq(sorted.children(id as NodeId)));
+                    }
+                    next = end;
+                }
+                assert_eq!(partial, sorted);
+            }
+        }
     }
 
     #[test]

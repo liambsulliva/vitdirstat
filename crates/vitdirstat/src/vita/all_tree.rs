@@ -5,7 +5,7 @@
 //! if the devices haven't changed since.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use vitdirstat_core::layout::Classes;
@@ -14,17 +14,16 @@ use vitdirstat_core::{Metric, Tree};
 use super::{Combined, Device, lock};
 use crate::log::log;
 
-/// What a tree looked like when the build copied it: its size and totals.
-type Shape = Vec<(usize, u64, u64)>;
-
-fn shape(trees: &[&Tree]) -> Shape {
-    trees.iter().map(|t| (t.len(), t.node(t.root()).size, t.node(t.root()).allocated)).collect()
-}
-
 pub struct Ready {
     pub combined: Combined,
     pub classes: Classes,
-    shape: Shape,
+    sources: Vec<Weak<Tree>>,
+}
+
+impl Ready {
+    fn matches(&self, trees: &[&Tree]) -> bool {
+        self.sources.len() == trees.len() && self.sources.iter().zip(trees).all(|(old, &tree)| std::ptr::eq(old.as_ptr(), tree))
+    }
 }
 
 #[derive(Default)]
@@ -40,29 +39,26 @@ impl AllTree {
         if devices.len() < 2 || self.building.load(Ordering::Acquire) {
             return;
         }
-        let current = {
+        let trees: Vec<Arc<Tree>> = {
             let scans: Vec<_> = devices.iter().map(|d| lock(&d.scan)).collect();
             if scans.iter().any(|s| !s.done) {
                 return;
             }
-            shape(&scans.iter().map(|s| &s.tree).collect::<Vec<_>>())
+            let refs: Vec<_> = scans.iter().map(|s| s.tree.as_ref()).collect();
+            if lock(&self.ready).as_ref().is_some_and(|r| r.matches(&refs)) {
+                return;
+            }
+            scans.iter().map(|s| Arc::clone(&s.tree)).collect()
         };
-        if lock(&self.ready).as_ref().is_some_and(|r| r.shape == current) {
-            return;
-        }
         self.building.store(true, Ordering::Release);
         let (ready, building) = (Arc::clone(&self.ready), Arc::clone(&self.building));
-        let devices: Vec<Arc<Device>> = devices.to_vec();
         let spawned = thread::Builder::new().name("all-tree".into()).stack_size(super::SCAN_STACK).spawn(move || {
             super::below_the_frame();
             let started = std::time::Instant::now();
-            // One device at a time, so the frame never waits on more than
-            // one copy.
-            let trees: Vec<Tree> = devices.iter().map(|d| lock(&d.scan).tree.clone()).collect();
-            let refs: Vec<&Tree> = trees.iter().collect();
+            let refs: Vec<_> = trees.iter().map(AsRef::as_ref).collect();
             let (tree, offsets) = Tree::combine(&refs);
             let classes = Classes::new(&tree, Metric::Allocated);
-            let built = Ready { combined: Combined { tree, offsets }, classes, shape: shape(&refs) };
+            let built = Ready { combined: Combined { tree, offsets }, classes, sources: trees.iter().map(Arc::downgrade).collect() };
             log!("built the All tree ahead in {} ms", started.elapsed().as_millis());
             *lock(&ready) = Some(built);
             building.store(false, Ordering::Release);
@@ -73,10 +69,10 @@ impl AllTree {
         }
     }
 
-    /// The prebuilt tree, if it matches `trees` as they are now.
+    //* two scans with the same totals can have different files or owners
     pub fn take(&self, trees: &[&Tree]) -> Option<Ready> {
         let mut slot = lock(&self.ready);
-        if slot.as_ref().is_some_and(|r| r.shape == shape(trees)) { slot.take() } else { None }
+        if slot.as_ref().is_some_and(|r| r.matches(trees)) { slot.take() } else { None }
     }
 
     /// Classes changed without the trees' sizes changing, such as after

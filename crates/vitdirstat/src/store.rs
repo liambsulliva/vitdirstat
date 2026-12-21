@@ -133,17 +133,19 @@ pub fn recover(fs: &mut dyn Fs, path: &str) {
 /// cleared, so the next write starts clean. `None` when no version is
 /// valid.
 pub fn read(fs: &mut dyn Fs, path: &str, valid: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    read_decoded(fs, path, |bytes| valid(&bytes).then_some(bytes))
+}
+
+pub fn read_decoded<T>(fs: &mut dyn Fs, path: &str, mut decode: impl FnMut(Vec<u8>) -> Option<T>) -> Option<T> {
     let (tmp, bak) = (tmp(path), bak(path));
     for name in [path, tmp.as_str(), bak.as_str()] {
         let Ok(bytes) = fs.read(name) else { continue };
-        if !valid(&bytes) {
-            continue;
-        }
+        let Some(decoded) = decode(bytes) else { continue };
         if name != path {
             let _ = fs.remove(path);
             if fs.rename(name, path).is_err() {
                 // Still usable this time; the next write repairs the names.
-                return Some(bytes);
+                return Some(decoded);
             }
         }
         for leftover in [&tmp, &bak] {
@@ -151,7 +153,7 @@ pub fn read(fs: &mut dyn Fs, path: &str, valid: &dyn Fn(&[u8]) -> bool) -> Optio
                 let _ = fs.remove(leftover);
             }
         }
-        return Some(bytes);
+        return Some(decoded);
     }
     None
 }
@@ -253,6 +255,34 @@ mod tests {
     }
 
     const PATH: &str = "ux0:data/VitDirStat/cache-ux0.bin";
+
+    #[test]
+    fn recovery_returns_the_tree_it_checked() {
+        use vitdirstat_core::{Tree, snapshot};
+
+        let mut tree = Tree::new("ux0:", 32768);
+        tree.add_file(0, "large", 3 << 30);
+        let meta = snapshot::Meta { scanned_at: 123, ..Default::default() };
+        let bytes = snapshot::encode(&tree, &meta);
+        for repairs in 0..=2 {
+            let mut card = Card::default();
+            let names = [PATH.to_string(), tmp(PATH), bak(PATH)];
+            for name in &names[..repairs] {
+                card.files.insert(name.clone(), bytes[..bytes.len() / 2].to_vec());
+            }
+            card.files.insert(names[repairs].clone(), bytes.clone());
+            let mut calls = 0;
+            let (restored, stamp) = read_decoded(&mut card, PATH, |b| {
+                calls += 1;
+                snapshot::decode(&b).ok()
+            }).unwrap();
+            assert_eq!(calls, repairs + 1);
+            assert_eq!(restored, tree);
+            assert_eq!(stamp, meta);
+            assert_eq!(card.files.len(), 1);
+            assert_eq!(card.files[PATH], bytes);
+        }
+    }
 
     /// Cuts the power after every possible number of operations in a write
     /// over an existing version, with and without a torn last write, and

@@ -17,6 +17,7 @@ mod modal;
 use menu::{MenuItem, ROW_H as MENU_ROW_H};
 mod ops;
 mod ops_draw;
+pub mod sort;
 pub mod ops_settings;
 #[cfg(test)]
 mod ops_tests;
@@ -137,7 +138,7 @@ pub enum Mode {
     Map,
     /// The biggest files and folders below the open folder.
     Largest,
-    /// Everything marked for deletion, biggest first.
+    /// Everything marked for deletion.
     Marked,
 }
 
@@ -204,7 +205,7 @@ pub struct App {
     font: Box<dyn Font>,
     rules: Rules,
     pub mode: Mode,
-    /// The Largest list, biggest first, its selected row and its first
+    /// The Largest or Marked list in its sort order, its selected row and its first
     /// visible row.
     rows: Vec<NodeId>,
     row: usize,
@@ -214,6 +215,8 @@ pub struct App {
     tabs: Vec<String>,
     tab: usize,
     tab_rects: Vec<Rect>,
+    /// Where the list's header drew its sort, for a tap to reverse it.
+    sort_rect: Option<Rect>,
     /// A short message over the bottom of the map, such as where a report
     /// was saved.
     pub toast: Option<String>,
@@ -256,7 +259,7 @@ pub struct App {
     /// so switching device tabs or going back up is quick.
     class_cache: Vec<(u64, Classes)>,
     layout_cache: Vec<((u64, NodeId), Layout)>,
-    rows_key: Option<(u64, NodeId, Mode, usize)>,
+    rows_key: Option<(u64, NodeId, Mode, usize, sort::Sort)>,
     /// Time spent in text drawing and in rule lookups since the last
     /// compose began, for the stage timings.
     text_ms: f64,
@@ -276,6 +279,7 @@ impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
         let mut settings = settings::Screen::default();
         connect::register(&mut settings);
+        sort::register(&mut settings);
         tailnet::register(&mut settings);
         usb_ui::register(&mut settings);
         ops::register(&mut settings);
@@ -300,6 +304,7 @@ impl App {
             tabs: vec![display_name(tree, tree.root())],
             tab: 0,
             tab_rects: Vec::new(),
+            sort_rect: None,
             toast: None,
             highlight: None,
             focus: Focus::Main,
@@ -316,7 +321,7 @@ impl App {
             timings: Vec::new(),
             recomputed: Recomputed::default(),
             held_len: 0,
-            classes: Classes::new(&Tree::new("", 0), Metric::Allocated),
+            classes: Classes::default(),
             tree_key: None,
             layout_key: None,
             class_cache: Vec::new(),
@@ -436,7 +441,9 @@ impl App {
     /// Colour classes worked out off the frame for `tree`, such as the
     /// All tab's, so laying it out doesn't work them out again.
     pub fn prime_classes(&mut self, tree: &Tree, classes: Classes) {
-        remember(&mut self.class_cache, tree_key(tree), classes);
+        if self.options.metric == Metric::Allocated {
+            remember(&mut self.class_cache, tree_key(tree), classes);
+        }
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -484,6 +491,11 @@ impl App {
         // The tree changes only during a scan or after a device switch;
         // the colour classes, the totals and the layout are kept until it
         // or the open folder changes, so most inputs only redraw.
+        let live = status.progress.is_some();
+        let finishing = !live && self.status.progress.is_some() && self.tree_key.is_some();
+        if finishing {
+            self.forget_classes();
+        }
         let mut key = tree_key(tree);
         if hold {
             if let (Some(old), Some((_, view))) = (self.tree_key, self.layout_key) {
@@ -497,15 +509,28 @@ impl App {
         }
         if self.tree_key != Some(key) {
             let t = std::time::Instant::now();
-            // Switching back to a device reuses what was worked out for it.
-            self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
-                Some(i) => self.class_cache.remove(i).1,
-                None => {
-                    self.recomputed.classes += 1;
-                    Classes::new(tree, self.options.metric)
+            if live || finishing {
+                self.recomputed.classes += 1;
+                if tree.name(tree.root()).is_empty() {
+                    self.classes = Classes::new(tree, self.options.metric);
+                } else {
+                    if !finishing && self.tree_key.is_none() {
+                        self.classes = Classes::default();
+                    }
+                    self.classes.update_scan(tree, self.options.metric, live);
                 }
-            };
-            remember(&mut self.class_cache, key, self.classes.clone());
+            } else {
+                self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
+                    Some(i) => self.class_cache.remove(i).1,
+                    None => {
+                        self.recomputed.classes += 1;
+                        Classes::new(tree, self.options.metric)
+                    }
+                };
+            }
+            if !live {
+                remember(&mut self.class_cache, key, self.classes.clone());
+            }
             self.totals = self.classes.totals;
             self.tree_key = Some(key);
             self.timing("colour classes", t);
@@ -513,14 +538,16 @@ impl App {
         if self.layout_key != Some((key, self.view)) {
             let t = std::time::Instant::now();
             let lkey = (key, self.view);
-            self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey) {
+            self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey).filter(|_| !live) {
                 Some(i) => self.layout_cache.remove(i).1,
                 None => {
                     self.recomputed.layouts += 1;
                     Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes))
                 }
             };
-            remember(&mut self.layout_cache, lkey, self.layout.clone());
+            if !live {
+                remember(&mut self.layout_cache, lkey, self.layout.clone());
+            }
             self.layout_key = Some(lkey);
             self.timing("layout", t);
         }
@@ -529,7 +556,7 @@ impl App {
             .and_then(|n| self.layout.selectable().find(|&i| self.layout.tiles[i].kind == TileKind::Node(n)))
             .or_else(|| self.layout.selectable().next());
         self.remember_selection();
-        let rows_key = (key, self.view, self.mode, self.marks.len());
+        let rows_key = (key, self.view, self.mode, self.marks.len(), self.sort());
         if self.mode != Mode::Map && (self.rows.is_empty() || self.rows_key != Some(rows_key)) {
             self.rows_key = Some(rows_key);
             // Keep the selected row across a rescan's relayouts; after a
@@ -538,10 +565,12 @@ impl App {
             let keep = self.rows.get(self.row).copied().or(self.selected_node);
             let on_delete_row = self.mode == Mode::Marked && self.row == self.rows.len() && !self.rows.is_empty();
             let t = std::time::Instant::now();
-            self.rows = match self.mode {
+            let mut rows = match self.mode {
                 Mode::Largest => largest(tree, self.view, self.options.metric),
                 _ => self.marked_rows(tree),
             };
+            rows_key.4.apply(tree, self.options.metric, &mut rows);
+            self.rows = rows;
             self.timing("list rows", t);
             self.row = match keep.and_then(|n| self.rows.iter().position(|&r| r == n)) {
                 Some(i) if !on_delete_row => i,
@@ -711,6 +740,11 @@ impl App {
             return true;
         }
         if self.mode != Mode::Map {
+            if self.sort_rect.is_some_and(|r| r.contains(x, y)) {
+                let sort = self.sort();
+                self.set_sort(sort.reversed());
+                return true;
+            }
             if x >= MAIN.w || y < LIST_TOP {
                 return false;
             }
@@ -738,10 +772,11 @@ impl App {
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-    /// The selection outline: 2 px, inset by 2 px.
+    /// The selection outline: 2 px, inset by 2 px on large tiles, or flush on
+    /// small/thin tiles so the cursor never disappears.
     pub fn selection_rect(&self) -> Option<Rect> {
         if self.mode != Mode::Map {
-            if self.rows.is_empty() || self.row > self.last_row() {
+            if self.rows.is_empty() || self.row > self.last_row() || self.row < self.scroll {
                 return None;
             }
             let y = LIST_TOP + (self.row - self.scroll) as i32 * ROW_H;
@@ -749,7 +784,16 @@ impl App {
             return Some(Rect::new(2, y + 2, MAIN.w - 4, h - 4));
         }
         let r = self.layout.tiles.get(self.selected?)?.rect;
-        Some(Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4)).filter(|r| r.w > 4 && r.h > 4)
+        if r.w <= 0 || r.h <= 0 {
+            return None;
+        }
+        let inset_x = if r.w >= 8 { 2 } else { 0 };
+        let inset_y = if r.h >= 8 { 2 } else { 0 };
+        let w = (r.w - 2 * inset_x).max(2);
+        let h = (r.h - 2 * inset_y).max(2);
+        let x = (r.x + inset_x).min(MAP.right() - w).max(MAP.x);
+        let y = (r.y + inset_y).min(MAP.bottom() - h).max(MAP.y);
+        Some(Rect::new(x, y, w, h))
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -808,7 +852,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} sort={} expert={}{} {} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -822,6 +866,7 @@ impl App {
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
             self.ops_trace(),
+            self.sort().value(),
             self.expert(),
             self.viewers.trace(),
             self.connect.trace(&self.tailnet.seen),
@@ -841,7 +886,13 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.is_open()
+        self.panel.is_some() || self.ops_open() || self.viewers.is_open()
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Whether `r` is covered by the active toast card.
+    pub fn toast_covers(&self, r: &Rect) -> bool {
+        self.toast_card.is_some_and(|t| t.intersects(r))
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -1421,8 +1472,15 @@ impl App {
         } else {
             (format!("Largest in {}", display_name(tree, self.view)), String::new())
         };
-        let caption_x = MAIN.w - MARGIN - self.width(&caption, META);
+        let sort = self.sort();
+        let mut caption_x = MAIN.w - MARGIN - self.width(&caption, META);
         self.text(caption_x, y, &caption, META, palette::FG_MUTED);
+        if !caption.is_empty() {
+            caption_x -= 16;
+        }
+        caption_x -= self.width(sort.caption(), META);
+        self.text(caption_x, y, sort.caption(), META, palette::FG_MUTED);
+        self.sort_rect = Some(Rect::new(caption_x - 8, MAIN.y, self.width(sort.caption(), META) + 16, LIST_BAR_H - 1));
         let title = self.truncate(&title, META.bold(), caption_x - 16 - MARGIN);
         self.text(MARGIN, y, &title, META.bold(), palette::FG);
         if self.rows.is_empty() {
@@ -1451,12 +1509,17 @@ impl App {
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
             self.text_on(x, name_y, &name, META, ink, ground);
-            // Largest shows the parent folder, Marked the full path.
-            let detail = if marked {
+            // Largest shows the parent folder, Marked the full path, both
+            // after the date while the list is sorted by it.
+            let mut detail = if marked {
                 tree.path(id)
             } else {
                 tree.parent(id).map(|p| tree.path(p)).unwrap_or_default()
             };
+            if sort.key == sort::Key::Date && n.mtime > 0 {
+                let local = (n.mtime as u64).saturating_add_signed(self.status.utc_offset);
+                detail = format!("{}, {detail}", format::full_date(local));
+            }
             let (detail, fitted) = self.fit(&detail, SMALL, max);
             let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
             self.text_on(x, detail_y, &detail, fitted, palette::FG_MUTED, ground);
@@ -1505,7 +1568,8 @@ impl App {
         let mut x = MARGIN;
         let hints: &[(&str, &str)] = match (self.focus, self.mode) {
             (Focus::Sidebar, _) => &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")],
-            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("START", "Menu")],
+            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("L R", "Sort"), ("START", "Menu")],
+            (_, Mode::Largest) => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("L R", "Sort"), ("START", "Menu")],
             _ => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("START", "Menu")],
         };
         for &(glyph, label) in hints {
@@ -1618,21 +1682,41 @@ impl App {
     /// `bg-bg/70` backdrop, or the main area by 30% while the sidebar has
     /// focus, its `bg-bg/30`.
     pub fn expand(&self, out: &mut [u8], pitch: usize) {
+        let pal = self.palette.map(|c| (0xff00_0000 | c).to_le_bytes());
         let full = Rect::new(0, 0, SCREEN_W as i32, SCREEN_H as i32);
         let (keep, dimmed, amount) = match self.panel {
             Some(panel) => (panel, full, 0.7),
             None if self.focus == Focus::Sidebar => (Rect::default(), MAIN, 0.3),
             None => (full, Rect::default(), 0.0),
         };
+        if amount == 0.0 {
+            for (y, row) in self.pixels.chunks_exact(SCREEN_W).enumerate() {
+                let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
+                for (px, &p) in line.chunks_exact_mut(4).zip(row) {
+                    px.copy_from_slice(&pal[p as usize]);
+                }
+            }
+            return;
+        }
         let bg = self.palette[palette::BG as usize];
-        let dim = self.palette.map(|c| palette::blend(c, bg, amount));
+        let dim = self.palette.map(|c| (0xff00_0000 | palette::blend(c, bg, amount)).to_le_bytes());
         for (y, row) in self.pixels.chunks_exact(SCREEN_W).enumerate() {
+            let yi = y as i32;
             let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
+            if yi < dimmed.y || yi >= dimmed.bottom() {
+                for (px, &p) in line.chunks_exact_mut(4).zip(row) {
+                    px.copy_from_slice(&pal[p as usize]);
+                }
+                continue;
+            }
+            let in_keep_y = yi >= keep.y && yi < keep.bottom();
+            let toast_y = self.toast_card.filter(|t| yi >= t.y && yi < t.bottom());
             for (x, (px, &p)) in line.chunks_exact_mut(4).zip(row).enumerate() {
-                let (x, y) = (x as i32, y as i32);
-                let bright = keep.contains(x, y) || self.toast_card.is_some_and(|t| t.contains(x, y));
-                let colours = if dimmed.contains(x, y) && !bright { &dim } else { &self.palette };
-                px.copy_from_slice(&(0xff00_0000 | colours[p as usize]).to_le_bytes());
+                let xi = x as i32;
+                let bright = (in_keep_y && xi >= keep.x && xi < keep.right())
+                    || toast_y.is_some_and(|t| xi >= t.x && xi < t.right());
+                let colours = if xi >= dimmed.x && xi < dimmed.right() && !bright { &dim } else { &pal };
+                px.copy_from_slice(&colours[p as usize]);
             }
         }
     }

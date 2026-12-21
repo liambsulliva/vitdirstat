@@ -16,8 +16,8 @@ use crate::tree::{NO_NODE, Node, NodeId, NodeKind, Tree};
 const MAGIC: &[u8; 4] = b"VDSC";
 /// Bump when the layout or the meaning of a field changes; an older cache
 /// is then dropped and the card scanned again.
-pub const VERSION: u16 = 2;
-const NODE_BYTES: usize = 8 + 8 + 4 * 5 + 2 + 3;
+pub const VERSION: u16 = 3;
+const NODE_BYTES: usize = 8 + 8 + 4 * 5 + 2 + 3 + 4;
 /// Where [`Meta::free`] sits in the file. Writing the cache itself takes
 /// free space, so the frontend reads the free space again after the write
 /// and patches this field in place, which allocates nothing.
@@ -29,10 +29,10 @@ const CHECKSUM_BYTES: usize = 8;
 
 /// FNV-1a over `bytes`, skipping the free space field.
 fn checksum(bytes: &[u8]) -> u64 {
-    let free = FREE_OFFSET as usize..FREE_OFFSET as usize + 8;
+    let (prefix, rest) = bytes.split_at(bytes.len().min(FREE_OFFSET as usize));
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (i, &b) in bytes.iter().enumerate() {
-        if !free.contains(&i) {
+    for part in [prefix, rest.get(8..).unwrap_or_default()] {
+        for &b in part {
             h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
         }
     }
@@ -85,6 +85,7 @@ pub fn encode(tree: &Tree, meta: &Meta) -> Vec<u8> {
         }
         out.extend_from_slice(&n.name_len.to_le_bytes());
         out.extend_from_slice(&[n.kind as u8, n.flags, n.class]);
+        out.extend_from_slice(&n.mtime.to_le_bytes());
     }
     let sum = checksum(&out);
     out.extend_from_slice(&sum.to_le_bytes());
@@ -116,22 +117,24 @@ pub fn decode(bytes: &[u8]) -> Result<(Tree, Meta), Error> {
     }
     let link = |id: NodeId| id == NO_NODE || (id as usize) < count;
     let mut nodes = Vec::with_capacity(count);
-    for _ in 0..count {
+    for record in r.bytes[r.at..].chunks_exact(NODE_BYTES) {
+        let mut r = Reader { bytes: record, at: 0 };
         let n = (|| {
             let (size, allocated) = (r.u64()?, r.u64()?);
             let (parent, first_child, next_sibling, files, name_offset) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
             let name_len = r.u16()?;
             let [kind, flags, class] = r.take(3)?.try_into().ok()?;
+            let mtime = r.u32()?;
             let kind = match kind {
                 0 => NodeKind::Dir,
                 1 => NodeKind::File,
                 2 => NodeKind::Unscanned,
                 _ => return None,
             };
-            Some(Node { size, allocated, parent, first_child, next_sibling, files, name_offset, name_len, kind, flags, class })
+            Some(Node { size, allocated, parent, first_child, next_sibling, files, name_offset, name_len, kind, flags, class, mtime })
         })()
         .ok_or(Error::Corrupt)?;
-        let end = n.name_offset as usize + n.name_len as usize;
+        let end = (n.name_offset as usize).checked_add(n.name_len as usize).ok_or(Error::Corrupt)?;
         let name_ok = end <= names.len() && names.is_char_boundary(n.name_offset as usize) && names.is_char_boundary(end);
         if !name_ok || !link(n.parent) || !link(n.first_child) || !link(n.next_sibling) {
             return Err(Error::Corrupt);
@@ -204,6 +207,9 @@ mod tests {
         tree.set_unscanned(1000);
         tree.set_unscanned(0);
         tree.sort_children(Metric::Allocated);
+        for id in 1..tree.len() as NodeId {
+            tree.node_mut(id).mtime = 1_795_000_000 + id;
+        }
         tree
     }
 
@@ -213,10 +219,21 @@ mod tests {
         for id in 0..a.len() as NodeId {
             assert_eq!(a.path(id), b.path(id));
             let (x, y) = (a.node(id), b.node(id));
-            assert_eq!((x.size, x.allocated, x.files, x.kind, x.flags, x.class), (y.size, y.allocated, y.files, y.kind, y.flags, y.class));
+            assert_eq!((x.size, x.allocated, x.files, x.kind, x.flags, x.class, x.mtime), (y.size, y.allocated, y.files, y.kind, y.flags, y.class, y.mtime));
             assert_eq!(a.children(id).collect::<Vec<_>>(), b.children(id).collect::<Vec<_>>());
         }
         assert_eq!(a.scanned(Metric::Allocated), b.scanned(Metric::Allocated));
+    }
+
+    #[test]
+    fn version_three_checksums_skip_only_the_free_space_field() {
+        let bytes: Vec<_> = (0..64u8).collect();
+        assert_eq!(checksum(&bytes[..13]), 0xb961_37ea_2d10_008f);
+        for end in 14..=22 {
+            assert_eq!(checksum(&bytes[..end]), 0x1032_84ea_9230_dce6);
+        }
+        assert_eq!(checksum(&bytes[..23]), 0xb6b4_ca96_6907_6bd0);
+        assert_eq!(checksum(&bytes), 0xb074_115a_0733_40bd);
     }
 
     #[test]

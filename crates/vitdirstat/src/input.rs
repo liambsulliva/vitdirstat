@@ -99,19 +99,19 @@ pub fn is_stale(age_ms: u32, gap_ms: u32, limit_ms: u32) -> bool {
 /// When the map follows a running scan. A live update recomputes the
 /// colour classes and the layout of a growing tree, which takes hundreds
 /// of milliseconds on a big card, so it waits for a pause in the input and
-/// runs at most a fifth of the time.
+/// runs at most a seventh of the time.
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 pub struct LivePacer {
     last: Option<std::time::Instant>,
     cost: std::time::Duration,
 }
 
-pub const LIVE_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(300);
+pub const LIVE_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(700);
 /// Quiet time after an input before a live update may run.
 pub const LIVE_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
 /// A live update may take this share of the frame thread's time, at most:
 /// the gap after it is this many times its cost.
-const LIVE_COST_FACTOR: u32 = 4;
+const LIVE_COST_FACTOR: u32 = 6;
 
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 impl LivePacer {
@@ -286,16 +286,16 @@ mod tests {
         let input = t0;
         assert!(!p.due(ms(500), input), "ran during input");
         assert!(p.due(ms(1000), input));
-        // An update that cost 350 ms waits 1.4 s for the next.
+        // An update that cost 350 ms waits 2.1 s for the next.
         p.ran(ms(1350), Duration::from_millis(350));
         assert!(!p.due(ms(2000), input));
-        assert!(!p.due(ms(2700), input));
-        assert!(p.due(ms(2750), input));
+        assert!(!p.due(ms(3400), input));
+        assert!(p.due(ms(3450), input));
         // A cheap one waits the minimum.
-        p.ran(ms(3000), Duration::from_millis(10));
-        assert!(!p.due(ms(3200), input));
-        assert!(p.due(ms(3300), input));
+        p.ran(ms(3500), Duration::from_millis(10));
+        assert!(!p.due(ms(4199), input));
+        assert!(p.due(ms(4200), input));
         // A press holds them off again.
-        assert!(!p.due(ms(3400), ms(3000)));
+        assert!(!p.due(ms(4300), ms(4000)));
     }
 }

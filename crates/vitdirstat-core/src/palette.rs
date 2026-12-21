@@ -110,6 +110,17 @@ pub fn level(j: f32, threshold: f32) -> u8 {
     if (j - a) / (b - a) > threshold { upper } else { upper - 1 }
 }
 
+/// Quantizes ramp position `g` (0 darkest to 1 lightest) into `level * 16 + frac`
+/// (0..=80) for a 4x4 Bayer matrix with entries 0..16, so each pixel needs only
+/// integer math: `(v >> 4) + u8::from((v & 15) > m)`.
+pub fn quantized_shade(g: f64) -> u8 {
+    let j = ramp_position(g);
+    let upper = LEVEL_AT[1..].iter().position(|&at| j <= at as f32).map_or(LEVELS - 1, |k| k as u8 + 1);
+    let (a, b) = (LEVEL_AT[upper as usize - 1] as f32, LEVEL_AT[upper as usize] as f32);
+    let frac = (((j - a) / (b - a)) * 16.0 - 0.5).ceil().max(0.0) as u8;
+    (upper - 1) * 16 + frac.min(16)
+}
+
 /// Antialiasing levels for text, counting fully covered.
 pub const TEXT_LEVELS: u8 = 8;
 const TEXT_FIRST: u8 = END as u8;
@@ -450,5 +461,19 @@ mod tests {
             assert_eq!(p[shaded(psp + LEVELS, l) as usize], 0x262626);
         }
         assert_eq!(p[index_for(class(Category::Games, None)) as usize], 0x262626);
+    }
+
+    #[test]
+    fn quantized_shade_matches_level() {
+        for step in 0..=1000 {
+            let g = step as f64 / 1000.0;
+            let j = ramp_position(g);
+            let q = quantized_shade(g);
+            for m in 0..16u8 {
+                let want = level(j, (m as f32 + 0.5) / 16.0);
+                let got = (q >> 4) + u8::from((q & 15) > m);
+                assert_eq!(got, want, "g={g} m={m} q={q}");
+            }
+        }
     }
 }

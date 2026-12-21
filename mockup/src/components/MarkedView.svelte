@@ -15,6 +15,18 @@
 		return src >= 0 ? app.model.tree.path(src) : app.tree().path(id);
 	}
 
+	function withDate(id: NodeId, text: string): string {
+		if (app.sortKey !== 'date') return text;
+		const time = app.modified(id);
+		if (!time) return text;
+		const date = new Date(time).toLocaleDateString('en-GB', {
+			day: 'numeric',
+			month: 'short',
+			year: 'numeric'
+		});
+		return `${date}, ${text}`;
+	}
+
 	function handleSelect(i: number) {
 		const nav = app.nav();
 		if (nav.mark === i) app.openRow(rows[i].id);
@@ -27,8 +39,16 @@
 		class="flex h-[40px] shrink-0 items-center justify-between border-b border-line px-6 text-meta"
 	>
 		<span class="font-bold">Marked in {tabName}</span>
-		<span class="text-muted">
-			{formatCount(rows.length, 'item', 'items')}, {formatSize(total)}
+		<span class="flex gap-4">
+			<button
+				class="shrink-0 text-muted hover:text-fg"
+				onclick={() => app.setSort(app.sortKey, !app.isSortReversed)}
+			>
+				{app.sortLabel().key}, {app.sortLabel().order}
+			</button>
+			<span class="text-muted">
+				{formatCount(rows.length, 'item', 'items')}, {formatSize(total)}
+			</span>
 		</span>
 	</div>
 	{#if rows.length > 0}
@@ -37,7 +57,7 @@
 				<NodeRow
 					id={row.id}
 					size={row.size}
-					detail={detail(row.id)}
+					detail={withDate(row.id, detail(row.id))}
 					isSelected={app.nav().mark === i && app.focus === 'main'}
 					onselect={() => handleSelect(i)}
 				/>

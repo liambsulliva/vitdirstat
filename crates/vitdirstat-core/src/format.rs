@@ -49,6 +49,29 @@ pub fn date(secs: u64) -> String {
     format!("{day} {}", MONTHS[month as usize - 1])
 }
 
+/// A day, short month and year, such as `28 Nov 2026`. 0 means unknown
+/// and gives an empty string.
+pub fn full_date(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let (year, _, _) = civil(secs);
+    format!("{} {year}", date(secs))
+}
+
+/// Seconds since the Unix epoch for a UTC date and time, by Howard
+/// Hinnant's days-from-civil algorithm. Dates before 1970 give 0.
+pub fn from_civil(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    (days * 86_400 + hour * 3600 + minute * 60 + second).max(0) as u64
+}
+
 /// The date as `2026-11-28`, for file names.
 pub fn iso_date(secs: u64) -> String {
     let (year, month, day) = civil(secs);
@@ -101,6 +124,16 @@ mod tests {
         assert_eq!(percent(0, 0), "0%");
         assert_eq!(percent(1, 100_000), "<0.1%");
         assert_eq!(percent(1, 1), "100.0%");
+    }
+
+    #[test]
+    fn full_dates_and_back() {
+        assert_eq!(full_date(0), "");
+        assert_eq!(full_date(1_795_919_393), "29 Nov 2026");
+        assert_eq!(from_civil(1970, 1, 1, 0, 0, 0), 0);
+        assert_eq!(from_civil(2026, 11, 29, 2, 29, 53), 1_795_919_393);
+        assert_eq!(from_civil(2000, 2, 29, 0, 0, 0), 951_782_400);
+        assert_eq!(from_civil(1969, 12, 31, 23, 59, 59), 0);
     }
 
     #[test]

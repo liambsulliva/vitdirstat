@@ -92,11 +92,16 @@ fn move_aside(path: &str) -> io::Result<()> {
     std::fs::rename(path, &old)
 }
 
-pub fn init(dir: &str, path: &str) {
+fn open_session(path: &str, tracing: bool) -> io::Result<LogFile> {
+    let keep = if tracing { 1024 * 1024 } else { KEEP_BYTES };
+    LogFile::open(path, keep, ROTATE_BYTES)
+}
+
+pub fn init(dir: &str, path: &str, tracing: bool) {
     START.get_or_init(Instant::now);
     PATH.get_or_init(|| path.to_string());
     let _ = std::fs::create_dir_all(dir);
-    if let Ok(f) = LogFile::open(path, KEEP_BYTES, ROTATE_BYTES) {
+    if let Ok(f) = open_session(path, tracing) {
         *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
     std::panic::set_hook(Box::new(|info| {
@@ -198,6 +203,23 @@ mod tests {
         LogFile::open(&path, 1024, 1 << 20).unwrap().line("relaunch");
         assert_eq!(read(&old), frozen, "the frozen session was lost");
         assert_eq!(read(&path), "relaunch\n");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn trace_launches_keep_the_previous_run_through_a_long_scan() {
+        let d = dir("trace");
+        let path = d.join("log.txt").to_string_lossy().into_owned();
+        let old = previous_path(&path);
+        std::fs::write(&old, "previous run").unwrap();
+        let trace = "x".repeat(600 * 1024);
+        std::fs::write(&path, &trace).unwrap();
+        open_session(&path, true).unwrap().line("rescan");
+        assert_eq!(read(&old), "previous run");
+        assert_eq!(read(&path), format!("{trace}rescan\n"));
+        open_session(&path, false).unwrap().line("normal launch");
+        assert_eq!(read(&old), format!("{trace}rescan\n"));
+        assert_eq!(read(&path), "normal launch\n");
         let _ = std::fs::remove_dir_all(d);
     }
 

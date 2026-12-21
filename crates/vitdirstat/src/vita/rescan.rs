@@ -43,49 +43,56 @@ fn fold(device: &Device, folders: &[String]) {
         return;
     }
     let started = Instant::now();
-    let (mut tree, len, scanned_at) = {
+    let (mut tree, revision, scanned_at) = {
         let s = lock(&device.scan);
         if !s.done {
             log!("{} is still scanning; it reads {} as it goes", device.name, folders.join(", "));
             return;
         }
-        (s.tree.clone(), s.tree.len(), s.scanned_at)
+        (Arc::clone(&s.tree), s.revision, s.scanned_at)
     };
     let rules = Rules::builtin();
     // Old id to new id across every graft.
-    let mut map: Vec<NodeId> = (0..len as NodeId).collect();
+    let mut map: Vec<NodeId> = (0..tree.len() as NodeId).collect();
+    let mut source = VitaSource::default();
     for folder in folders {
-        let Some((next, step)) = rescan::rescan(&tree, folder, &mut VitaSource, &rules) else { continue };
+        let Some((next, step)) = rescan::rescan(&tree, folder, &mut source, &rules) else { continue };
         for m in &mut map {
             if *m != NO_NODE {
                 *m = step[*m as usize];
             }
         }
-        tree = next;
+        tree = Arc::new(next);
     }
     let titles = ownership::read_titles(&tree, &mut read_unless_on_usb);
-    for (id, class) in ownership::reclassify(&tree, &rules, &titles, Metric::Allocated) {
-        tree.node_mut(id).class = class;
+    let changes = ownership::reclassify(&tree, &rules, &titles, Metric::Allocated);
+    if !changes.is_empty() {
+        let updated = Arc::make_mut(&mut tree);
+        for (id, class) in changes {
+            updated.node_mut(id).class = class;
+        }
     }
     let usage = io::device_info(device.name).ok().map(|i| Usage { total: i.total, free: i.free });
-    let meta = {
+    let (meta, revision) = {
         let mut s = lock(&device.scan);
         // A full scan started meanwhile has its own tree; leave it be.
-        if !s.done || s.tree.len() != len {
+        if !s.done || s.revision != revision {
             log!("{} changed during the rescan; dropped", device.name);
             return;
         }
-        s.tree = tree.clone();
+        s.revision = s.revision.wrapping_add(1);
+        s.tree = Arc::clone(&tree);
+        s.owner_classes = None;
         if let Some(u) = usage {
             s.usage = u;
         }
         s.remap = Some(map);
-        Meta { total: s.usage.total, free: s.usage.free, scanned_at }
+        (Meta { total: s.usage.total, free: s.usage.free, scanned_at }, s.revision)
     };
     log!("rescanned {} in {} ms: {} nodes", folders.join(", "), started.elapsed().as_millis(), tree.len());
     let bytes = snapshot::encode(&tree, &meta);
     drop(tree);
-    if let Some(message) = save_cache(device, &bytes) {
+    if let Some(message) = save_cache(device, revision, &bytes) {
         lock(&device.scan).problem = Some(message);
     }
 }

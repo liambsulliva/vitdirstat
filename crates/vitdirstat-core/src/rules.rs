@@ -8,7 +8,7 @@
 use serde::Deserialize;
 
 use crate::owner::OwnerKind;
-use crate::pattern::{Glob, IdPattern, USER_DEVICES, title_id_in_path};
+use crate::pattern::{Glob, IdPattern, PathParts, USER_DEVICES, is_title_id};
 
 pub const DEFAULT_RULES: &str = include_str!("../rules/default.toml");
 
@@ -272,16 +272,19 @@ impl Rules {
     }
 
     pub fn classify(&self, s: &Subject) -> Classification {
-        let derived_tid = s.title_id.or_else(|| title_id_in_path(s.path));
+        let (device, parts) = PathParts::split(s.path);
+        let parts = parts.as_slice();
+        let ext = if s.is_dir { None } else { extension(s.path) };
+        let derived_tid = s.title_id.or_else(|| parts.iter().copied().find(|p| is_title_id(p)));
         let mut category = None;
         let mut protection: Option<(Protection, usize)> = None;
         for (i, rule) in self.rules.iter().enumerate() {
-            if !rule.enabled || !rule.matches(s, derived_tid) {
+            if !rule.enabled || !rule.matches(s, device, parts, ext, derived_tid) {
                 continue;
             }
             if category.is_none() {
                 let decided = if rule.data_table {
-                    self.data_entry(s.path).map(|e| (e.category, e.subtype))
+                    self.data_entry_parts(device, parts).map(|e| (e.category, e.subtype))
                 } else {
                     rule.category.map(|c| (c, rule.subtype))
                 };
@@ -310,6 +313,75 @@ impl Rules {
         }
     }
 
+    /// Packed category and subtype only, stopping at the first rule that
+    /// decides the category, for the scanner's per-entry pass.
+    pub fn classify_pack(&self, s: &Subject) -> u8 {
+        let (device, parts) = PathParts::split(s.path);
+        self.classify_parts(s, device, parts.as_slice(), self.rules.iter())
+    }
+
+    pub(crate) fn in_folder<'a>(&self, path: &'a str, count: usize) -> impl FnMut(&'a str, bool) -> u8 {
+        let mut child = String::with_capacity(path.len() + 64);
+        child.push_str(path);
+        //* filtering rules costs more than matching a few names
+        let mut prepared = (count >= 4).then(|| {
+            let (device, parent) = PathParts::split(path);
+            let mut parts = Vec::with_capacity(parent.as_slice().len() + 1);
+            parts.extend_from_slice(parent.as_slice());
+            let candidates: Vec<_> = self.rules.iter().filter(|r| {
+                r.enabled
+                    && (r.category.is_some() || r.data_table)
+                    && r.owner.is_empty()
+                    && r.sfo_category.is_empty()
+                    && r.has.is_empty()
+                    && (r.paths.is_empty() || r.paths.iter().any(|g| g.matches_prefix(device, &parts)))
+            }).collect();
+            (device, parts, candidates)
+        });
+        move |name, is_dir| {
+            child.truncate(path.len());
+            crate::tree::join(&mut child, name);
+            let subject = Subject::new(&child, is_dir);
+            let Some((device, parts, candidates)) = &mut prepared else { return self.classify_pack(&subject) };
+            if name.is_empty() || name.contains(['/', ':']) {
+                return self.classify_pack(&subject);
+            }
+            parts.push(name);
+            let class = self.classify_parts(&subject, device, parts, candidates.iter().copied());
+            parts.pop();
+            class
+        }
+    }
+
+    fn classify_parts<'a>(&self, s: &Subject, device: &str, parts: &[&str], rules: impl Iterator<Item = &'a Rule>) -> u8 {
+        let ext = if s.is_dir { None } else { extension(s.path) };
+        let derived_tid = s.title_id.or_else(|| parts.iter().copied().find(|p| is_title_id(p)));
+        for rule in rules {
+            if !rule.enabled || (rule.category.is_none() && !rule.data_table) {
+                continue;
+            }
+            if let Some(c) = rule.category {
+                if !rule.data_table && self.category_off[c as usize] {
+                    continue;
+                }
+            }
+            if !rule.matches(s, device, parts, ext, derived_tid) {
+                continue;
+            }
+            let decided = if rule.data_table {
+                self.data_entry_parts(device, parts).map(|e| (e.category, e.subtype))
+            } else {
+                rule.category.map(|c| (c, rule.subtype))
+            };
+            if let Some((c, sub)) = decided {
+                if !self.category_off[c as usize] {
+                    return ((c as u8) << 4) | sub.map_or(0, |x| x + 1);
+                }
+            }
+        }
+        (Category::Other as u8) << 4
+    }
+
     /// The lock text for a Never item, naming the category, the rule and the
     /// consequence.
     pub fn lock_reason(&self, c: &Classification) -> Option<String> {
@@ -329,36 +401,30 @@ impl Rules {
 
     /// The table row for `{dev}:data/<folder>/...`, matched without case.
     pub fn data_entry(&self, path: &str) -> Option<&DataEntry> {
-        let (device, rest) = path.split_once(':')?;
+        let (device, parts) = PathParts::split(path);
+        self.data_entry_parts(device, parts.as_slice())
+    }
+
+    fn data_entry_parts(&self, device: &str, parts: &[&str]) -> Option<&DataEntry> {
         if !USER_DEVICES.iter().any(|d| d.eq_ignore_ascii_case(device)) {
             return None;
         }
-        let mut parts = rest.split('/').filter(|p| !p.is_empty());
-        if !parts.next()?.eq_ignore_ascii_case("data") {
+        if !parts.first()?.eq_ignore_ascii_case("data") {
             return None;
         }
-        let folder = parts.next()?;
+        let folder = *parts.get(1)?;
         self.data.iter().find(|e| e.folder.eq_ignore_ascii_case(folder))
     }
 }
 
 impl Rule {
-    fn matches(&self, s: &Subject, title_id: Option<&str>) -> bool {
+    fn matches(&self, s: &Subject, device: &str, parts: &[&str], ext: Option<&str>, title_id: Option<&str>) -> bool {
         if let Some(d) = self.is_dir {
             if d != s.is_dir {
                 return false;
             }
         }
-        if !self.paths.is_empty() && !self.paths.iter().any(|g| g.matches(s.path)) {
-            return false;
-        }
-        if !self.ext.is_empty() {
-            let ext = if s.is_dir { None } else { extension(s.path) };
-            if !ext.is_some_and(|e| self.ext.iter().any(|x| x.eq_ignore_ascii_case(e))) {
-                return false;
-            }
-        }
-        if !self.title_ids.is_empty() && !title_id.is_some_and(|t| self.title_ids.iter().any(|p| p.matches(t))) {
+        if !self.owner.is_empty() && !s.owner_kind.is_some_and(|k| self.owner.contains(&k)) {
             return false;
         }
         if !self.sfo_category.is_empty()
@@ -366,11 +432,20 @@ impl Rule {
         {
             return false;
         }
-        if !self.owner.is_empty() && !s.owner_kind.is_some_and(|k| self.owner.contains(&k)) {
+        if !self.has.is_empty() && s.has.is_none() {
+            return false;
+        }
+        if !self.title_ids.is_empty() && !title_id.is_some_and(|t| self.title_ids.iter().any(|p| p.matches(t))) {
+            return false;
+        }
+        if !self.ext.is_empty() && !ext.is_some_and(|e| self.ext.iter().any(|x| x.eq_ignore_ascii_case(e))) {
+            return false;
+        }
+        if !self.paths.is_empty() && !self.paths.iter().any(|g| g.matches_parts(device, parts)) {
             return false;
         }
         if !self.has.is_empty() {
-            let Some(has) = s.has else { return false };
+            let has = s.has.unwrap();
             if !self.has.iter().any(|h| has(h)) {
                 return false;
             }
@@ -760,6 +835,7 @@ mod tests {
         for &(path, cat, sub, prot) in cases {
             let c = classify(&rules, path);
             assert_eq!((kind(&c), c.protection), ((cat, sub), prot), "{path}");
+            assert_eq!(rules.classify_pack(&Subject::new(path, false)), c.pack(), "{path}");
         }
     }
 
