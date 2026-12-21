@@ -319,7 +319,7 @@ impl App {
             timings: Vec::new(),
             recomputed: Recomputed::default(),
             held_len: 0,
-            classes: Classes::new(&Tree::new("", 0), Metric::Allocated),
+            classes: Classes::default(),
             tree_key: None,
             layout_key: None,
             class_cache: Vec::new(),
@@ -487,6 +487,10 @@ impl App {
         // The tree changes only during a scan or after a device switch;
         // the colour classes, the totals and the layout are kept until it
         // or the open folder changes, so most inputs only redraw.
+        let live = status.progress.is_some();
+        if !live && self.status.progress.is_some() && self.tree_key.is_some() {
+            self.forget_classes();
+        }
         let mut key = tree_key(tree);
         if hold {
             if let (Some(old), Some((_, view))) = (self.tree_key, self.layout_key) {
@@ -500,15 +504,26 @@ impl App {
         }
         if self.tree_key != Some(key) {
             let t = std::time::Instant::now();
-            // Switching back to a device reuses what was worked out for it.
-            self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
-                Some(i) => self.class_cache.remove(i).1,
-                None => {
-                    self.recomputed.classes += 1;
-                    Classes::new(tree, self.options.metric)
+            if live {
+                self.recomputed.classes += 1;
+                if tree.name(tree.root()).is_empty() {
+                    self.classes = Classes::new(tree, self.options.metric);
+                } else {
+                    if self.tree_key.is_none() {
+                        self.classes = Classes::default();
+                    }
+                    self.classes.extend_scan(tree, self.options.metric);
                 }
-            };
-            remember(&mut self.class_cache, key, self.classes.clone());
+            } else {
+                self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
+                    Some(i) => self.class_cache.remove(i).1,
+                    None => {
+                        self.recomputed.classes += 1;
+                        Classes::new(tree, self.options.metric)
+                    }
+                };
+                remember(&mut self.class_cache, key, self.classes.clone());
+            }
             self.totals = self.classes.totals;
             self.tree_key = Some(key);
             self.timing("colour classes", t);
@@ -516,14 +531,16 @@ impl App {
         if self.layout_key != Some((key, self.view)) {
             let t = std::time::Instant::now();
             let lkey = (key, self.view);
-            self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey) {
+            self.layout = match self.layout_cache.iter().position(|(k, _)| *k == lkey).filter(|_| !live) {
                 Some(i) => self.layout_cache.remove(i).1,
                 None => {
                     self.recomputed.layouts += 1;
                     Layout::with_classes(tree, self.view, MAP, &self.options, Some(&self.classes))
                 }
             };
-            remember(&mut self.layout_cache, lkey, self.layout.clone());
+            if !live {
+                remember(&mut self.layout_cache, lkey, self.layout.clone());
+            }
             self.layout_key = Some(lkey);
             self.timing("layout", t);
         }

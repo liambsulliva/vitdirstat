@@ -123,3 +123,44 @@ fn toast_only_hides_selection_when_it_overlaps() {
     let top_rect = vitdirstat_core::Rect::new(24, 92, 50, 50);
     assert!(!app.toast_covers(&top_rect));
 }
+
+#[test]
+fn a_live_scan_never_caches_a_partial_map() {
+    let mut tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    let live = Status { progress: Some(0.5), ..status() };
+    for i in 0..4 {
+        let file = tree.add_file(0, "new", 1 << 20);
+        tree.node_mut(file).class = i << 4;
+        app.relayout(&tree, live);
+        assert!(app.class_cache.is_empty());
+        assert!(app.layout_cache.is_empty());
+        let held = app.recomputed;
+        app.relayout_held(&tree, live);
+        assert_eq!(app.recomputed, held);
+    }
+    tree.sort_children(Metric::Allocated);
+    app.relayout(&tree, status());
+    assert_eq!(app.class_cache.len(), 1);
+    assert_eq!(app.layout_cache.len(), 1);
+    let mut fresh = App::new(&tree, Box::new(NoFont));
+    fresh.relayout(&tree, status());
+    assert_eq!(app.totals, fresh.totals);
+    assert_eq!(app.layout.tiles, fresh.layout.tiles);
+}
+
+#[test]
+fn a_tab_change_starts_new_live_totals() {
+    let tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    let live = Status { progress: Some(0.5), ..status() };
+    app.relayout(&tree, live);
+    let mut other = tree.clone();
+    for id in 0..other.len() as u32 {
+        other.node_mut(id).class = 3 << 4;
+    }
+    app.reset(&other);
+    app.relayout(&other, live);
+    assert_eq!(app.totals[0], 0);
+    assert!(app.totals[3] > 0);
+}

@@ -106,9 +106,11 @@ impl Walker {
             if e.name.is_empty() || e.name == "." || e.name == ".." {
                 continue;
             }
-            child_path.clear();
-            child_path.push_str(path);
-            join(&mut child_path, &e.name);
+            if e.is_dir || rules.is_some() {
+                child_path.clear();
+                child_path.push_str(path);
+                join(&mut child_path, &e.name);
+            }
             let id = if e.is_dir { tree.add_dir(dir, &e.name) } else { tree.add_file(dir, &e.name, e.size) };
             tree.node_mut(id).mtime = e.mtime;
             tree.node_mut(id).class = match rules {

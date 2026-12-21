@@ -305,63 +305,78 @@ impl Layout {
 /// bytes per category over the whole tree, from one pass over the nodes.
 /// The arena stores every parent before its children, so a backward pass
 /// finishes each folder's totals before adding them to its parent's.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Classes {
     by_node: Vec<u8>,
+    scan: Option<ScanTotals>,
     /// Bytes per category over every file in the tree.
     pub totals: [u64; 7],
 }
 
+#[derive(Clone, Default)]
+struct ScanTotals {
+    metric: Metric,
+    slot: Vec<u32>,
+    dirs: Vec<usize>,
+    direct: Vec<[u64; 7]>,
+}
+
 impl Classes {
     pub fn new(tree: &Tree, metric: Metric) -> Classes {
-        let n = tree.len();
-        // Totals only for folders, which are few, through a slot per node.
-        let mut slot = vec![u32::MAX; n];
-        let mut sums: Vec<[u64; 7]> = Vec::new();
-        for id in 0..n {
-            if tree.node(id as NodeId).kind == NodeKind::Dir {
-                slot[id] = sums.len() as u32;
-                sums.push([0; 7]);
-            }
+        let mut classes = Classes::default();
+        classes.update(tree, metric, false);
+        classes
+    }
+
+    //* only a single device scan appends without renumbering nodes
+    pub fn extend_scan(&mut self, tree: &Tree, metric: Metric) {
+        self.update(tree, metric, true);
+    }
+
+    fn update(&mut self, tree: &Tree, metric: Metric, live: bool) {
+        let mut scan = self.scan.take().unwrap_or_default();
+        if scan.slot.is_empty() || scan.metric != metric || scan.slot.len() > tree.len() {
+            self.by_node.clear();
+            scan.metric = metric;
+            scan.slot.clear();
+            scan.dirs.clear();
+            scan.direct.clear();
         }
-        let add = |sums: &mut Vec<[u64; 7]>, to: u32, from: &[u64; 7]| {
-            for (t, f) in sums[to as usize].iter_mut().zip(from) {
-                *t = t.saturating_add(*f);
-            }
-        };
-        for id in (0..n).rev() {
-            let node = tree.node(id as NodeId);
-            let Some(parent) = tree.parent(id as NodeId) else { continue };
-            let to = slot[parent as usize];
-            if to == u32::MAX {
-                continue;
-            }
-            match node.kind {
-                NodeKind::File => {
+        let added = tree.len() - scan.slot.len();
+        self.by_node.reserve(added);
+        scan.slot.reserve(added);
+        for (id, node) in tree.nodes.iter().enumerate().skip(scan.slot.len()) {
+            self.by_node.push(node.class);
+            if node.is_dir() {
+                scan.slot.push(scan.direct.len() as u32);
+                scan.dirs.push(id);
+                scan.direct.push([0; 7]);
+            } else {
+                scan.slot.push(u32::MAX);
+                if node.kind == NodeKind::File {
                     let cat = ((node.class >> 4) as usize).min(6);
-                    let dst = &mut sums[to as usize][cat];
-                    *dst = dst.saturating_add(node.measure(metric));
+                    let Some(parent) = tree.parent(id as NodeId) else { continue };
+                    let Some(sum) = scan.direct.get_mut(scan.slot[parent as usize] as usize) else { continue };
+                    sum[cat] = sum[cat].saturating_add(node.measure(metric));
                 }
-                NodeKind::Dir => {
-                    let own = sums[slot[id] as usize];
-                    add(&mut sums, to, &own);
-                }
-                NodeKind::Unscanned => {}
             }
         }
-        let by_node = (0..n)
-            .map(|id| {
-                let node = tree.node(id as NodeId);
-                if node.kind != NodeKind::Dir {
-                    return node.class;
+        let mut sums = if live { scan.direct.clone() } else { std::mem::take(&mut scan.direct) };
+        for (index, &id) in scan.dirs.iter().enumerate().rev() {
+            let own = sums[index];
+            let best = (0..7).rev().max_by_key(|&c| own[c]).unwrap_or(0);
+            self.by_node[id] = if own[best] == 0 { tree.nodes[id].class & 0xf0 } else { (best as u8) << 4 };
+            if let Some(parent) = tree.parent(id as NodeId) {
+                let Some(sum) = sums.get_mut(scan.slot[parent as usize] as usize) else { continue };
+                for (dst, bytes) in sum.iter_mut().zip(own) {
+                    *dst = dst.saturating_add(bytes);
                 }
-                let t = &sums[slot[id] as usize];
-                let best = (0..7).rev().max_by_key(|&c| t[c]).unwrap_or(0);
-                if t[best] == 0 { node.class & 0xf0 } else { (best as u8) << 4 }
-            })
-            .collect();
-        let totals = if n > 0 && tree.node(0).kind == NodeKind::Dir { sums[slot[0] as usize] } else { [0; 7] };
-        Classes { by_node, totals }
+            }
+        }
+        self.totals = sums.first().copied().unwrap_or_default();
+        if live {
+            self.scan = Some(scan);
+        }
     }
 
     /// The colour class of `id`: its own for a file, the largest
@@ -402,18 +417,27 @@ fn collect_items(tree: &Tree, node: NodeId, content: Rect, opts: &Options, items
             .map(|c| (tree.node(c).measure(opts.metric), TileKind::Node(c)))
             .filter(|&(w, _)| w > 0),
     );
-    items.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    let total: u64 = items.iter().fold(0u64, |a, i| a.saturating_add(i.0));
+    let (total, largest) = items.iter().fold((0u64, 0u64), |(sum, max), i| (sum.saturating_add(i.0), max.max(i.0)));
     if total == 0 {
         return;
     }
     let px_per_byte = content.area() as f64 / total as f64;
     let min_area = (opts.min_tile * opts.min_tile) as f64;
-    let Some(cut) = items.iter().position(|&(w, _)| w as f64 * px_per_byte < min_area) else {
-        return;
+    let (count, bytes) = if largest as f64 * px_per_byte < min_area {
+        let count = items.len() as u32;
+        items.clear();
+        (count, total)
+    } else {
+        items.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let cut = items.partition_point(|&(w, _)| w as f64 * px_per_byte >= min_area);
+        if cut == items.len() {
+            return;
+        }
+        let count = (items.len() - cut) as u32;
+        let bytes = items[cut..].iter().fold(0u64, |sum, i| sum.saturating_add(i.0));
+        items.truncate(cut);
+        (count, bytes)
     };
-    let (count, bytes) = items[cut..].iter().fold((0u32, 0u64), |(c, b), i| (c + 1, b + i.0));
-    items.truncate(cut);
     // Squarify can turn a tiny last item into a strip under a pixel wide,
     // which rounds away. One minimum tile's thickness along the longer side
     // keeps the block visible, at the cost of overstating it slightly.
@@ -446,10 +470,13 @@ fn squarify_into(weights: &[f64], rect: Rect, areas: &mut Vec<f64>, out: &mut Ve
         let side = w.min(h);
         let mut j = i + 1;
         let mut sum = areas[i];
-        let mut worst = worst_ratio(&areas[i..j], sum, side);
+        let (mut lo, mut hi) = (sum, sum);
+        let mut worst = worst_ratio(lo, hi, sum, side);
         while j < areas.len() {
             let next_sum = sum + areas[j];
-            let next = worst_ratio(&areas[i..=j], next_sum, side);
+            lo = lo.min(areas[j]);
+            hi = hi.max(areas[j]);
+            let next = worst_ratio(lo, hi, next_sum, side);
             if next > worst {
                 break;
             }
@@ -482,12 +509,7 @@ fn squarify_into(weights: &[f64], rect: Rect, areas: &mut Vec<f64>, out: &mut Ve
     }
 }
 
-fn worst_ratio(row: &[f64], sum: f64, side: f64) -> f64 {
-    let (mut lo, mut hi) = (f64::MAX, 0.0f64);
-    for &a in row {
-        lo = lo.min(a);
-        hi = hi.max(a);
-    }
+fn worst_ratio(lo: f64, hi: f64, sum: f64, side: f64) -> f64 {
     if lo <= 0.0 || sum <= 0.0 {
         return f64::MAX;
     }
@@ -791,6 +813,30 @@ mod tests {
             let b = Layout::with_classes(&t, t.root(), MAP, &Options { metric, ..Options::default() }, Some(&c));
             assert_eq!(a.tiles, b.tiles);
         }
+    }
+
+    #[test]
+    fn live_classes_follow_interleaved_folders_and_metric_changes() {
+        let mut tree = Tree::new("ux0:", 4096);
+        let first = tree.add_dir(0, "first");
+        let second = tree.add_dir(0, "second");
+        let nested = tree.add_dir(first, "nested");
+        let mut live = Classes::default();
+        for i in 0..60 {
+            let parent = [first, second, nested, 0][i % 4];
+            let file = tree.add_file(parent, "file", 100 + i as u64 * 931);
+            tree.node_mut(file).class = ((i % 7) as u8) << 4 | 2;
+            tree.set_unscanned(500_000 - i as u64);
+            let metric = if i < 30 { Metric::Allocated } else { Metric::Logical };
+            live.extend_scan(&tree, metric);
+            let all = Classes::new(&tree, metric);
+            assert_eq!(live.totals, all.totals);
+            assert_eq!(live.by_node, all.by_node);
+        }
+        let empty = Tree::new("uma0:", 4096);
+        live.extend_scan(&empty, Metric::Logical);
+        assert_eq!(live.totals, [0; 7]);
+        assert_eq!(live.by_node, [0]);
     }
 
     #[test]

@@ -29,6 +29,7 @@ enum Seg {
     AnyDepth,
     TitleId,
     Lit(String),
+    Suffix(String),
     Wild(String),
 }
 
@@ -88,6 +89,7 @@ impl Glob {
                 "**" => Seg::AnyDepth,
                 "{TID}" => Seg::TitleId,
                 _ if !s.contains('*') && !s.contains('?') => Seg::Lit(s.to_ascii_lowercase()),
+                _ if s.starts_with('*') && !s[1..].contains(['*', '?']) => Seg::Suffix(s[1..].to_ascii_lowercase()),
                 _ => Seg::Wild(s.to_ascii_lowercase()),
             })
             .collect();
@@ -120,6 +122,9 @@ impl Glob {
 fn match_segments(pat: &[Seg], path: &[&str]) -> bool {
     match pat.split_first() {
         None => path.is_empty(),
+        Some((Seg::AnyDepth, [])) => true,
+        Some((Seg::AnyDepth, [Seg::AnyDepth, ..])) => match_segments(&pat[1..], path),
+        Some((Seg::AnyDepth, rest @ [_])) => !path.is_empty() && match_segments(rest, &path[path.len() - 1..]),
         Some((Seg::AnyDepth, rest)) => (0..=path.len()).any(|skip| match_segments(rest, &path[skip..])),
         Some((seg, rest)) => {
             let Some((first, tail)) = path.split_first() else {
@@ -128,6 +133,7 @@ fn match_segments(pat: &[Seg], path: &[&str]) -> bool {
             let ok = match seg {
                 Seg::TitleId => is_title_id(first),
                 Seg::Lit(lit) => first.len() == lit.len() && first.eq_ignore_ascii_case(lit),
+                Seg::Suffix(end) => first.len() >= end.len() && first.as_bytes()[first.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes()),
                 Seg::Wild(w) => wildcard(w.as_bytes(), first.as_bytes()),
                 Seg::AnyDepth => unreachable!(),
             };
@@ -310,6 +316,20 @@ mod tests {
         assert!(!g.matches("ux0:x.vpk.part"));
         assert!(Glob::new("{dev}:data/psp2core-*.psp2dmp").matches("ux0:data/psp2core-123-abc.psp2dmp"));
         assert!(Glob::new("**/*.state*").matches("ux0:data/retroarch/states/zelda.state3"));
+    }
+
+    #[test]
+    fn suffixes_only_match_the_last_segment_after_a_globstar() {
+        let g = Glob::new("**/**/💾*.vpk");
+        assert!(g.matches("ux0:a/b/💾save.VPK"));
+        assert!(!g.matches("ux0:a/b/💾save.VPK/file"));
+        for name in ["", "A", ".vpk", "a.vPk", "📦.vpk", "温かい", "x.vpk.part"] {
+            let root = format!("ux0:{name}");
+            assert_eq!(Glob::new("**/*.vpk").matches(&root), wildcard(b"*.vpk", name.as_bytes()));
+        }
+        assert!(Glob::new("**/**").matches("ux0:"));
+        assert!(!Glob::new("**/*").matches("ux0:"));
+        assert!(Glob::new("**/roms/**").matches("ux0:data/roms/title/game.bin"));
     }
 
     #[test]
