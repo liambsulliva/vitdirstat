@@ -748,10 +748,11 @@ impl App {
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
-    /// The selection outline: 2 px, inset by 2 px.
+    /// The selection outline: 2 px, inset by 2 px on large tiles, or flush on
+    /// small/thin tiles so the cursor never disappears.
     pub fn selection_rect(&self) -> Option<Rect> {
         if self.mode != Mode::Map {
-            if self.rows.is_empty() || self.row > self.last_row() {
+            if self.rows.is_empty() || self.row > self.last_row() || self.row < self.scroll {
                 return None;
             }
             let y = LIST_TOP + (self.row - self.scroll) as i32 * ROW_H;
@@ -759,7 +760,16 @@ impl App {
             return Some(Rect::new(2, y + 2, MAIN.w - 4, h - 4));
         }
         let r = self.layout.tiles.get(self.selected?)?.rect;
-        Some(Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4)).filter(|r| r.w > 4 && r.h > 4)
+        if r.w <= 0 || r.h <= 0 {
+            return None;
+        }
+        let inset_x = if r.w >= 8 { 2 } else { 0 };
+        let inset_y = if r.h >= 8 { 2 } else { 0 };
+        let w = (r.w - 2 * inset_x).max(2);
+        let h = (r.h - 2 * inset_y).max(2);
+        let x = (r.x + inset_x).min(MAP.right() - w).max(MAP.x);
+        let y = (r.y + inset_y).min(MAP.bottom() - h).max(MAP.y);
+        Some(Rect::new(x, y, w, h))
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -852,7 +862,13 @@ impl App {
     /// Whether an overlay covers the screen, so the frontend leaves out
     /// the selection outline.
     pub fn has_overlay(&self) -> bool {
-        self.panel.is_some() || self.toast.is_some() || self.ops_open() || self.viewers.is_open()
+        self.panel.is_some() || self.ops_open() || self.viewers.is_open()
+    }
+
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    /// Whether `r` is covered by the active toast card.
+    pub fn toast_covers(&self, r: &Rect) -> bool {
+        self.toast_card.is_some_and(|t| t.intersects(r))
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
@@ -1640,21 +1656,41 @@ impl App {
     /// `bg-bg/70` backdrop, or the main area by 30% while the sidebar has
     /// focus, its `bg-bg/30`.
     pub fn expand(&self, out: &mut [u8], pitch: usize) {
+        let pal = self.palette.map(|c| (0xff00_0000 | c).to_le_bytes());
         let full = Rect::new(0, 0, SCREEN_W as i32, SCREEN_H as i32);
         let (keep, dimmed, amount) = match self.panel {
             Some(panel) => (panel, full, 0.7),
             None if self.focus == Focus::Sidebar => (Rect::default(), MAIN, 0.3),
             None => (full, Rect::default(), 0.0),
         };
+        if amount == 0.0 {
+            for (y, row) in self.pixels.chunks_exact(SCREEN_W).enumerate() {
+                let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
+                for (px, &p) in line.chunks_exact_mut(4).zip(row) {
+                    px.copy_from_slice(&pal[p as usize]);
+                }
+            }
+            return;
+        }
         let bg = self.palette[palette::BG as usize];
-        let dim = self.palette.map(|c| palette::blend(c, bg, amount));
+        let dim = self.palette.map(|c| (0xff00_0000 | palette::blend(c, bg, amount)).to_le_bytes());
         for (y, row) in self.pixels.chunks_exact(SCREEN_W).enumerate() {
+            let yi = y as i32;
             let line = &mut out[y * pitch..y * pitch + SCREEN_W * 4];
+            if yi < dimmed.y || yi >= dimmed.bottom() {
+                for (px, &p) in line.chunks_exact_mut(4).zip(row) {
+                    px.copy_from_slice(&pal[p as usize]);
+                }
+                continue;
+            }
+            let in_keep_y = yi >= keep.y && yi < keep.bottom();
+            let toast_y = self.toast_card.filter(|t| yi >= t.y && yi < t.bottom());
             for (x, (px, &p)) in line.chunks_exact_mut(4).zip(row).enumerate() {
-                let (x, y) = (x as i32, y as i32);
-                let bright = keep.contains(x, y) || self.toast_card.is_some_and(|t| t.contains(x, y));
-                let colours = if dimmed.contains(x, y) && !bright { &dim } else { &self.palette };
-                px.copy_from_slice(&(0xff00_0000 | colours[p as usize]).to_le_bytes());
+                let xi = x as i32;
+                let bright = (in_keep_y && xi >= keep.x && xi < keep.right())
+                    || toast_y.is_some_and(|t| xi >= t.x && xi < t.right());
+                let colours = if xi >= dimmed.x && xi < dimmed.right() && !bright { &dim } else { &pal };
+                px.copy_from_slice(&colours[p as usize]);
             }
         }
     }

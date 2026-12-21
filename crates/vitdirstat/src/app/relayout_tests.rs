@@ -88,3 +88,38 @@ fn a_held_relayout_still_lays_out_a_new_folder() {
     app.relayout_held(&tree, status());
     assert_eq!(app.recomputed.layouts, 2, "the new view needs its own layout");
 }
+
+#[test]
+fn selection_rect_stays_visible_on_thin_tiles() {
+    let mut tree = Tree::new("ux0:", 4096);
+    tree.add_file(tree.root(), "huge.bin", 100 << 20);
+    tree.add_file(tree.root(), "sliver.bin", 500_000);
+    tree.sort_children(Metric::Allocated);
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, status());
+    let thin: Vec<usize> = app
+        .layout
+        .selectable()
+        .filter(|&i| {
+            let r = app.layout.tiles[i].rect;
+            r.w < 8 || r.h < 8
+        })
+        .collect();
+    assert!(!thin.is_empty(), "expected at least one thin tile");
+    for i in thin {
+        app.selected = Some(i);
+        let r = app.selection_rect().expect("thin tile still has a selection rect");
+        assert!(r.w >= 2 && r.h >= 2, "{r:?}");
+    }
+}
+
+#[test]
+fn toast_only_hides_selection_when_it_overlaps() {
+    let tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.toast = Some("Saved.".into());
+    app.relayout(&tree, status());
+    assert!(!app.has_overlay(), "a toast doesn't hide the whole map's cursor");
+    let top_rect = vitdirstat_core::Rect::new(24, 92, 50, 50);
+    assert!(!app.toast_covers(&top_rect));
+}

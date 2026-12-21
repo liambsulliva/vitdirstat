@@ -18,16 +18,7 @@ pub const SCREEN_H: usize = 544;
 
 /// A 4×4 ordered dither: the P8 ramp has 6 levels, and this spreads the
 /// shades between them over neighbouring pixels.
-const BAYER: [[f32; 4]; 4] = {
-    const M: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    let mut out = [[0.0; 4]; 4];
-    let mut i = 0;
-    while i < 16 {
-        out[i / 4][i % 4] = (M[i / 4][i % 4] as f32 + 0.5) / 16.0;
-        i += 1;
-    }
-    out
-};
+const BAYER_M: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 /// Hit-test value for pixels outside every tile.
 pub const NO_TILE: u32 = u32::MAX;
@@ -144,6 +135,8 @@ impl Layout {
         // (node, its rect, its depth, its tile, its depth-1 tile)
         queue.push_back((view, bounds, 0u8, NO_TILE, NO_TILE));
         let mut items: Vec<(u64, TileKind)> = Vec::new();
+        let mut weights: Vec<f64> = Vec::new();
+        let mut areas: Vec<f64> = Vec::new();
         let mut cells: Vec<Rect> = Vec::new();
         while let Some((node, rect, depth, parent, top)) = queue.pop_front() {
             let g = opts.gutters[(depth as usize).min(3)];
@@ -152,9 +145,10 @@ impl Layout {
                 continue;
             }
             collect_items(tree, node, content, opts, &mut items);
-            let weights: Vec<f64> = items.iter().map(|&(w, _)| w as f64).collect();
+            weights.clear();
+            weights.extend(items.iter().map(|&(w, _)| w as f64));
             cells.clear();
-            squarify(&weights, content, &mut cells);
+            squarify_into(&weights, content, &mut areas, &mut cells);
             for (&(_, kind), cell) in items.iter().zip(&cells) {
                 let visible = Rect::new(cell.x, cell.y, cell.w - g, cell.h - g);
                 if visible.w <= 0 || visible.h <= 0 {
@@ -239,9 +233,12 @@ impl Layout {
             let y1 = r.bottom().clamp(0, rows as i32) as usize;
             (x0, x1, y0, y1)
         };
-        let (mut col_shade, mut row_shade): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+        let (mut col_shade, mut row_shade): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
         let mut fill = |pixels: &mut [u8], hit: &mut [u32], r: Rect, colour: u8, id: u32| {
             let (x0, x1, y0, y1) = clip(r);
+            if x0 >= x1 || y0 >= y1 {
+                return;
+            }
             if palette::category_of(colour).is_none() {
                 for y in y0..y1 {
                     let row = y * stride;
@@ -251,17 +248,19 @@ impl Layout {
                 return;
             }
             // The shade at a pixel is 1 - max(fx, fy): the lower of the
-            // column's and the row's.
-            let along = |p: usize, start: i32, len: i32| palette::ramp_position(1.0 - (p as f64 - start as f64 + 0.5) / len as f64);
+            // column's and the row's, quantized to integer Bayer steps once per edge.
+            let base = palette::shaded(colour, 0);
+            let along = |p: usize, start: i32, len: i32| palette::quantized_shade(1.0 - (p as f64 - start as f64 + 0.5) / len as f64);
             col_shade.clear();
             col_shade.extend((x0..x1).map(|x| along(x, r.x, r.w)));
             row_shade.clear();
             row_shade.extend((y0..y1).map(|y| along(y, r.y, r.h)));
             for (y, &ry) in (y0..y1).zip(&row_shade) {
                 let row = y * stride;
-                let bayer = &BAYER[y % 4];
-                for (x, (px, &cx)) in (x0..x1).zip(pixels[row + x0..row + x1].iter_mut().zip(&col_shade)) {
-                    *px = palette::shaded(colour, palette::level(cx.min(ry), bayer[x % 4]));
+                let bayer = &BAYER_M[y & 3];
+                for (i, (px, &cx)) in pixels[row + x0..row + x1].iter_mut().zip(&col_shade).enumerate() {
+                    let v = cx.min(ry);
+                    *px = base + (v >> 4) + u8::from((v & 15) > bayer[(x0 + i) & 3]);
                 }
                 hit[row + x0..row + x1].fill(id);
             }
@@ -339,9 +338,9 @@ impl Classes {
             }
             match node.kind {
                 NodeKind::File => {
-                    let mut one = [0u64; 7];
-                    one[((node.class >> 4) as usize).min(6)] = node.measure(metric);
-                    add(&mut sums, to, &one);
+                    let cat = ((node.class >> 4) as usize).min(6);
+                    let dst = &mut sums[to as usize][cat];
+                    *dst = dst.saturating_add(node.measure(metric));
                 }
                 NodeKind::Dir => {
                     let own = sums[slot[id] as usize];
@@ -403,7 +402,7 @@ fn collect_items(tree: &Tree, node: NodeId, content: Rect, opts: &Options, items
             .map(|c| (tree.node(c).measure(opts.metric), TileKind::Node(c)))
             .filter(|&(w, _)| w > 0),
     );
-    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     let total: u64 = items.iter().fold(0u64, |a, i| a.saturating_add(i.0));
     if total == 0 {
         return;
@@ -426,13 +425,19 @@ fn collect_items(tree: &Tree, node: NodeId, content: Rect, opts: &Options, items
 /// rectangle per weight in order. Rectangles can come out empty when a
 /// weight rounds to nothing.
 pub fn squarify(weights: &[f64], rect: Rect, out: &mut Vec<Rect>) {
+    let mut areas = Vec::with_capacity(weights.len());
+    squarify_into(weights, rect, &mut areas, out);
+}
+
+fn squarify_into(weights: &[f64], rect: Rect, areas: &mut Vec<f64>, out: &mut Vec<Rect>) {
     let total: f64 = weights.iter().sum();
     if total <= 0.0 || rect.w <= 0 || rect.h <= 0 {
         out.extend(weights.iter().map(|_| Rect::new(rect.x, rect.y, 0, 0)));
         return;
     }
     let scale = rect.w as f64 * rect.h as f64 / total;
-    let areas: Vec<f64> = weights.iter().map(|w| w * scale).collect();
+    areas.clear();
+    areas.extend(weights.iter().map(|w| w * scale));
     let (mut x, mut y) = (rect.x as f64, rect.y as f64);
     let (x_end, y_end) = (rect.right() as f64, rect.bottom() as f64);
     let mut i = 0;

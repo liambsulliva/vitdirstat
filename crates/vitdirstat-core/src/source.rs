@@ -68,6 +68,11 @@ impl Walker {
         self.pending.pop()
     }
 
+    /// Moves every queued directory into `out`, for a parallel scanner.
+    pub fn drain_pending(&mut self, out: &mut Vec<(NodeId, String)>) {
+        out.append(&mut self.pending);
+    }
+
     pub fn is_done(&self) -> bool {
         self.pending.is_empty()
     }
@@ -88,7 +93,7 @@ impl Walker {
             child_path.clear();
             child_path.push_str(path);
             join(&mut child_path, &e.name);
-            e.class = rules.classify(&Subject::new(&child_path, e.is_dir)).pack();
+            e.class = rules.classify_pack(&Subject::new(&child_path, e.is_dir));
         }
     }
 

@@ -318,44 +318,168 @@ fn write_problem(e: &std::io::Error) -> &'static str {
 }
 
 fn scan(device: &Device) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Condvar;
+    use vitdirstat_core::Entry;
+
+    const WORKERS: usize = 4;
+
+    type ReadyItem = (NodeId, String, Vec<Entry>, Result<(), i32>);
+    struct Pool {
+        pending: Vec<(NodeId, String)>,
+        ready: Vec<ReadyItem>,
+        in_flight: usize,
+        stopped: bool,
+    }
+
     let started = Instant::now();
     let rules = Rules::builtin();
-    let mut source = VitaSource;
-    let mut entries = Vec::new();
-    loop {
-        let next = lock(&device.scan).walker.next_dir();
-        let Some((dir, path)) = next else { break };
-        // USB mode took the device: stop here and keep what was read.
-        let Ok(_held) = usb_lock::hold(&path) else {
-            let mut s = lock(&device.scan);
-            s.tree.sort_children(Metric::Allocated);
-            s.tree.set_unscanned(0);
-            s.done = true;
-            log!("{} scan stopped for USB mode after {} folders", device.name, s.walker.dirs_read());
-            return;
-        };
-        entries.clear();
-        let result = source.read_dir(&path, &mut entries);
-        Walker::classify(&path, &mut entries, &rules);
+    let mut initial = Vec::new();
+    lock(&device.scan).walker.drain_pending(&mut initial);
+    let pool = Mutex::new(Pool { pending: initial, ready: Vec::new(), in_flight: 0, stopped: false });
+    let cvar = Condvar::new();
+    let io_ms = AtomicU64::new(0);
+    let classify_ms = AtomicU64::new(0);
+    let lock_ms = AtomicU64::new(0);
+    let apply_ms = AtomicU64::new(0);
+
+    let apply_batch = |batch: Vec<ReadyItem>, new_pending: &mut Vec<(NodeId, String)>| {
+        let t = Instant::now();
         let mut s = lock(&device.scan);
+        lock_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let t = Instant::now();
         let Scan { tree, walker, .. } = &mut *s;
-        walker.apply(tree, dir, &path, &entries, None);
-        if let Err(e) = result {
-            walker.fail(tree, dir);
-            log!("can't read {path}: {:#010x}", e as u32);
+        for (dir, path, entries, result) in batch {
+            walker.apply(tree, dir, &path, &entries, None);
+            if let Err(e) = result {
+                walker.fail(tree, dir);
+                log!("can't read {path}: {:#010x}", e as u32);
+            }
         }
-    }
-    // Copy the finished tree under the lock and encode it outside, so the
-    // frontend never waits on the encode.
-    let (tree, meta) = {
+        walker.drain_pending(new_pending);
+        apply_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+    };
+
+    let worker = || {
+        let mut source = VitaSource;
+        let mut new_pending = Vec::new();
+        loop {
+            let next = {
+                let mut p = lock(&pool);
+                loop {
+                    if p.stopped {
+                        return;
+                    }
+                    if let Some(item) = p.pending.pop() {
+                        p.in_flight += 1;
+                        break Some(item);
+                    }
+                    if !p.ready.is_empty() {
+                        let batch = std::mem::take(&mut p.ready);
+                        drop(p);
+                        new_pending.clear();
+                        apply_batch(batch, &mut new_pending);
+                        p = lock(&pool);
+                        p.pending.append(&mut new_pending);
+                        cvar.notify_all();
+                        continue;
+                    }
+                    if p.in_flight == 0 {
+                        cvar.notify_all();
+                        return;
+                    }
+                    p = cvar.wait(p).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let Some((dir, path)) = next else { return };
+            // USB mode took the device: stop every worker and keep what was read.
+            let Ok(_held) = usb_lock::hold(&path) else {
+                let mut p = lock(&pool);
+                p.in_flight -= 1;
+                p.stopped = true;
+                cvar.notify_all();
+                return;
+            };
+            let mut entries = Vec::new();
+            let t = Instant::now();
+            let result = source.read_dir(&path, &mut entries);
+            io_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+            let t = Instant::now();
+            Walker::classify(&path, &mut entries, &rules);
+            classify_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+
+            let maybe_flush = {
+                let mut p = lock(&pool);
+                p.in_flight -= 1;
+                p.ready.push((dir, path, entries, result));
+                if let Ok(s) = device.scan.try_lock() {
+                    let batch = std::mem::take(&mut p.ready);
+                    Some((s, batch))
+                } else {
+                    cvar.notify_one();
+                    None
+                }
+            };
+            if let Some((mut s, batch)) = maybe_flush {
+                let t = Instant::now();
+                let Scan { tree, walker, .. } = &mut *s;
+                for (dir, path, entries, result) in batch {
+                    walker.apply(tree, dir, &path, &entries, None);
+                    if let Err(e) = result {
+                        walker.fail(tree, dir);
+                        log!("can't read {path}: {:#010x}", e as u32);
+                    }
+                }
+                new_pending.clear();
+                walker.drain_pending(&mut new_pending);
+                apply_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+                drop(s);
+                if !new_pending.is_empty() {
+                    let mut p = lock(&pool);
+                    p.pending.append(&mut new_pending);
+                    cvar.notify_all();
+                }
+            }
+        }
+    };
+
+    thread::scope(|s| {
+        for i in 1..WORKERS {
+            let _ = thread::Builder::new().name(format!("scan-{i}")).stack_size(SCAN_STACK).spawn_scoped(s, worker);
+        }
+        worker();
+    });
+
+    let stopped = lock(&pool).stopped;
+    if stopped {
         let mut s = lock(&device.scan);
         s.tree.sort_children(Metric::Allocated);
         s.tree.set_unscanned(0);
         s.done = true;
+        log!("{} scan stopped for USB mode after {} folders", device.name, s.walker.dirs_read());
+        return;
+    }
+
+    // Copy the finished tree under the lock and encode it outside, so the
+    // frontend never waits on the encode.
+    let (tree, meta) = {
+        let t = Instant::now();
+        let mut s = lock(&device.scan);
+        lock_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let sort_start = Instant::now();
+        s.tree.sort_children(Metric::Allocated);
+        let sort_ms = sort_start.elapsed().as_millis();
+        s.tree.set_unscanned(0);
+        s.done = true;
         log!(
-            "{} scan done in {} ms: {} nodes, {} folders, {} unreadable, {} bytes on disk",
+            "{} scan done in {} ms (io {} ms, classify {} ms, lock {} ms, apply {} ms, sort {} ms): {} nodes, {} folders, {} unreadable, {} bytes on disk",
             device.name,
             started.elapsed().as_millis(),
+            io_ms.load(Ordering::Relaxed),
+            classify_ms.load(Ordering::Relaxed),
+            lock_ms.load(Ordering::Relaxed),
+            apply_ms.load(Ordering::Relaxed),
+            sort_ms,
             s.tree.len(),
             s.walker.dirs_read(),
             s.walker.errors(),
@@ -869,17 +993,30 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
         }
         last_bar = bar;
         canvas.copy(&screen, None, None)?;
-        // A toast or the menu covers the map, so the outline would cross it.
-        let marked = if app.has_overlay() { Vec::new() } else { with_tree_ref(devices, open, &combined, |tree| app.marked_rects(tree)).unwrap_or_default() };
+        // A modal covers the map, so the outline would cross it; a toast only
+        // hides rects it actually intersects.
+        let marked = if app.has_overlay() {
+            Vec::new()
+        } else {
+            with_tree_ref(devices, open, &combined, |tree| app.marked_rects(tree))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| !app.toast_covers(r))
+                .collect()
+        };
         canvas.set_draw_color(Color::RGB(0xff, 0xd6, 0x0a));
         for r in marked {
             canvas.draw_rect(SdlRect::new(r.x, r.y, r.w as u32, r.h as u32))?;
-            canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2).max(1) as u32, (r.h - 2).max(1) as u32))?;
+            if r.w > 2 && r.h > 2 {
+                canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2) as u32, (r.h - 2) as u32))?;
+            }
         }
-        if let Some(r) = app.selection_rect().filter(|_| !app.has_overlay()) {
+        if let Some(r) = app.selection_rect().filter(|r| !app.has_overlay() && !app.toast_covers(r)) {
             canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));
             canvas.draw_rect(SdlRect::new(r.x, r.y, r.w as u32, r.h as u32))?;
-            canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2) as u32, (r.h - 2) as u32))?;
+            if r.w > 2 && r.h > 2 {
+                canvas.draw_rect(SdlRect::new(r.x + 1, r.y + 1, (r.w - 2) as u32, (r.h - 2) as u32))?;
+            }
         }
         if let Some(p) = progress {
             canvas.set_draw_color(Color::RGB(0xff, 0xff, 0xff));

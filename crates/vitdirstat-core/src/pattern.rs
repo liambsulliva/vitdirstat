@@ -28,7 +28,44 @@ enum DevicePat {
 enum Seg {
     AnyDepth,
     TitleId,
+    Lit(String),
     Wild(String),
+}
+
+/// A path split into its device and non-empty segments, on the stack for
+/// normal depths so rule matching doesn't allocate per glob.
+pub enum PathParts<'a> {
+    Stack([&'a str; 32], usize),
+    Heap(Vec<&'a str>),
+}
+
+impl<'a> PathParts<'a> {
+    pub fn split(path: &'a str) -> (&'a str, PathParts<'a>) {
+        let (device, rest) = path.split_once(':').unwrap_or(("", path));
+        let mut buf = [""; 32];
+        let mut len = 0;
+        let mut iter = rest.split('/').filter(|s| !s.is_empty());
+        for seg in iter.by_ref() {
+            if len < buf.len() {
+                buf[len] = seg;
+                len += 1;
+            } else {
+                let mut v = Vec::with_capacity(64);
+                v.extend_from_slice(&buf);
+                v.push(seg);
+                v.extend(iter);
+                return (device, PathParts::Heap(v));
+            }
+        }
+        (device, PathParts::Stack(buf, len))
+    }
+
+    pub fn as_slice(&self) -> &[&'a str] {
+        match self {
+            PathParts::Stack(buf, len) => &buf[..*len],
+            PathParts::Heap(v) => v,
+        }
+    }
 }
 
 impl Glob {
@@ -50,6 +87,7 @@ impl Glob {
             .map(|s| match s {
                 "**" => Seg::AnyDepth,
                 "{TID}" => Seg::TitleId,
+                _ if !s.contains('*') && !s.contains('?') => Seg::Lit(s.to_ascii_lowercase()),
                 _ => Seg::Wild(s.to_ascii_lowercase()),
             })
             .collect();
@@ -58,17 +96,24 @@ impl Glob {
 
     /// Matches a full path such as `ux0:app/PCSE00001/eboot.bin`.
     pub fn matches(&self, path: &str) -> bool {
-        let (device, rest) = path.split_once(':').unwrap_or(("", path));
+        let (device, parts) = PathParts::split(path);
+        self.matches_parts(device, parts.as_slice())
+    }
+
+    /// Matches a path already split by [`PathParts::split`].
+    pub fn matches_parts(&self, device: &str, parts: &[&str]) -> bool {
+        if let Some(Seg::Lit(lit)) = self.segments.first() {
+            let Some(first) = parts.first() else { return false };
+            if first.len() != lit.len() || !first.eq_ignore_ascii_case(lit) {
+                return false;
+            }
+        }
         let device_ok = match &self.device {
             DevicePat::Any => true,
             DevicePat::User => USER_DEVICES.iter().any(|d| d.eq_ignore_ascii_case(device)),
             DevicePat::Name(n) => n.eq_ignore_ascii_case(device),
         };
-        if !device_ok {
-            return false;
-        }
-        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-        match_segments(&self.segments, &parts)
+        device_ok && match_segments(&self.segments, parts)
     }
 }
 
@@ -82,6 +127,7 @@ fn match_segments(pat: &[Seg], path: &[&str]) -> bool {
             };
             let ok = match seg {
                 Seg::TitleId => is_title_id(first),
+                Seg::Lit(lit) => first.len() == lit.len() && first.eq_ignore_ascii_case(lit),
                 Seg::Wild(w) => wildcard(w.as_bytes(), first.as_bytes()),
                 Seg::AnyDepth => unreachable!(),
             };
@@ -202,8 +248,7 @@ impl IdPattern {
     }
 
     pub fn matches(&self, s: &str) -> bool {
-        let upper = s.to_ascii_uppercase();
-        match_tokens(&self.tokens, 0, upper.as_bytes())
+        match_tokens(&self.tokens, 0, s.as_bytes())
     }
 }
 
@@ -220,10 +265,13 @@ fn match_tokens(tokens: &[(Tok, u8)], done: u8, s: &[u8]) -> bool {
     }
     let next = |len: usize| match_tokens(tokens, done + 1, &s[len..]);
     match tok {
-        Tok::Lit(c) => s.first() == Some(c) && next(1),
+        Tok::Lit(c) => s.first().is_some_and(|b| b.to_ascii_uppercase() == *c) && next(1),
         Tok::Digit => s.first().is_some_and(u8::is_ascii_digit) && next(1),
-        Tok::Class(ranges) => s.first().is_some_and(|c| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(c))) && next(1),
-        Tok::Alt(alts) => alts.iter().any(|a| s.starts_with(a) && next(a.len())),
+        Tok::Class(ranges) => s.first().is_some_and(|b| {
+            let u = b.to_ascii_uppercase();
+            ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&u))
+        }) && next(1),
+        Tok::Alt(alts) => alts.iter().any(|a| s.len() >= a.len() && s[..a.len()].eq_ignore_ascii_case(a) && next(a.len())),
     }
 }
 
