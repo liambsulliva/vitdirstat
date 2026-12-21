@@ -324,16 +324,12 @@ struct ScanTotals {
 impl Classes {
     pub fn new(tree: &Tree, metric: Metric) -> Classes {
         let mut classes = Classes::default();
-        classes.update(tree, metric, false);
+        classes.update_scan(tree, metric, false);
         classes
     }
 
     //* only a single device scan appends without renumbering nodes
-    pub fn extend_scan(&mut self, tree: &Tree, metric: Metric) {
-        self.update(tree, metric, true);
-    }
-
-    fn update(&mut self, tree: &Tree, metric: Metric, live: bool) {
+    pub fn update_scan(&mut self, tree: &Tree, metric: Metric, live: bool) {
         let mut scan = self.scan.take().unwrap_or_default();
         if scan.slot.is_empty() || scan.metric != metric || scan.slot.len() > tree.len() {
             self.by_node.clear();
@@ -828,13 +824,24 @@ mod tests {
             tree.node_mut(file).class = ((i % 7) as u8) << 4 | 2;
             tree.set_unscanned(500_000 - i as u64);
             let metric = if i < 30 { Metric::Allocated } else { Metric::Logical };
-            live.extend_scan(&tree, metric);
+            live.update_scan(&tree, metric, true);
             let all = Classes::new(&tree, metric);
             assert_eq!(live.totals, all.totals);
             assert_eq!(live.by_node, all.by_node);
         }
+        let mut finished = live.clone();
+        let file = tree.add_file(first, "last", 1234);
+        tree.node_mut(file).class = 0x42;
+        tree.set_unscanned(0);
+        tree.sort_children(Metric::Allocated);
+        finished.update_scan(&tree, Metric::Logical, false);
+        let all = Classes::new(&tree, Metric::Logical);
+        assert_eq!(finished.totals, all.totals);
+        assert_eq!(finished.by_node, all.by_node);
+        assert!(finished.scan.is_none());
+
         let empty = Tree::new("uma0:", 4096);
-        live.extend_scan(&empty, Metric::Logical);
+        live.update_scan(&empty, Metric::Logical, true);
         assert_eq!(live.totals, [0; 7]);
         assert_eq!(live.by_node, [0]);
     }

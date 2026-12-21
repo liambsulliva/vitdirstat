@@ -139,6 +139,8 @@ fn a_live_scan_never_caches_a_partial_map() {
         app.relayout_held(&tree, live);
         assert_eq!(app.recomputed, held);
     }
+    let last = tree.add_file(0, "last", 100_000_000);
+    tree.node_mut(last).class = 0x50;
     tree.sort_children(Metric::Allocated);
     app.relayout(&tree, status());
     assert_eq!(app.class_cache.len(), 1);
@@ -147,6 +149,21 @@ fn a_live_scan_never_caches_a_partial_map() {
     fresh.relayout(&tree, status());
     assert_eq!(app.totals, fresh.totals);
     assert_eq!(app.layout.tiles, fresh.layout.tiles);
+}
+
+#[test]
+fn owners_can_change_before_the_last_live_map() {
+    let mut tree = card();
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.relayout(&tree, Status { progress: Some(0.99), ..status() });
+    let files = app.totals.iter().sum::<u64>();
+    for id in 0..tree.len() as u32 {
+        tree.node_mut(id).class = 0x20;
+    }
+    app.forget_classes();
+    app.relayout(&tree, status());
+    assert_eq!(app.totals[0], 0);
+    assert_eq!(app.totals[2], files);
 }
 
 #[test]

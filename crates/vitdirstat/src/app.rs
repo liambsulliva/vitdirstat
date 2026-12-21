@@ -488,7 +488,8 @@ impl App {
         // the colour classes, the totals and the layout are kept until it
         // or the open folder changes, so most inputs only redraw.
         let live = status.progress.is_some();
-        if !live && self.status.progress.is_some() && self.tree_key.is_some() {
+        let finishing = !live && self.status.progress.is_some() && self.tree_key.is_some();
+        if finishing {
             self.forget_classes();
         }
         let mut key = tree_key(tree);
@@ -504,15 +505,15 @@ impl App {
         }
         if self.tree_key != Some(key) {
             let t = std::time::Instant::now();
-            if live {
+            if live || finishing {
                 self.recomputed.classes += 1;
                 if tree.name(tree.root()).is_empty() {
                     self.classes = Classes::new(tree, self.options.metric);
                 } else {
-                    if self.tree_key.is_none() {
+                    if !finishing && self.tree_key.is_none() {
                         self.classes = Classes::default();
                     }
-                    self.classes.extend_scan(tree, self.options.metric);
+                    self.classes.update_scan(tree, self.options.metric, live);
                 }
             } else {
                 self.classes = match self.class_cache.iter().position(|(k, _)| *k == key) {
@@ -522,6 +523,8 @@ impl App {
                         Classes::new(tree, self.options.metric)
                     }
                 };
+            }
+            if !live {
                 remember(&mut self.class_cache, key, self.classes.clone());
             }
             self.totals = self.classes.totals;
