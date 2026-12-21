@@ -17,6 +17,8 @@ mod log;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod rescan;
 mod recovery;
+#[cfg(any(test, target_os = "vita"))]
+mod scan;
 mod settings;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod tailnet;

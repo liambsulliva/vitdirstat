@@ -161,9 +161,23 @@ fn owners_can_change_before_the_last_live_map() {
         tree.node_mut(id).class = 0x20;
     }
     app.forget_classes();
+    app.prime_classes(&tree, super::Classes::new(&tree, Metric::Allocated));
+    let updates = app.recomputed.classes;
     app.relayout(&tree, status());
+    assert_eq!(app.recomputed.classes, updates);
     assert_eq!(app.totals[0], 0);
     assert_eq!(app.totals[2], files);
+}
+
+#[test]
+fn logical_sizes_ignore_totals_prepared_for_allocated_space() {
+    let mut tree = Tree::new("ux0:", 4096);
+    tree.add_file(0, "small", 42);
+    let mut app = App::new(&tree, Box::new(NoFont));
+    app.options.metric = Metric::Logical;
+    app.prime_classes(&tree, super::Classes::new(&tree, Metric::Allocated));
+    app.relayout(&tree, status());
+    assert_eq!(app.totals.iter().sum::<u64>(), 42);
 }
 
 #[test]

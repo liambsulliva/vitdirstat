@@ -391,7 +391,7 @@ struct VitaFs;
 impl FtpFs for VitaFs {
     fn list(&self, path: &str) -> io::Result<Vec<FtpEntry>> {
         let mut out = Vec::new();
-        VitaSource.read_dir(path, &mut out).map_err(|e| io::Error::other(format!("{e:#010x}")))?;
+        VitaSource::default().read_dir(path, &mut out).map_err(|e| io::Error::other(format!("{e:#010x}")))?;
         Ok(out.into_iter().map(|e| FtpEntry { name: e.name, size: e.size, is_dir: e.is_dir }).collect())
     }
     fn open(&self, path: &str) -> io::Result<Box<dyn Read + Send>> {

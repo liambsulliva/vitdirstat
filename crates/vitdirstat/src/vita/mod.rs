@@ -3,6 +3,7 @@
 
 mod all_tree;
 mod card;
+mod clocks;
 mod fileops;
 mod connect;
 mod font;
@@ -26,19 +27,20 @@ use sdl2::event::Event;
 use sdl2::pixels::{Color, PixelFormatEnum};
 use sdl2::rect::Rect as SdlRect;
 use vitasdk_sys::{SceRtcTick, sceRtcConvertUtcToLocalTime, sceRtcGetCurrentTick};
-use vitdirstat_core::layout::{SCREEN_H, SCREEN_W};
+use vitdirstat_core::layout::{Classes, SCREEN_H, SCREEN_W};
 use vitdirstat_core::snapshot::{self, Meta};
 use vitdirstat_core::ownership;
 use vitdirstat_core::report::{self, DeviceScan};
-use vitdirstat_core::{DirSource, Metric, NodeId, Rules, Tree, Walker, format};
+use vitdirstat_core::{Metric, NodeId, Rules, Tree, format};
 
 use crate::app::tailnet::Request as TailnetRequest;
 use crate::app::{Action, App, Button, Status, Usage};
+use crate::scan::Scan;
 use crate::store;
 use crate::usb::lock as usb_lock;
 use crate::log::log;
 use crate::tailnet::flow::Job;
-use io::{SAFE_MODE_ERROR, VitaSource};
+use io::SAFE_MODE_ERROR;
 
 const DATA_DIR: &str = "ux0:data/VitDirStat";
 const LOG_PATH: &str = "ux0:data/VitDirStat/log.txt";
@@ -68,25 +70,6 @@ const SCAN_STACK: usize = 256 * 1024;
 const ALL_TREE_AFTER: Duration = Duration::from_secs(2);
 /// Used when devctl fails; the usual exFAT cluster on Sony cards.
 const FALLBACK_CLUSTER: u64 = 32 * 1024;
-
-struct Scan {
-    tree: Tree,
-    walker: Walker,
-    done: bool,
-    /// When the scan finished, in seconds since the Unix epoch.
-    scanned_at: u64,
-    /// The device's space when the scan started.
-    usage: Usage,
-    /// Something the user should hear about, such as a failed save; the
-    /// frontend shows it once.
-    problem: Option<String>,
-    /// Classes changed after the scan (owners were worked out), so what the
-    /// app derived from them is out of date.
-    reclassified: bool,
-    /// A rescan after a file operation replaced the tree: each old node's
-    /// new id, or `NO_NODE` for one that's gone.
-    remap: Option<Vec<NodeId>>,
-}
 
 /// One mounted device and its scan.
 struct Device {
@@ -130,10 +113,8 @@ pub fn run() {
     for name in DEVICES {
         let Some((usage, cluster)) = device_state(name) else { continue };
         let scan = match load_cache(name, usage, cluster) {
-            Some((tree, meta)) => {
-                Scan { walker: Walker::new(&tree), tree, done: true, scanned_at: meta.scanned_at, usage, problem: None, reclassified: false, remap: None }
-            }
-            None => fresh_scan(name, usage, cluster),
+            Some((tree, meta)) => Scan::new(tree, usage, Some(meta.scanned_at)),
+            None => Scan::new(Tree::new(name, cluster), usage, None),
         };
         let device = Arc::new(Device { name, scan: Mutex::new(scan), saving: Mutex::new(()) });
         if !lock(&device.scan).done {
@@ -210,11 +191,6 @@ fn device_state(name: &str) -> Option<(Usage, u64)> {
     }
 }
 
-fn fresh_scan(name: &str, usage: Usage, cluster: u64) -> Scan {
-    let tree = Tree::new(name, cluster);
-    Scan { walker: Walker::new(&tree), tree, done: false, scanned_at: 0, usage, problem: None, reclassified: false, remap: None }
-}
-
 /// Scans `queue` one device after another on one thread, so two devices
 /// on the same card don't compete for it. With `refresh`, each device's
 /// space is read again first, off the frame that asked for the scan.
@@ -265,8 +241,11 @@ fn load_cache(name: &str, usage: Usage, cluster: u64) -> Option<(Tree, Meta)> {
 /// Writes the cache crash-safely (see `store`), then records the device's
 /// free space after the write, so the write doesn't count as a change.
 /// Returns a message for the user when the save failed.
-fn save_cache(device: &Device, bytes: &[u8]) -> Option<String> {
+fn save_cache(device: &Device, revision: u64, bytes: &[u8]) -> Option<String> {
     let _held = lock(&device.saving);
+    if lock(&device.scan).revision != revision {
+        return None;
+    }
     let started = Instant::now();
     let path = device.cache_path();
     let Ok(_on_card) = usb_lock::hold(&path) else {
@@ -312,195 +291,97 @@ fn write_problem(e: &std::io::Error) -> &'static str {
 }
 
 fn scan(device: &Device) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Condvar;
-    use vitdirstat_core::Entry;
+    use crate::scan::{Queue, Times};
 
-    const WORKERS: usize = 4;
-
-    type ReadyItem = (NodeId, String, Vec<Entry>, Result<(), i32>);
-    struct Pool {
-        pending: Vec<(NodeId, String)>,
-        ready: Vec<ReadyItem>,
-        in_flight: usize,
-        stopped: bool,
-    }
+    const WORKERS: usize = 2;
+    let clocks = clocks::ScanClocks::raise();
+    log!("{} scan workers: {WORKERS}", device.name);
 
     let started = Instant::now();
     let rules = Rules::builtin();
-    let mut initial = Vec::new();
-    lock(&device.scan).walker.drain_pending(&mut initial);
-    let pool = Mutex::new(Pool { pending: initial, ready: Vec::new(), in_flight: 0, stopped: false });
-    let cvar = Condvar::new();
-    let io_ms = AtomicU64::new(0);
-    let classify_ms = AtomicU64::new(0);
-    let lock_ms = AtomicU64::new(0);
-    let apply_ms = AtomicU64::new(0);
-
-    let apply_batch = |batch: Vec<ReadyItem>, new_pending: &mut Vec<(NodeId, String)>| {
-        let t = Instant::now();
-        let mut s = lock(&device.scan);
-        lock_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-        let t = Instant::now();
-        let Scan { tree, walker, .. } = &mut *s;
-        for (dir, path, entries, result) in batch {
-            walker.apply(tree, dir, &path, &entries, None);
-            if let Err(e) = result {
-                walker.fail(tree, dir);
-                log!("can't read {path}: {:#010x}", e as u32);
-            }
-        }
-        walker.drain_pending(new_pending);
-        apply_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-    };
+    let queue = Queue::new(&mut lock(&device.scan).walker);
+    let times = Mutex::new(Times::default());
+    #[cfg(feature = "scan-profile")]
+    let profile = Mutex::new(io::ReadTimes::default());
 
     let worker = || {
-        let mut source = VitaSource;
-        let mut new_pending = Vec::new();
-        loop {
-            let next = {
-                let mut p = lock(&pool);
-                loop {
-                    if p.stopped {
-                        return;
-                    }
-                    if let Some(item) = p.pending.pop() {
-                        p.in_flight += 1;
-                        break Some(item);
-                    }
-                    if !p.ready.is_empty() {
-                        let batch = std::mem::take(&mut p.ready);
-                        drop(p);
-                        new_pending.clear();
-                        apply_batch(batch, &mut new_pending);
-                        p = lock(&pool);
-                        p.pending.append(&mut new_pending);
-                        cvar.notify_all();
-                        continue;
-                    }
-                    if p.in_flight == 0 {
-                        cvar.notify_all();
-                        return;
-                    }
-                    p = cvar.wait(p).unwrap_or_else(|e| e.into_inner());
-                }
-            };
-            let Some((dir, path)) = next else { return };
-            // USB mode took the device: stop every worker and keep what was read.
-            let Ok(_held) = usb_lock::hold(&path) else {
-                let mut p = lock(&pool);
-                p.in_flight -= 1;
-                p.stopped = true;
-                cvar.notify_all();
-                return;
-            };
-            let mut entries = Vec::new();
-            let t = Instant::now();
-            let result = source.read_dir(&path, &mut entries);
-            io_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-            let t = Instant::now();
-            Walker::classify(&path, &mut entries, &rules);
-            classify_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-
-            let maybe_flush = {
-                let mut p = lock(&pool);
-                p.in_flight -= 1;
-                p.ready.push((dir, path, entries, result));
-                if let Ok(s) = device.scan.try_lock() {
-                    let batch = std::mem::take(&mut p.ready);
-                    Some((s, batch))
-                } else {
-                    cvar.notify_one();
-                    None
-                }
-            };
-            if let Some((mut s, batch)) = maybe_flush {
-                let t = Instant::now();
-                let Scan { tree, walker, .. } = &mut *s;
-                for (dir, path, entries, result) in batch {
-                    walker.apply(tree, dir, &path, &entries, None);
-                    if let Err(e) = result {
-                        walker.fail(tree, dir);
-                        log!("can't read {path}: {:#010x}", e as u32);
-                    }
-                }
-                new_pending.clear();
-                walker.drain_pending(&mut new_pending);
-                apply_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-                drop(s);
-                if !new_pending.is_empty() {
-                    let mut p = lock(&pool);
-                    p.pending.append(&mut new_pending);
-                    cvar.notify_all();
-                }
-            }
+        let mut source = io::VitaSource::default();
+        let t = queue.walk(&device.scan, &rules, &mut source);
+        let mut total = lock(&times);
+        total.io += t.io;
+        total.classify += t.classify;
+        total.lock += t.lock;
+        total.apply += t.apply;
+        #[cfg(feature = "scan-profile")]
+        {
+            total.intervals.extend(t.intervals);
+            let mut totals = lock(&profile);
+            let source = source.times;
+            totals.open += source.open;
+            totals.read += source.read;
+            totals.close += source.close;
+            totals.names += source.names;
+            totals.dates += source.dates;
+            totals.calls += source.calls;
         }
     };
 
     thread::scope(|s| {
         for i in 1..WORKERS {
-            let _ = thread::Builder::new().name(format!("scan-{i}")).stack_size(SCAN_STACK).spawn_scoped(s, worker);
+            if let Err(e) = thread::Builder::new().name(format!("scan-{i}")).stack_size(SCAN_STACK).spawn_scoped(s, worker) {
+                log!("can't start scan worker {i}: {e}");
+            }
         }
         worker();
     });
 
-    let stopped = lock(&pool).stopped;
-    if stopped {
-        let mut s = lock(&device.scan);
-        s.tree.sort_children(Metric::Allocated);
-        s.tree.set_unscanned(0);
-        s.done = true;
-        log!("{} scan stopped for USB mode after {} folders", device.name, s.walker.dirs_read());
+    let mut times = times.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut s = queue.finish(&device.scan, &mut times);
+    let revision = s.revision;
+    let folders = s.walker.dirs_read();
+    if queue.stopped() {
+        drop(s);
+        log!("{} scan stopped for USB mode after {folders} folders", device.name);
         return;
     }
-
-    // Copy the finished tree under the lock and encode it outside, so the
-    // frontend never waits on the encode.
-    let (tree, meta) = {
-        let t = Instant::now();
-        let mut s = lock(&device.scan);
-        lock_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-        let sort_start = Instant::now();
-        s.tree.sort_children(Metric::Allocated);
-        let sort_ms = sort_start.elapsed().as_millis();
-        s.tree.set_unscanned(0);
-        s.done = true;
-        log!(
-            "{} scan done in {} ms (io {} ms, classify {} ms, lock {} ms, apply {} ms, sort {} ms): {} nodes, {} folders, {} unreadable, {} bytes on disk",
-            device.name,
-            started.elapsed().as_millis(),
-            io_ms.load(Ordering::Relaxed),
-            classify_ms.load(Ordering::Relaxed),
-            lock_ms.load(Ordering::Relaxed),
-            apply_ms.load(Ordering::Relaxed),
-            sort_ms,
-            s.tree.len(),
-            s.walker.dirs_read(),
-            s.walker.errors(),
-            s.tree.scanned(Metric::Allocated)
-        );
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        s.scanned_at = now;
-        (s.tree.clone(), Meta { total: s.usage.total, free: s.usage.free, scanned_at: now })
-    };
-    // Owners: who each app folder and ux0:data folder belongs to, worked
-    // out on the copy so the frontend keeps drawing meanwhile, then copied
-    // back and saved with the cache.
-    let mut tree = tree;
+    let elapsed = started.elapsed();
+    let errors = s.walker.errors();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    s.scanned_at = now;
+    let meta = Meta { total: s.usage.total, free: s.usage.free, scanned_at: now };
+    let mut tree = Arc::clone(&s.tree);
+    drop(s);
+    log!(
+        "{} scan done in {} ms (io {} ms, classify {} ms, lock {} ms, apply {} ms, sort {} ms): {} nodes, {folders} folders, {errors} unreadable, {} bytes on disk",
+        device.name,
+        elapsed.as_millis(),
+        times.io.as_millis(),
+        times.classify.as_millis(),
+        times.lock.as_millis(),
+        times.apply.as_millis(),
+        times.sort.as_millis(),
+        tree.len(),
+        tree.scanned(Metric::Allocated)
+    );
+    drop(clocks);
+    #[cfg(feature = "scan-profile")]
+    {
+        let p = lock(&profile);
+        log!("{} directory reads covered {} ms of the scan", device.name, times.read_wall_time().as_millis());
+        log!("{} worker totals in us: dopen {}, dread {} ({} calls), dclose {}, names {}, dates {}", device.name, p.open, p.read, p.calls, p.close, p.names, p.dates);
+    }
     let owned = Instant::now();
     let titles = ownership::read_titles(&tree, &mut read_unless_on_usb);
     let changes = ownership::reclassify(&tree, &rules, &titles, Metric::Allocated);
-    for &(id, class) in &changes {
-        tree.node_mut(id).class = class;
-    }
-    {
-        let mut s = lock(&device.scan);
+    let classes = (!changes.is_empty()).then(|| {
+        let updated = Arc::make_mut(&mut tree);
         for &(id, class) in &changes {
-            if (id as usize) < s.tree.len() {
-                s.tree.node_mut(id).class = class;
-            }
+            updated.node_mut(id).class = class;
         }
-        s.reclassified = !changes.is_empty();
+        Classes::new(updated, Metric::Allocated)
+    });
+    if !lock(&device.scan).publish_owners(revision, &tree, classes) {
+        return;
     }
     log!(
         "{} owners: {} titles, {} classes changed in {} ms",
@@ -511,7 +392,7 @@ fn scan(device: &Device) {
     );
     let bytes = snapshot::encode(&tree, &meta);
     drop(tree);
-    if let Some(message) = save_cache(device, &bytes) {
+    if let Some(message) = save_cache(device, revision, &bytes) {
         lock(&device.scan).problem = Some(message);
     }
 }
@@ -700,6 +581,8 @@ fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
                     Action::Rescan => {
                         if rescan(devices, open) {
                             app.forget_tree();
+                            app.forget_classes();
+                            all_tree.forget();
                             (needs_layout, needs_reset, was_done) = (true, true, false);
                             combined = None;
                         }
@@ -829,18 +712,25 @@ fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
 
         let shown: Vec<&Arc<Device>> = if open < devices.len() { vec![&devices[open]] } else { devices.iter().collect() };
         let mut scans: Vec<MutexGuard<Scan>> = shown.iter().map(|d| lock(&d.scan)).collect();
-        for s in scans.iter_mut() {
+        let mut changed = false;
+        for s in &mut scans {
             if let Some(map) = s.remap.take() {
                 if open < devices.len() {
                     app.remap_scan(&map);
                 } else {
                     needs_reset = true;
                 }
-                s.reclassified = true;
+                changed = true;
             }
+            changed |= std::mem::take(&mut s.reclassified);
         }
-        if scans.iter_mut().any(|s| std::mem::take(&mut s.reclassified)) {
+        if changed {
             app.forget_classes();
+            for s in &mut scans {
+                if let Some(classes) = s.owner_classes.take() {
+                    app.prime_classes(&s.tree, classes);
+                }
+            }
             all_tree.forget();
             combined = None;
             needs_layout = true;
@@ -862,9 +752,9 @@ fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
             (false, used) => Some((scanned as f64 / used as f64).min(1.0)),
         };
         if needs_layout {
-            for s in scans.iter_mut() {
-                let left = if s.done { 0 } else { s.usage.used().saturating_sub(s.tree.scanned(Metric::Allocated)) };
-                s.tree.set_unscanned(left);
+            for s in scans.iter_mut().filter(|s| !s.done) {
+                let left = s.usage.used().saturating_sub(s.tree.scanned(Metric::Allocated));
+                Arc::make_mut(&mut s.tree).set_unscanned(left);
             }
             let usage = Usage {
                 total: scans.iter().fold(0u64, |a, s| a.saturating_add(s.usage.total)),
@@ -884,12 +774,12 @@ fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
             } else {
                 // Rebuild the combined tree while scans run, carrying the
                 // view and selection over to the new ids.
-                let trees: Vec<&Tree> = scans.iter().map(|s| &s.tree).collect();
+                let trees: Vec<&Tree> = scans.iter().map(|s| s.tree.as_ref()).collect();
                 let prebuilt = if combined.is_none() && done { all_tree.take(&trees) } else { None };
                 if let Some(ready) = prebuilt {
                     app.prime_classes(&ready.combined.tree, ready.classes);
                     combined = Some(ready.combined);
-                } else if combined.is_none() || (!done && live) {
+                } else if combined.is_none() || live {
                     let (tree, offsets) = Tree::combine(&trees);
                     let next = Combined { tree, offsets };
                     if let Some(old) = &combined {
@@ -917,9 +807,7 @@ fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
         if had_input {
             last_input = Instant::now();
         }
-        // Copying the trees holds each device's lock for a moment, so the
-        // build waits for a pause in the input.
-        if open < devices.len() && last_input.elapsed() >= ALL_TREE_AFTER && !app.has_panel() {
+        if done && open < devices.len() && last_input.elapsed() >= ALL_TREE_AFTER && !app.has_panel() {
             all_tree.poke(devices);
         }
         was_done = done;
@@ -1040,10 +928,6 @@ impl Jobs {
     }
 }
 
-/// Starts writing the report of every device to `reports/<date>.md` and
-/// `.csv` on its own thread, so the screen stays live. The trees are
-/// copied first, so a scan or rescan can go on meanwhile. A second export
-/// while one runs is ignored.
 fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     use std::sync::atomic::Ordering;
     let held = match usb_lock::hold(REPORTS_DIR) {
@@ -1061,21 +945,12 @@ fn export(devices: &[Arc<Device>], jobs: &Arc<Jobs>, utc_offset: i64) {
     }
     log!("export started");
     let jobs = Arc::clone(jobs);
-    let devices: Vec<Arc<Device>> = devices.to_vec();
-    // The trees are copied on the export's thread, one device at a time:
-    // copying them all on the frame that pressed × took over 300 ms.
+    let copies: Vec<_> = devices.iter().map(|d| {
+        let s = lock(&d.scan);
+        (Arc::clone(&s.tree), s.usage)
+    }).collect();
     let spawned = thread::Builder::new().name("export".into()).stack_size(SCAN_STACK).spawn(move || {
         below_the_frame();
-        let started = Instant::now();
-        log!("export thread running");
-        let copies: Vec<(Tree, Usage)> = devices.iter().map(|d| {
-            let copy = {
-                let s = lock(&d.scan);
-                (s.tree.clone(), s.usage)
-            };
-            log!("export copied {} ({} nodes) at {} ms", d.name, copy.0.len(), started.elapsed().as_millis());
-            copy
-        }).collect();
         let message = write_report(&copies, utc_offset);
         drop(held);
         jobs.exporting.store(false, Ordering::Release);
@@ -1102,7 +977,7 @@ pub(crate) fn below_the_frame() {
 
 /// Builds and writes both report files, each crash-safely, and returns
 /// the toast that says where they went or why they didn't.
-fn write_report(copies: &[(Tree, Usage)], utc_offset: i64) -> String {
+fn write_report(copies: &[(Arc<Tree>, Usage)], utc_offset: i64) -> String {
     let started = Instant::now();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let date = format::iso_date(now.saturating_add_signed(utc_offset));
@@ -1187,17 +1062,9 @@ fn rescan(devices: &[Arc<Device>], open: usize) -> bool {
     true
 }
 
-/// Starts `chosen` from an empty tree. The frame only swaps the trees,
-/// with the space last read; asking the card for its space on the frame
-/// made Rescan take over 300 ms, so the scan thread does that first.
 fn restart_scans(chosen: Vec<Arc<Device>>) {
     for d in &chosen {
-        let old = {
-            let mut s = lock(&d.scan);
-            let (usage, cluster) = (s.usage, s.tree.cluster());
-            std::mem::replace(&mut *s, fresh_scan(d.name, usage, cluster))
-        };
-        drop(old);
+        lock(&d.scan).restart(d.name);
     }
     start_scan(chosen, true);
 }

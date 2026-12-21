@@ -48,6 +48,7 @@ vitasdk-sys = { version = "0.3.3", features = [
 lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "encoder"] }
 
 [features]
+scan-profile = []
 # Logs how large a dictionary unpacks, at start-up, in memory only.
 memprobe = ["dep:lzma-rust2"]
 # USB mode with the stub backend: the device tests' builds load no kernel

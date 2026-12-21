@@ -439,7 +439,9 @@ impl App {
     /// Colour classes worked out off the frame for `tree`, such as the
     /// All tab's, so laying it out doesn't work them out again.
     pub fn prime_classes(&mut self, tree: &Tree, classes: Classes) {
-        remember(&mut self.class_cache, tree_key(tree), classes);
+        if self.options.metric == Metric::Allocated {
+            remember(&mut self.class_cache, tree_key(tree), classes);
+        }
     }
 
     #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
