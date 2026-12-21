@@ -351,13 +351,17 @@ export async function startApp() {
 
 /** Presses ↑ until the app logs it, launching it again when it doesn't,
  * since an app behind the home screen gets no presses. ↑ is harmless on the
- * map's top-left tile and on the home screen. */
+ * map's top-left tile and on the home screen. Stops when a Tailnet MCP
+ * screen is open, since it would take every press meant for the map. */
 export async function bringToFront(h: Hands, log: LogReader) {
   for (let i = 0; i < 3; i++) {
     await h.press("up");
     try {
       const state = await log.nextState(1, 6);
       h.sent = Number(state.inputs ?? "0");
+      if ((state.flow ?? "none") !== "none") {
+        throw new Fatal(`a Tailnet MCP screen is open (${state.flow}); close it on the Vita first`);
+      }
       return;
     } catch (e) {
       if (!(e instanceof NoState)) throw e;
