@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 const folder = "ux0:data/VitDirStat";
 const flag = folder + "/trace";
-const executable = join(homedir(), ".dotagents/bin/vita");
+const executable = process.env.VITA_BIN ?? join(homedir(), ".dotagents/bin/vita");
 
 export function vita(args: string[], check = true) {
   const run = spawnSync(executable, args, { encoding: "utf8" });

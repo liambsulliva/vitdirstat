@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-export const VITA = join(homedir(), ".dotagents/bin/vita");
+export const VITA = process.env.VITA_BIN ?? join(homedir(), ".dotagents/bin/vita");
 export const TITLE = "VDST00001";
 export const LOG = "ux0:data/VitDirStat/log.txt";
 export const FLAG = "ux0:data/VitDirStat/trace";
@@ -349,12 +349,31 @@ export async function startApp() {
   await vita(["launch", TITLE]);
 }
 
+/** The Tailnet MCP state the app logged last. It logs each change by itself,
+ * so this needs no input. Empty before the first one. */
+export function tailnetState(lines: string[]): State {
+  const line = lines.findLast(l => l.includes("] tailnet: state="));
+  return line ? Object.fromEntries([...line.matchAll(FIELD)].map(([, key, value]) => [key, value])) : {};
+}
+
+/** A VitaCompanion setup left open on the Vita can raise its screen this long
+ * after a launch, in seconds. */
+const LATE_SCREEN = 15;
+
+async function stopIfAsked(log: LogReader) {
+  const { flow = "none" } = tailnetState(await log.lines());
+  if (flow !== "none") throw new Fatal(`a Tailnet MCP screen is open (${flow}); close it on the Vita first`);
+}
+
 /** Presses ↑ until the app logs it, launching it again when it doesn't,
  * since an app behind the home screen gets no presses. ↑ is harmless on the
- * map's top-left tile and on the home screen. Stops when a Tailnet MCP
- * screen is open, since it would take every press meant for the map. */
-export async function bringToFront(h: Hands, log: LogReader) {
+ * map's top-left tile and on the home screen. Waits first, and stops before
+ * any input when a Tailnet MCP screen is open, since it would take every
+ * press meant for the map and × would accept what it asks. */
+export async function bringToFront(h: Hands, log: LogReader, settle = LATE_SCREEN) {
   for (let i = 0; i < 3; i++) {
+    await sleep(settle);
+    await stopIfAsked(log);
     await h.press("up");
     try {
       const state = await log.nextState(1, 6);

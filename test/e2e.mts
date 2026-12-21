@@ -52,6 +52,7 @@ import {
   sleep,
   splitLines,
   startApp,
+  tailnetState,
   vita,
 } from "./device.mts";
 import * as archives from "./e2e_archives.mts";
@@ -480,6 +481,7 @@ async function main() {
     say(`  pass  the report files exist (${today.at(-1)}.md and .csv)`);
   } else s.fail("the report files exist", listing || "no listing");
 
+  say(`VitaCompanion over Tailnet: shared=${tailnetState(await log.lines()).shared ?? "unknown"}`);
   return report(s, seed);
 }
 
