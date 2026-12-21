@@ -182,7 +182,7 @@ pub(crate) mod tests {
     pub fn entry(tag: &str, api: u32, draft: bool, prerelease: bool) -> Value {
         serde_json::json!({
             "tag_name": tag, "draft": draft, "prerelease": prerelease,
-            "assets": [{"name": "tailvita-mcp.vpk"}, {"name": format!("tailnet-mcp-api{api}.json")}],
+            "assets": [{"name": "tailvita-mcp.vpk"}, {"name": format!("tailvita-mcp-api{api}.json")}],
         })
     }
 

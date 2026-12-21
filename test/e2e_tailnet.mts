@@ -5,7 +5,7 @@
 //   ftp      starts the service without its bubble, runs FTP over Tailnet,
 //            and checks that the service ends by itself afterwards
 //   share    turns VitaCompanion sharing on and off again
-//   install  removes Tailvita MCP and installs the newest release
+//   install  removes Tailvita MCP if it is there and installs the newest release
 //
 // The service must be stopped when `ftp` begins. Signing in, VitaCompanion
 // setup and the restart need a person at the Vita, so the release gate in
@@ -117,15 +117,17 @@ const share = async (run: Run) => {
 const install = async (run: Run) => {
   const { s, h } = run;
   await toSetting(run, "tailnet_mcp");
-  await s.step("× opens the menu", () => h.press("cross"), { flow: starts("manage:") });
-  for (let i = 0; i < 3 && s.state.flow !== "manage:Remove"; i++) {
-    await s.step("↓ looks for Remove", () => h.press("down"), { flow: starts("manage:") });
+  if (s.state.tailnet !== "absent") {
+    await s.step("× opens the menu", () => h.press("cross"), { flow: starts("manage:") });
+    for (let i = 0; i < 3 && s.state.flow !== "manage:Remove"; i++) {
+      await s.step("↓ looks for Remove", () => h.press("down"), { flow: starts("manage:") });
+    }
+    await s.step("× asks", () => h.press("cross"), { flow: "ask:remove" });
+    await s.step("× removes", () => h.press("cross"), {});
+    await reaches(run, "Tailvita MCP is gone", /state=absent flow=none/, 60);
+    const left = await vita(["ls", "ux0:app/TVIT00013"], false);
+    s.check("its app folder is gone", !left.includes("eboot.bin"), left);
   }
-  await s.step("× asks", () => h.press("cross"), { flow: "ask:remove" });
-  await s.step("× removes", () => h.press("cross"), {});
-  await reaches(run, "Tailvita MCP is gone", /state=absent flow=none/, 60);
-  const left = await vita(["ls", "ux0:app/TVIT00013"], false);
-  s.check("its app folder is gone", !left.includes("eboot.bin"), left);
   await s.step("× sets it up", () => h.press("cross"), { flow: v => v === "looking" || starts("confirm:")(v) });
   await reaches(run, "it finds a release", /flow=confirm:[\d.]+/, 60);
   await s.step("× installs", () => h.press("cross"), {});
