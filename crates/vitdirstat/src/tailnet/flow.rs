@@ -117,7 +117,7 @@ impl Default for Paths {
         Paths {
             service: super::SERVICE_DIR.into(),
             app: super::APP_DIR.into(),
-            vpk: "ux0:data/VitDirStat/tailnet-mcp.vpk".into(),
+            vpk: "ux0:data/VitDirStat/tailvita-mcp.vpk".into(),
         }
     }
 }

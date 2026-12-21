@@ -7,8 +7,8 @@ use super::https::{Fetch, FetchError, get_bytes};
 
 /// The API version this VitDirStat knows.
 pub const API_VERSION: u32 = 2;
-const INFO_FILE: &str = "tailnet-mcp-api2.json";
-const VPK_FILE: &str = "tailnet-mcp.vpk";
+const INFO_FILE: &str = "tailvita-mcp-api2.json";
+const VPK_FILE: &str = "tailvita-mcp.vpk";
 /// The release list's repo. A test build sets another one with
 /// `VITDIRSTAT_TAILNET_REPO`.
 const REPO: &str = match option_env!("VITDIRSTAT_TAILNET_REPO") {
@@ -182,7 +182,7 @@ pub(crate) mod tests {
     pub fn entry(tag: &str, api: u32, draft: bool, prerelease: bool) -> Value {
         serde_json::json!({
             "tag_name": tag, "draft": draft, "prerelease": prerelease,
-            "assets": [{"name": "tailnet-mcp.vpk"}, {"name": format!("tailnet-mcp-api{api}.json")}],
+            "assets": [{"name": "tailvita-mcp.vpk"}, {"name": format!("tailnet-mcp-api{api}.json")}],
         })
     }
 
@@ -198,10 +198,10 @@ pub(crate) mod tests {
 
         pub fn publish(&mut self, tag: &str, vpk: &[u8]) {
             let sha: String = ring::digest::digest(&ring::digest::SHA256, vpk).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-            let info = serde_json::json!({"version": &tag[1..], "api": 2, "file": "tailnet-mcp.vpk", "size": vpk.len(), "sha256": sha});
+            let info = serde_json::json!({"version": &tag[1..], "api": 2, "file": "tailvita-mcp.vpk", "size": vpk.len(), "sha256": sha});
             let at = format!("https://github.com/{REPO}/releases/download/{tag}");
-            self.pages.insert(format!("{at}/tailnet-mcp-api2.json"), info.to_string().into_bytes());
-            self.pages.insert(format!("{at}/tailnet-mcp.vpk"), vpk.to_vec());
+            self.pages.insert(format!("{at}/tailvita-mcp-api2.json"), info.to_string().into_bytes());
+            self.pages.insert(format!("{at}/tailvita-mcp.vpk"), vpk.to_vec());
         }
     }
 
@@ -218,7 +218,7 @@ pub(crate) mod tests {
         fake.publish("v1.10.0", b"vpk");
         let r = newest(&fake).unwrap();
         assert_eq!((r.version.as_str(), r.size), ("1.10.0", 3));
-        assert!(r.url.ends_with("/releases/download/v1.10.0/tailnet-mcp.vpk"));
+        assert!(r.url.ends_with("/releases/download/v1.10.0/tailvita-mcp.vpk"));
     }
 
     #[test]
@@ -233,7 +233,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_release_whose_file_doesnt_match_its_tag_is_refused() {
-        let base = serde_json::json!({"version": "1.0.0", "api": 2, "file": "tailnet-mcp.vpk", "size": 3, "sha256": "a".repeat(64)});
+        let base = serde_json::json!({"version": "1.0.0", "api": 2, "file": "tailvita-mcp.vpk", "size": 3, "sha256": "a".repeat(64)});
         assert!(parse_info(&base, "v1.0.0").is_some());
         assert!(parse_info(&base, "v1.0.1").is_none());
         for (key, bad) in [
