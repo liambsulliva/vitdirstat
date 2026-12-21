@@ -1,6 +1,6 @@
 # Tailvita MCP add-on (v1.1.0)
 
-VitDirStat installs and controls Tailvita MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. Its first release, [1.0.0](https://github.com/liambsulliva/tailvita-mcp/releases/tag/v1.0.0), is out, and the two apps have separate version numbers. The app has every part below and passes its host tests, but most device tests in the release gate haven't run. `spec.md` describes how it's built, and the mockup shows every screen.
+VitDirStat installs and controls Tailvita MCP, the app in the `tailvita-mcp` repo that puts the Vita on a tailnet. VitDirStat 1.1.0 is based on Tailvita MCP 1.0.1, so it ships only once that release is published. The two apps have separate version numbers. The app has every part below and passes its host tests, but most device tests in the release gate haven't run. `spec.md` describes how it's built, and the mockup shows every screen.
 
 ## What each repo owns
 
@@ -44,7 +44,7 @@ v1.1.0 is ready only when all of these pass on the same commit. A skipped test c
    - Twenty 5 MB transfers each way, with a second FTP client connected, cause no reboots and every file arrives intact.
    - The service runs for an hour, then recovers from sleep and from a Wi-Fi change.
    - An existing install, with its identity and screenshots, survives an update.
-4. Tailvita MCP's own suite, the 44 tests in its `tailnet/TESTS.md`, on the exact release VitDirStat downloads. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
+4. Tailvita MCP's own suite, the 47 tests in its `tailnet/TESTS.md`, on the published 1.0.1 that VitDirStat downloads. Its sign-in and one-hour tests may run on 1.0.0, because 1.0.1 changes only the VitaCompanion installer. Test 43 picks from a test repo, so it needs a VitDirStat test build with a changeable repo address. The release build always uses the real one.
 
 Liam approves each run that installs, deletes, restarts the Vita or signs it out. The first two add-on tests run first, because the design depends on them.
 
