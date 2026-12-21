@@ -27,7 +27,7 @@ impl DirSource for StdSource {
 }
 
 pub fn run() {
-    crate::log::init(".", "vitdirstat.log");
+    crate::log::init(".", "vitdirstat.log", false);
     let root = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     // A Vita cache file stands in for a scan, so a real card's tree can be
     // laid out and timed on the host.

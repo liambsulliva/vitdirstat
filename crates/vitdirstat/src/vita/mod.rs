@@ -112,7 +112,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn run() {
-    crate::log::init(DATA_DIR, LOG_PATH);
+    let tracing = std::fs::metadata(TRACE_FLAG).is_ok();
+    crate::log::init(DATA_DIR, LOG_PATH, tracing);
     log!("VitDirStat {} starting", env!("CARGO_PKG_VERSION"));
     log_firmware();
     // Glyphs render on their own thread while the caches load, so the first
@@ -146,7 +147,7 @@ pub fn run() {
     }
     memory::log_state("with caches");
     start_scan(queue, false);
-    if let Err(e) = frontend(&devices) {
+    if let Err(e) = frontend(&devices, tracing) {
         log!("frontend stopped: {e}");
     }
 }
@@ -529,7 +530,7 @@ impl Combined {
     }
 }
 
-fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
+fn frontend(devices: &[Arc<Device>], tracing: bool) -> Result<(), String> {
     sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
     // SDL otherwise ticks the power timers on every pump, so the screen
     // never dims and the Vita never sleeps while the app is open. The app
@@ -595,7 +596,6 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
     let mut last_lift: Option<(Instant, i32, i32)> = None;
     let utc_offset = utc_offset();
     let mut fileops = fileops::FileOps::start(&mut app, utc_offset);
-    let tracing = std::fs::metadata(TRACE_FLAG).is_ok();
     let mut trace_pending = false;
     log!("frontend up with {} devices, local time is UTC{utc_offset:+} s", devices.len());
 
@@ -1019,6 +1019,9 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
         }
         canvas.present();
+        if tracing && done && live {
+            log!("finished map on screen, {} ms to draw and present", layout_started.elapsed().as_millis());
+        }
     }
     Ok(())
 }
