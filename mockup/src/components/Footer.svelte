@@ -17,6 +17,7 @@
 			['circle', '○', view === 'marked' ? 'Map' : 'Up'],
 			['triangle', '△', 'View'],
 			['square', '□', view === 'marked' ? 'Unmark' : 'Mark'],
+			...(view === 'map' ? [] : ([['l', 'L R', 'Sort']] as [Button, string, string][])),
 			['start', 'START', 'Menu']
 		];
 	});

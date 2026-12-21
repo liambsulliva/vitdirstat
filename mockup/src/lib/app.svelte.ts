@@ -736,6 +736,13 @@ class App {
 		return { key, order: this.isSortReversed ? reversed : first };
 	}
 
+	/** In a list, L steps to the next sort and R reverses the order. */
+	private pressSort(btn: 'l' | 'r'): void {
+		if (btn === 'r') return this.setSort(this.sortKey, !this.isSortReversed);
+		const i = SORT_KEYS.indexOf(this.sortKey);
+		this.setSort(SORT_KEYS[(i + 1) % SORT_KEYS.length], false);
+	}
+
 	/** Changes the sort and keeps the selected row on the same item. */
 	setSort(key: SortKey, isReversed: boolean): void {
 		const nav = this.nav();
@@ -2941,9 +2948,9 @@ class App {
 			case 'triangle':
 				return this.cycleView();
 			case 'l':
-				return this.setTab('folders');
 			case 'r':
-				return this.setTab('library');
+				if (this.view() === 'map') return this.setTab(btn === 'l' ? 'folders' : 'library');
+				return this.pressSort(btn);
 			case 'select':
 				this.focus = this.focus === 'main' ? 'sidebar' : 'main';
 				return;
