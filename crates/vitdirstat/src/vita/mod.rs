@@ -249,14 +249,7 @@ fn load_cache(name: &str, usage: Usage, cluster: u64) -> Option<(Tree, Meta)> {
     let started = Instant::now();
     let path = format!("{DATA_DIR}/cache-{}.bin", name.trim_end_matches(':'));
     // The newest complete copy, even if a crash interrupted the last save.
-    let bytes = store::read(&mut store::Disk, &path, &|b| snapshot::decode(b).is_ok())?;
-    let (tree, meta) = match snapshot::decode(&bytes) {
-        Ok(t) => t,
-        Err(e) => {
-            log!("ignoring {path}: {e:?}");
-            return None;
-        }
-    };
+    let (tree, meta) = store::read_decoded(&mut store::Disk, &path, |bytes| snapshot::decode(&bytes).ok())?;
     if tree.cluster() != cluster || tree.name(tree.root()) != name {
         log!("ignoring {path}: it's for another cluster size or device");
         return None;
