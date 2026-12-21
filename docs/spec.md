@@ -79,7 +79,7 @@ The screen is 960×544.
 - **Header.** The wordmark "VitDirStat", a breadcrumb path in the current tab, the two tabs, and the device switcher: every mounted storage device plus "All".
 - **Main area.** The current tab's view.
 - **Sidebar.** Details of the selection (name, size, share of the current view, category › subtype, owner, protection), then the legend.
-- **Footer.** Button hints on the left. On the right, the scan date with a rescan icon, then free space. During a scan, a progress bar in the foreground colour runs along the bottom edge.
+- **Footer.** Button hints on the left. On the right, the scan date with a rescan icon, then free space. In a list, L and R have a hint each, "L Sort" and "R Reverse", and the scan date goes when the FTP address leaves no room for it. During a scan, a progress bar in the foreground colour runs along the bottom edge.
 
 ### Tabs
 

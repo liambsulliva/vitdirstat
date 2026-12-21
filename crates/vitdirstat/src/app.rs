@@ -1568,8 +1568,8 @@ impl App {
         let mut x = MARGIN;
         let hints: &[(&str, &str)] = match (self.focus, self.mode) {
             (Focus::Sidebar, _) => &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")],
-            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("L R", "Sort"), ("START", "Menu")],
-            (_, Mode::Largest) => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("L R", "Sort"), ("START", "Menu")],
+            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("L", "Sort"), ("R", "Reverse"), ("START", "Menu")],
+            (_, Mode::Largest) => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("L", "Sort"), ("R", "Reverse"), ("START", "Menu")],
             _ => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("START", "Menu")],
         };
         for &(glyph, label) in hints {
@@ -1609,7 +1609,9 @@ impl App {
         let free_x = right - self.width(&free, META);
         self.text(free_x, y, &free, META, palette::FG);
         let mut left = free_x - 16;
-        if !state.is_empty() {
+        // In a list the hints can need the scan date's room while FTP runs.
+        let room = left - connect::footer_item_width(self) - x;
+        if !state.is_empty() && self.width(&state, META) + 16 <= room {
             left -= self.width(&state, META);
             self.text(left, y, &state, META, palette::FG_MUTED);
             left -= 16;

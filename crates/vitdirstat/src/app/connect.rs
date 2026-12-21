@@ -308,6 +308,12 @@ pub(super) fn draw_menu_row(app: &mut App, item: MenuItem, x: i32, right: i32, t
     }
 }
 
+/// The room [`draw_footer_item`] takes with its gap, or 0 while FTP is off.
+pub(super) fn footer_item_width(app: &mut App) -> i32 {
+    let Some(address) = app.connect.ftp.as_ref().map(|f| f.short.clone()) else { return 0 };
+    app.width("FTP", META.bold()) + 6 + app.width(&address, META) + 16
+}
+
 /// "FTP <address>" in the footer while the server runs, ending at `right`.
 /// Returns where it starts.
 pub(super) fn draw_footer_item(app: &mut App, y: i32, right: i32) -> i32 {

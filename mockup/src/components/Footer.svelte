@@ -17,7 +17,12 @@
 			['circle', '○', view === 'marked' ? 'Map' : 'Up'],
 			['triangle', '△', 'View'],
 			['square', '□', view === 'marked' ? 'Unmark' : 'Mark'],
-			...(view === 'map' ? [] : ([['l', 'L R', 'Sort']] as [Button, string, string][])),
+			...(view === 'map'
+				? []
+				: ([
+						['l', 'L', 'Sort'],
+						['r', 'R', 'Reverse']
+					] as [Button, string, string][])),
 			['start', 'START', 'Menu']
 		];
 	});
@@ -70,7 +75,7 @@
 		{/if}
 		{#if app.scanProgress !== null}
 			<span class="text-muted">Scanning {Math.round(app.scanProgress * 100)}%</span>
-		{:else}
+		{:else if !app.ftp || app.views[app.tab] === 'map'}
 			<span class="flex items-center gap-1.5 self-center text-muted">
 				Scanned {status.date}
 				<button
