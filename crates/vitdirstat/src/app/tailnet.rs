@@ -859,7 +859,7 @@ fn companion_screen(spin: u8, install: &Install) -> (Vec<Block>, Hints) {
 
 /// What the warning before VitaCompanion is installed says.
 const WARNING: [&str; 3] = [
-    "VitaCompanion is made by devnoname120, not by liambsulliva, and VitDirStat doesn't support it.",
+    "This build is derived from devnoname120's VitaCompanion, and neither devnoname120 nor VitDirStat supports it.",
     "Its ports have no password, so anyone on your Wi-Fi can read, change and delete your files and open apps.",
     "It adds a kernel plugin that loads at every boot, so a faulty copy can stop the Vita from starting.",
 ];
