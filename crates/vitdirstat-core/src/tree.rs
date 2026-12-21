@@ -32,7 +32,7 @@ pub mod flags {
     pub const SCANNED: u8 = 1 << 1;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
     /// Logical bytes of this file, or of everything below this directory.
     pub size: u64,
@@ -82,8 +82,15 @@ impl Tree {
     /// counts logical bytes.
     pub fn new(root_name: &str, cluster: u64) -> Tree {
         let mut tree = Tree { nodes: Vec::new(), names: String::new(), cluster, unscanned: NO_NODE };
-        tree.push(NO_NODE, root_name, NodeKind::Dir, 0);
+        tree.restart(root_name);
         tree
+    }
+
+    pub fn restart(&mut self, root_name: &str) {
+        self.nodes.clear();
+        self.names.clear();
+        self.unscanned = NO_NODE;
+        self.push(NO_NODE, root_name, NodeKind::Dir, 0);
     }
 
     pub fn root(&self) -> NodeId {
@@ -196,8 +203,13 @@ impl Tree {
     /// Relinks every sibling list largest first, by `metric`. Ties keep
     /// name order so two scans of one card lay out the same.
     pub fn sort_children(&mut self, metric: Metric) {
+        self.sort_children_batch(metric, 0, usize::MAX);
+    }
+
+    //* finish each sibling list before handing the tree back to the UI
+    pub fn sort_children_batch(&mut self, metric: Metric, start: usize, mut budget: usize) -> usize {
         let mut kids = Vec::new();
-        for id in 0..self.nodes.len() {
+        for id in start..self.nodes.len() {
             if self.nodes[id].first_child == NO_NODE {
                 continue;
             }
@@ -212,7 +224,12 @@ impl Tree {
                 self.nodes[pair[0] as usize].next_sibling = pair[1];
             }
             self.nodes[*kids.last().unwrap() as usize].next_sibling = NO_NODE;
+            if kids.len() >= budget {
+                return id + 1;
+            }
+            budget -= kids.len();
         }
+        self.nodes.len()
     }
 
     /// The node at `path`, such as `ux0:data/gamex`, when the tree has
@@ -344,7 +361,7 @@ impl Tree {
                     first_child: shift(n.first_child),
                     next_sibling: shift(n.next_sibling),
                     name_offset: n.name_offset + names,
-                    ..n.clone()
+                    ..*n
                 });
             }
             let root = &mut all.nodes[offset as usize];
@@ -559,6 +576,50 @@ mod tests {
         t.sort_children(Metric::Logical);
         let names: Vec<_> = t.children(t.root()).map(|c| t.name(c)).collect();
         assert_eq!(names, ["a", "c", "d", "b"]);
+    }
+
+    #[test]
+    fn a_rescan_reuses_memory_and_starts_with_an_empty_root() {
+        let mut tree = Tree::new("ux0:", 32768);
+        let dir = tree.add_dir(0, "folder");
+        tree.add_file(dir, "large", 3 << 30);
+        tree.set_unscanned(100);
+        tree.node_mut(0).flags = flags::UNREADABLE;
+        let space = (tree.nodes.capacity(), tree.names.capacity());
+        tree.restart("ux0:");
+        assert_eq!(tree, Tree::new("ux0:", 32768));
+        assert_eq!((tree.nodes.capacity(), tree.names.capacity()), space);
+        tree.set_unscanned(10);
+        tree.add_file(0, "next", 1);
+        assert_eq!(tree.scanned(Metric::Allocated), 32768);
+    }
+
+    #[test]
+    fn sorting_in_batches_keeps_whole_sibling_lists() {
+        let mut tree = Tree::new("ux0:", 4096);
+        for i in 0..16 {
+            let dir = tree.add_dir(0, &format!("d{i}"));
+            for j in 0..i * 3 {
+                tree.add_file(dir, &format!("file{j}"), (j * 1234) % 7301);
+            }
+        }
+        for metric in [Metric::Allocated, Metric::Logical] {
+            let mut sorted = tree.clone();
+            sorted.sort_children(metric);
+            for budget in [0, 1, 11, 32, 240, 2048] {
+                let mut partial = tree.clone();
+                let mut next = 0;
+                while next < tree.len() {
+                    let end = partial.sort_children_batch(metric, next, budget);
+                    assert!(end > next);
+                    for id in next..end {
+                        assert!(partial.children(id as NodeId).eq(sorted.children(id as NodeId)));
+                    }
+                    next = end;
+                }
+                assert_eq!(partial, sorted);
+            }
+        }
     }
 
     #[test]
