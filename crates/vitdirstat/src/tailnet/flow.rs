@@ -68,6 +68,8 @@ pub enum Event {
     Page(String),
     /// The warning before VitaCompanion is installed.
     AskInstall,
+    /// The installed Tailvita MCP is too old to install VitaCompanion.
+    UpdateForCompanion,
     /// Where the VitaCompanion install is.
     Companion(Install),
     AskShare,
@@ -88,7 +90,7 @@ const NO_INSTALL: &str = "Tailvita MCP didn't install";
 const NO_START: &str = "Tailvita MCP didn't start";
 const NO_CONNECTION: &str = "Tailscale didn't connect";
 const NO_REMOVAL: &str = "Tailvita MCP wasn't removed";
-const NO_COMPANION: &str = "VitaCompanion didn't install";
+pub const NO_COMPANION: &str = "VitaCompanion didn't install";
 
 /// What only the Vita can do.
 pub trait Platform: Send {
@@ -442,13 +444,27 @@ impl Flow {
             _ if state.companion_running => talk.say(Event::AskShare),
             Some(i) if i.state == "running" => return self.follow(talk),
             _ if state.setup.step == "ready" => talk.say(Event::Companion(ready(&state))),
+            _ if !self.can_install_companion() => self.ask_for_update(talk),
             _ => talk.say(Event::AskInstall),
         }
         Ok(())
     }
 
+    fn can_install_companion(&self) -> bool {
+        installed_at(&self.paths.app).is_some_and(|i| i.version().is_some_and(release::can_install_companion))
+    }
+
+    fn ask_for_update(&self, talk: &Talk) {
+        let _ = self.client.let_go();
+        talk.say(Event::UpdateForCompanion);
+    }
+
     fn install_companion(&self, talk: &Talk) -> Step<()> {
-        self.start(talk)?;
+        let state = self.start(talk)?;
+        if !state.companion_running && !self.can_install_companion() {
+            self.ask_for_update(talk);
+            return Ok(());
+        }
         let setup = self.client.install_companion().map_err(|e| match e {
             Error::Status(409) => Stop::Say("Wi-Fi is off."),
             _ => Stop::Say("Tailvita MCP didn't answer."),
@@ -735,8 +751,16 @@ mod tests {
 
     impl Rig {
         fn installed(self) -> Rig {
-            put_app(&self.m.dir, "1.0.0", 2);
+            self.installed_as("1.0.1")
+        }
+
+        fn installed_as(self, version: &str) -> Rig {
+            put_app(&self.m.dir, version, 2);
             self
+        }
+
+        fn has_asked(&self, line: &str) -> bool {
+            self.m.state.lock().unwrap().requests.iter().any(|l| l.starts_with(line))
         }
 
         fn run(&self, job: Job) -> Vec<Event> {
@@ -900,6 +924,34 @@ mod tests {
         assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.08"))], "Later leaves it ready");
         r.set(|v| v.companion = true);
         assert_eq!(r.run(Job::Setup), [Event::AskShare]);
+    }
+
+    #[test]
+    fn an_old_tailvita_mcp_updates_before_it_installs_vitacompanion() {
+        let r = rig(v2("up")).installed_as("1.0.0");
+        assert_eq!(r.run(Job::Setup), [Event::UpdateForCompanion]);
+        assert_eq!(r.run(Job::InstallCompanion), [Event::UpdateForCompanion], "nor does Try again get past it");
+        assert_eq!(r.users(), 0);
+        assert!(!r.has_asked("POST /setup/install"));
+        let damaged = Release { sha256: "0".repeat(64), ..r.release() };
+        assert!(matches!(r.run(Job::Install { release: damaged, open: true }).last(), Some(Event::Failed { .. })));
+        assert_eq!(r.run(Job::Setup), [Event::UpdateForCompanion], "a failed download changes nothing");
+        let release = r.release();
+        assert_eq!(r.run(Job::Install { release, open: true }).last(), Some(&Event::Ready));
+        assert_eq!(r.run(Job::Setup), [Event::AskInstall]);
+        r.run(Job::InstallCompanion);
+        assert!(r.has_asked("POST /setup/install"));
+    }
+
+    #[test]
+    fn an_old_tailvita_mcp_still_connects_shares_and_restarts() {
+        let r = rig(v2("up")).installed_as("1.0.0");
+        assert_eq!(r.run(Job::Open).last(), Some(&Event::Ready));
+        r.set(|v| v.step = "ready");
+        assert_eq!(r.run(Job::Setup), [Event::Companion(Install::ready("1.08"))], "an install that only waits for the restart");
+        r.set(|v| (v.companion, v.step) = (true, "none"));
+        assert_eq!(r.run(Job::Setup), [Event::AskShare]);
+        assert_eq!(r.run(Job::Share(true)), [Event::Shared(true)]);
     }
 
     #[test]

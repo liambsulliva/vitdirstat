@@ -251,6 +251,55 @@ fn companion_setup_warns_first_then_follows_the_steps_to_a_restart() {
     assert_eq!(r.asked(), [Request::RestartVita]);
 }
 
+/// VitaCompanion setup on 1.0.0, up to the question about the update.
+fn asked_to_update() -> Rig {
+    let mut r = rig(Some(("1.0.0", 2)));
+    r.settings(COMPANION_KEY).say(Event::Ready).say(Event::UpdateForCompanion);
+    assert_eq!((r.flow(), r.jobs()), ("looking".into(), vec![Job::Open, Job::Setup, Job::Look]));
+    r.say(Event::Found(release("1.0.1")));
+    assert_eq!(r.flow(), "confirm:1.0.1");
+    r
+}
+
+#[test]
+fn companion_setup_on_an_old_version_continues_after_the_update() {
+    let mut r = asked_to_update();
+    r.press(Button::Open);
+    assert_eq!(r.jobs(), [Job::Install { release: release("1.0.1"), open: true }]);
+    r.say(Event::Installing).say(Event::Installed).say(Event::Starting).say(Event::Ready);
+    assert_eq!(r.jobs(), [Job::Setup]);
+    r.say(Event::AskInstall);
+    assert_eq!(r.flow(), "ask:install");
+}
+
+#[test]
+fn companion_setup_on_an_old_version_ends_without_the_update() {
+    let mut r = asked_to_update();
+    r.press(Button::Back);
+    assert_eq!((r.flow(), r.asked()), ("none".into(), vec![Request::Cancel]));
+    drop(r);
+    let mut r = asked_to_update();
+    r.press(Button::Open).say(Event::Failed { title: "Tailvita MCP didn't download", reason: "GitHub didn't answer.".into() });
+    assert_eq!(r.flow(), "failed:GitHub_didn't_answer.");
+    r.press(Button::Back);
+    assert_eq!((r.flow(), r.jobs()), ("none".into(), vec![Job::Install { release: release("1.0.1"), open: true }]));
+    drop(r);
+    // no newer release is out
+    let mut r = rig(Some(("1.0.0", 2)));
+    r.settings(COMPANION_KEY).say(Event::Ready).say(Event::UpdateForCompanion).say(Event::Found(release("1.0.0")));
+    assert_eq!(r.flow(), "failed:It_needs_a_newer_Tailvita_MCP.");
+}
+
+#[test]
+fn try_again_on_an_old_version_asks_for_the_update() {
+    let mut r = rig(Some(("1.0.0", 2)));
+    install_companion(&mut r.app);
+    r.say(Event::UpdateForCompanion);
+    assert_eq!((r.flow(), r.jobs()), ("looking".into(), vec![Job::InstallCompanion, Job::Look]));
+    r.press(Button::Back);
+    assert_eq!(r.flow(), "none", "the steps don't stay behind it");
+}
+
 #[test]
 fn later_keeps_the_restart_and_try_again_starts_over() {
     let mut r = rig(Some(("1.0.0", 2)));
@@ -347,7 +396,7 @@ fn every_line_fits() {
         r.draw();
         assert_eq!(r.app.tailnet.hits.len(), 2);
     }
-    let notes = ["Your tailnet can then control this Vita without a password.", "If it gets stuck starting, turn it off and hold L as it starts.", FILES_MISSING];
+    let notes = [FOR_COMPANION, "Your tailnet can then control this Vita without a password.", "If it gets stuck starting, turn it off and hold L as it starts.", FILES_MISSING];
     for line in notes {
         assert!(width(line, META) <= POPUP_LINE_W, "{line} is {} px of {POPUP_LINE_W}", width(line, META));
     }

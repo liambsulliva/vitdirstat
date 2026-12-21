@@ -112,6 +112,14 @@ fn parse_info(info: &Value, tag: &str) -> Option<(u64, String, String)> {
     is_right.then(|| (size, sha, file.to_string()))
 }
 
+/// The first version whose VitaCompanion installer keeps the original backups.
+const FIRST_SAFE_INSTALLER: &str = "1.0.1";
+
+/// Whether `version` may install VitaCompanion.
+pub fn can_install_companion(version: &str) -> bool {
+    Version::parse(version).is_some() && !is_newer(FIRST_SAFE_INSTALLER, version)
+}
+
 /// Tailvita MCP as installed on this Vita.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Installed {
@@ -253,6 +261,12 @@ pub(crate) mod tests {
     fn a_list_that_doesnt_come_is_an_error() {
         let fake = Fake { error: Some(FetchError::Clock), ..Fake::default() };
         assert_eq!(newest(&fake), Err(ReleaseError::Fetch(FetchError::Clock)));
+    }
+
+    #[test]
+    fn only_1_0_1_and_up_may_install_vitacompanion() {
+        assert!(["1.0.1", "1.0.10", "1.10.0", "2.0.0"].iter().all(|v| can_install_companion(v)));
+        assert!(!["1.0.0", "0.9.9", "garbage", ""].iter().any(|v| can_install_companion(v)));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::connect::{self, Via};
 use super::modal::{Block, MODAL_TEXT_W, Mark, RowSpec, SPINNER, of};
 use super::{Action, App, Button, SCREEN_H};
 use crate::settings::{Choice, Row, Section, Settings};
-use crate::tailnet::flow::{BACKGROUND, Event, Job};
+use crate::tailnet::flow::{BACKGROUND, Event, Job, NO_COMPANION};
 use crate::tailnet::release::{self, Release};
 use crate::tailnet::{Install, Link, Seen};
 
@@ -279,6 +279,7 @@ pub(super) fn press_row(app: &mut App, key: &str) -> bool {
     true
 }
 
+const FOR_COMPANION: &str = "VitaCompanion setup needs this version.";
 const TOO_NEW: &str = "Update VitDirStat first.";
 
 /// Why nothing can start now, as the line under the menu row says.
@@ -394,9 +395,13 @@ impl App {
     }
 
     fn show_event(&mut self, event: Event) -> bool {
-        if let Some(Overlay::Setup { stage, retry, steps, .. }) = self.tailnet.overlays.last_mut() {
+        if let Some(Overlay::Setup { stage, goal, retry, steps }) = self.tailnet.overlays.last_mut() {
             let at = step_at(stage, steps);
             let next = match &event {
+                // or the update would lead back to the same question
+                Event::Found(r) if *goal == Goal::Setup && !release::can_install_companion(&r.version) => {
+                    Some(Stage::Failed { title: NO_COMPANION, reason: "It needs a newer Tailvita MCP.".into(), at: None })
+                }
                 Event::Found(r) => Some(Stage::Confirm(r.clone())),
                 Event::Downloading(now) => {
                     let Stage::Downloading(release, done) = stage else { return false };
@@ -441,6 +446,13 @@ impl App {
             Event::AskInstall => {
                 end_progress(self);
                 self.tailnet.overlays.push(Overlay::Ask(Ask::Install));
+            }
+            Event::UpdateForCompanion => {
+                end_progress(self);
+                if matches!(self.tailnet.overlays.last(), Some(Overlay::Companion(_))) {
+                    self.tailnet.overlays.pop();
+                }
+                begin(self, Goal::Setup, Job::Look);
             }
             Event::Companion(install) => {
                 end_progress(self);
@@ -719,11 +731,11 @@ pub(super) fn draw(app: &mut App) {
         Overlay::Companion(install) => companion_screen(app.tailnet.spin, &install),
         Overlay::Ask(Ask::Install) => warning(app),
         Overlay::Setup { stage, steps, .. } if step_at(&stage, &steps).is_some() => steps_screen(app.tailnet.spin, &stage, &steps),
-        Overlay::Setup { stage, .. } => match stage {
+        Overlay::Setup { stage, goal, .. } => match stage {
             Stage::Looking => (vec![heading("Looking for Tailvita MCP…", None)], cancel),
             Stage::Confirm(r) => (
                 vec![
-                    heading(&format!("{verb} Tailvita MCP?"), None),
+                    heading(&format!("{verb} Tailvita MCP?"), (goal == Goal::Setup).then(|| FOR_COMPANION.into())),
                     info("Version", format!("{}, experimental", r.version)),
                     info("Download", format::size(r.size)),
                     Block::Gap(16),
