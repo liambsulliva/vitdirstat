@@ -273,4 +273,15 @@ pub(crate) mod tests {
         }
         assert!(Installed::Early.is_too_old());
     }
+
+    /// Downloads the published Tailnet MCP from GitHub, so it runs only by name.
+    #[test]
+    #[ignore]
+    fn the_published_release_matches_its_size_and_hash() {
+        let github = super::super::https::Github::new();
+        let release = newest(&github).unwrap();
+        let vpk = get_bytes(&github, &release.url, MAX_VPK).unwrap();
+        let sha: String = ring::digest::digest(&ring::digest::SHA256, &vpk).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!((vpk.len() as u64, sha), (release.size, release.sha256));
+    }
 }
