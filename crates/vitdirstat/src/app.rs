@@ -17,6 +17,7 @@ mod modal;
 use menu::{MenuItem, ROW_H as MENU_ROW_H};
 mod ops;
 mod ops_draw;
+pub mod sort;
 pub mod ops_settings;
 #[cfg(test)]
 mod ops_tests;
@@ -135,7 +136,7 @@ pub enum Mode {
     Map,
     /// The biggest files and folders below the open folder.
     Largest,
-    /// Everything marked for deletion, biggest first.
+    /// Everything marked for deletion.
     Marked,
 }
 
@@ -202,7 +203,7 @@ pub struct App {
     font: Box<dyn Font>,
     rules: Rules,
     pub mode: Mode,
-    /// The Largest list, biggest first, its selected row and its first
+    /// The Largest or Marked list in its sort order, its selected row and its first
     /// visible row.
     rows: Vec<NodeId>,
     row: usize,
@@ -212,6 +213,8 @@ pub struct App {
     tabs: Vec<String>,
     tab: usize,
     tab_rects: Vec<Rect>,
+    /// Where the list's header drew its sort, for a tap to reverse it.
+    sort_rect: Option<Rect>,
     /// A short message over the bottom of the map, such as where a report
     /// was saved.
     pub toast: Option<String>,
@@ -254,7 +257,7 @@ pub struct App {
     /// so switching device tabs or going back up is quick.
     class_cache: Vec<(u64, Classes)>,
     layout_cache: Vec<((u64, NodeId), Layout)>,
-    rows_key: Option<(u64, NodeId, Mode, usize)>,
+    rows_key: Option<(u64, NodeId, Mode, usize, sort::Sort)>,
     /// Time spent in text drawing and in rule lookups since the last
     /// compose began, for the stage timings.
     text_ms: f64,
@@ -274,6 +277,7 @@ impl App {
     pub fn new(tree: &Tree, font: Box<dyn Font>) -> App {
         let mut settings = settings::Screen::default();
         connect::register(&mut settings);
+        sort::register(&mut settings);
         tailnet::register(&mut settings);
         usb_ui::register(&mut settings);
         ops::register(&mut settings);
@@ -298,6 +302,7 @@ impl App {
             tabs: vec![display_name(tree, tree.root())],
             tab: 0,
             tab_rects: Vec::new(),
+            sort_rect: None,
             toast: None,
             highlight: None,
             focus: Focus::Main,
@@ -527,7 +532,7 @@ impl App {
             .and_then(|n| self.layout.selectable().find(|&i| self.layout.tiles[i].kind == TileKind::Node(n)))
             .or_else(|| self.layout.selectable().next());
         self.remember_selection();
-        let rows_key = (key, self.view, self.mode, self.marks.len());
+        let rows_key = (key, self.view, self.mode, self.marks.len(), self.sort());
         if self.mode != Mode::Map && (self.rows.is_empty() || self.rows_key != Some(rows_key)) {
             self.rows_key = Some(rows_key);
             // Keep the selected row across a rescan's relayouts; after a
@@ -536,10 +541,12 @@ impl App {
             let keep = self.rows.get(self.row).copied().or(self.selected_node);
             let on_delete_row = self.mode == Mode::Marked && self.row == self.rows.len() && !self.rows.is_empty();
             let t = std::time::Instant::now();
-            self.rows = match self.mode {
+            let mut rows = match self.mode {
                 Mode::Largest => largest(tree, self.view, self.options.metric),
                 _ => self.marked_rows(tree),
             };
+            rows_key.4.apply(tree, self.options.metric, &mut rows);
+            self.rows = rows;
             self.timing("list rows", t);
             self.row = match keep.and_then(|n| self.rows.iter().position(|&r| r == n)) {
                 Some(i) if !on_delete_row => i,
@@ -709,6 +716,11 @@ impl App {
             return true;
         }
         if self.mode != Mode::Map {
+            if self.sort_rect.is_some_and(|r| r.contains(x, y)) {
+                let sort = self.sort();
+                self.set_sort(sort.reversed());
+                return true;
+            }
             if x >= MAIN.w || y < LIST_TOP {
                 return false;
             }
@@ -806,7 +818,7 @@ impl App {
             format!("{item}:{}", self.tabs.get(m.device).cloned().unwrap_or_default())
         });
         format!(
-            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} expert={}{} {} {} {} {}",
+            "tab={} view={:?} mode={:?} selected={:?} kind={} marked={} focus={:?} legend={} highlight={} menu={} details={:?} toast={:?} ops={:?} sort={} expert={}{} {} {} {} {}",
             self.tabs.get(self.tab).cloned().unwrap_or_default(),
             tree.path(self.view),
             self.mode,
@@ -820,6 +832,7 @@ impl App {
             self.details_of.map(|id| tree.path(id)).unwrap_or_default(),
             self.toast.clone().unwrap_or_default(),
             self.ops_trace(),
+            self.sort().value(),
             self.expert(),
             self.viewers.trace(),
             self.connect.trace(&self.tailnet.seen),
@@ -1417,8 +1430,15 @@ impl App {
         } else {
             (format!("Largest in {}", display_name(tree, self.view)), String::new())
         };
-        let caption_x = MAIN.w - MARGIN - self.width(&caption, META);
+        let sort = self.sort();
+        let mut caption_x = MAIN.w - MARGIN - self.width(&caption, META);
         self.text(caption_x, y, &caption, META, palette::FG_MUTED);
+        if !caption.is_empty() {
+            caption_x -= 16;
+        }
+        caption_x -= self.width(sort.caption(), META);
+        self.text(caption_x, y, sort.caption(), META, palette::FG_MUTED);
+        self.sort_rect = Some(Rect::new(caption_x - 8, MAIN.y, self.width(sort.caption(), META) + 16, LIST_BAR_H - 1));
         let title = self.truncate(&title, META.bold(), caption_x - 16 - MARGIN);
         self.text(MARGIN, y, &title, META.bold(), palette::FG);
         if self.rows.is_empty() {
@@ -1447,12 +1467,17 @@ impl App {
             let name = self.truncate(&name, META, max);
             let name_y = self.baseline(top + 3, 22.5, META);
             self.text_on(x, name_y, &name, META, ink, ground);
-            // Largest shows the parent folder, Marked the full path.
-            let detail = if marked {
+            // Largest shows the parent folder, Marked the full path, both
+            // after the date while the list is sorted by it.
+            let mut detail = if marked {
                 tree.path(id)
             } else {
                 tree.parent(id).map(|p| tree.path(p)).unwrap_or_default()
             };
+            if sort.key == sort::Key::Date && n.mtime > 0 {
+                let local = (n.mtime as u64).saturating_add_signed(self.status.utc_offset);
+                detail = format!("{}, {detail}", format::full_date(local));
+            }
             let (detail, fitted) = self.fit(&detail, SMALL, max);
             let detail_y = self.baseline(top + 3 + 22, 19.5, SMALL);
             self.text_on(x, detail_y, &detail, fitted, palette::FG_MUTED, ground);
@@ -1501,7 +1526,8 @@ impl App {
         let mut x = MARGIN;
         let hints: &[(&str, &str)] = match (self.focus, self.mode) {
             (Focus::Sidebar, _) => &[("×", "Solo"), ("○", "Back"), ("SELECT", "Map"), ("START", "Menu")],
-            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("START", "Menu")],
+            (_, Mode::Marked) => &[("×", "Open"), ("○", "Map"), ("△", "View"), ("□", "Unmark"), ("L R", "Sort"), ("START", "Menu")],
+            (_, Mode::Largest) => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("L R", "Sort"), ("START", "Menu")],
             _ => &[("×", "Open"), ("○", "Up"), ("△", "View"), ("□", "Mark"), ("START", "Menu")],
         };
         for &(glyph, label) in hints {

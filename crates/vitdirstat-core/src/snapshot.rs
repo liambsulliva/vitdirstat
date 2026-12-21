@@ -16,8 +16,8 @@ use crate::tree::{NO_NODE, Node, NodeId, NodeKind, Tree};
 const MAGIC: &[u8; 4] = b"VDSC";
 /// Bump when the layout or the meaning of a field changes; an older cache
 /// is then dropped and the card scanned again.
-pub const VERSION: u16 = 2;
-const NODE_BYTES: usize = 8 + 8 + 4 * 5 + 2 + 3;
+pub const VERSION: u16 = 3;
+const NODE_BYTES: usize = 8 + 8 + 4 * 5 + 2 + 3 + 4;
 /// Where [`Meta::free`] sits in the file. Writing the cache itself takes
 /// free space, so the frontend reads the free space again after the write
 /// and patches this field in place, which allocates nothing.
@@ -85,6 +85,7 @@ pub fn encode(tree: &Tree, meta: &Meta) -> Vec<u8> {
         }
         out.extend_from_slice(&n.name_len.to_le_bytes());
         out.extend_from_slice(&[n.kind as u8, n.flags, n.class]);
+        out.extend_from_slice(&n.mtime.to_le_bytes());
     }
     let sum = checksum(&out);
     out.extend_from_slice(&sum.to_le_bytes());
@@ -122,13 +123,14 @@ pub fn decode(bytes: &[u8]) -> Result<(Tree, Meta), Error> {
             let (parent, first_child, next_sibling, files, name_offset) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
             let name_len = r.u16()?;
             let [kind, flags, class] = r.take(3)?.try_into().ok()?;
+            let mtime = r.u32()?;
             let kind = match kind {
                 0 => NodeKind::Dir,
                 1 => NodeKind::File,
                 2 => NodeKind::Unscanned,
                 _ => return None,
             };
-            Some(Node { size, allocated, parent, first_child, next_sibling, files, name_offset, name_len, kind, flags, class })
+            Some(Node { size, allocated, parent, first_child, next_sibling, files, name_offset, name_len, kind, flags, class, mtime })
         })()
         .ok_or(Error::Corrupt)?;
         let end = n.name_offset as usize + n.name_len as usize;
@@ -204,6 +206,9 @@ mod tests {
         tree.set_unscanned(1000);
         tree.set_unscanned(0);
         tree.sort_children(Metric::Allocated);
+        for id in 1..tree.len() as NodeId {
+            tree.node_mut(id).mtime = 1_795_000_000 + id;
+        }
         tree
     }
 
@@ -213,7 +218,7 @@ mod tests {
         for id in 0..a.len() as NodeId {
             assert_eq!(a.path(id), b.path(id));
             let (x, y) = (a.node(id), b.node(id));
-            assert_eq!((x.size, x.allocated, x.files, x.kind, x.flags, x.class), (y.size, y.allocated, y.files, y.kind, y.flags, y.class));
+            assert_eq!((x.size, x.allocated, x.files, x.kind, x.flags, x.class, x.mtime), (y.size, y.allocated, y.files, y.kind, y.flags, y.class, y.mtime));
             assert_eq!(a.children(id).collect::<Vec<_>>(), b.children(id).collect::<Vec<_>>());
         }
         assert_eq!(a.scanned(Metric::Allocated), b.scanned(Metric::Allocated));

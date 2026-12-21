@@ -16,11 +16,18 @@ pub struct Entry {
     pub is_dir: bool,
     /// Packed class from [`Walker::classify`]; 0 until then.
     pub class: u8,
+    /// Last modified, in seconds since the Unix epoch (UTC), or 0 if unknown.
+    pub mtime: u32,
 }
 
 impl Entry {
     pub fn new(name: &str, size: u64, is_dir: bool) -> Entry {
-        Entry { name: name.into(), size, is_dir, class: 0 }
+        Entry { name: name.into(), size, is_dir, class: 0, mtime: 0 }
+    }
+
+    pub fn with_mtime(mut self, mtime: u32) -> Entry {
+        self.mtime = mtime;
+        self
     }
 
     pub fn file(name: &str, size: u64) -> Entry {
@@ -98,6 +105,7 @@ impl Walker {
             child_path.push_str(path);
             join(&mut child_path, &e.name);
             let id = if e.is_dir { tree.add_dir(dir, &e.name) } else { tree.add_file(dir, &e.name, e.size) };
+            tree.node_mut(id).mtime = e.mtime;
             tree.node_mut(id).class = match rules {
                 Some(rules) => rules.classify(&Subject::new(&child_path, e.is_dir)).pack(),
                 None => e.class,
@@ -201,6 +209,26 @@ mod tests {
         assert_eq!(tree.node(tree.root()).size, 13 + (3 << 30));
         assert_eq!(tree.node(tree.root()).files, 4);
         assert_eq!(w.dirs_read(), 7);
+    }
+
+    #[test]
+    fn entries_bring_their_modified_time() {
+        struct Dated;
+        impl DirSource for Dated {
+            type Error = ();
+            fn read_dir(&mut self, path: &str, out: &mut Vec<Entry>) -> Result<(), ()> {
+                if path == "ux0:" {
+                    out.push(Entry::dir("data").with_mtime(1_700_000_000));
+                    out.push(Entry::file("a", 7).with_mtime(1_800_000_000));
+                }
+                Ok(())
+            }
+        }
+        let mut tree = Tree::new("ux0:", 0);
+        Walker::new(&tree).run(&mut Dated, &mut tree, None);
+        let time = |name: &str| tree.node(tree.find(&format!("ux0:{name}")).unwrap()).mtime;
+        assert_eq!((time("data"), time("a")), (1_700_000_000, 1_800_000_000));
+        assert_eq!(tree.node(tree.root()).mtime, 0);
     }
 
     #[test]

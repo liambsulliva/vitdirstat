@@ -539,6 +539,11 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
             }
             let picked = match event {
                 Event::Quit { .. } => break 'frame,
+                // In an open list, L and R change its sort.
+                Event::ControllerButtonDown { button: b @ (Pad::LeftShoulder | Pad::RightShoulder), .. } if app.sorts_on_shoulders() => {
+                    needs_layout |= with_app_tree(devices, open, &combined, &mut app, |app, tree| app.shoulder(b == Pad::RightShoulder, tree));
+                    None
+                }
                 // L and R step through the device tabs until the Library tab
                 // claims them.
                 Event::ControllerButtonDown { button: Pad::LeftShoulder, .. } => Some((open + devices.len()) % (devices.len() + 1)),
@@ -606,7 +611,12 @@ fn frontend(devices: &[Arc<Device>]) -> Result<(), String> {
                     }
                     Action::View(request) => viewers.defer(request),
                     Action::Ops => {}
-                    Action::Settings(crate::settings::Event::Close) => {
+                    // A new list sort is saved straight away, as Close saves.
+                    Action::Settings(crate::settings::Event::Changed { key: crate::app::sort::KEY, .. }) if usb_lock::is_on_usb(crate::settings::PATH) => {
+                        settings_waiting = true;
+                        needs_layout = true;
+                    }
+                    Action::Settings(crate::settings::Event::Close | crate::settings::Event::Changed { key: crate::app::sort::KEY, .. }) => {
                         if let Err(e) = crate::settings::save(&mut store::Disk, crate::settings::PATH, &mut app.settings) {
                             log!("can't save settings: {e}");
                             lock(&jobs.messages).push("Couldn't save the settings.".into());

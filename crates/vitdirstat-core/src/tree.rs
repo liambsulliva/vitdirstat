@@ -49,6 +49,10 @@ pub struct Node {
     pub flags: u8,
     /// Category and subtype packed by [`crate::rules::Classification::pack`].
     pub class: u8,
+    /// When the entry was last modified, in seconds since the Unix epoch
+    /// (UTC), or 0 if unknown. It fits in the padding, so a node stays 48
+    /// bytes.
+    pub mtime: u32,
 }
 
 impl Node {
@@ -240,8 +244,8 @@ impl Tree {
         let mut new_of_sub = vec![NO_NODE; sub.nodes.len()];
         {
             let (src, dst) = (&self.nodes[0], &mut out.nodes[0]);
-            (dst.size, dst.allocated, dst.files, dst.flags, dst.class, dst.kind) =
-                (src.size, src.allocated, src.files, src.flags, src.class, src.kind);
+            (dst.size, dst.allocated, dst.files, dst.flags, dst.class, dst.kind, dst.mtime) =
+                (src.size, src.allocated, src.files, src.flags, src.class, src.kind, src.mtime);
         }
         map[0] = 0;
         // (from `sub`, source id, new parent). Children go on the stack in
@@ -263,7 +267,7 @@ impl Tree {
             let new = out.push(parent, tree.name(id), n.kind, n.flags);
             {
                 let o = &mut out.nodes[new as usize];
-                (o.size, o.allocated, o.files, o.class) = (n.size, n.allocated, n.files, n.class);
+                (o.size, o.allocated, o.files, o.class, o.mtime) = (n.size, n.allocated, n.files, n.class, n.mtime);
             }
             if from_sub {
                 new_of_sub[id as usize] = new;
@@ -376,7 +380,7 @@ impl Tree {
             let name = if parent == NO_NODE { self.path(old) } else { self.name(old).to_string() };
             let new = out.push(parent, &name, n.kind, n.flags);
             let copy = &mut out.nodes[new as usize];
-            (copy.size, copy.allocated, copy.files, copy.class) = (n.size, n.allocated, n.files, n.class);
+            (copy.size, copy.allocated, copy.files, copy.class, copy.mtime) = (n.size, n.allocated, n.files, n.class, n.mtime);
             let start = stack.len();
             stack.extend(self.children(old).map(|c| (c, new)));
             stack[start..].reverse();
@@ -424,6 +428,7 @@ impl Tree {
             kind,
             flags,
             class: 0,
+            mtime: 0,
         });
         id
     }
@@ -481,6 +486,32 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn a_node_stays_48_bytes() {
+        assert_eq!(std::mem::size_of::<Node>(), 48);
+    }
+
+    #[test]
+    fn copies_keep_modified_times() {
+        let mut t = Tree::new("ux0:", 0);
+        let data = t.add_dir(t.root(), "data");
+        let kept = t.add_file(t.root(), "kept.txt", 1);
+        let old = t.add_file(data, "old.txt", 1);
+        t.node_mut(data).mtime = 10;
+        t.node_mut(kept).mtime = 20;
+        t.node_mut(old).mtime = 30;
+        let mut sub = Tree::new("ux0:data", 0);
+        let new = sub.add_file(sub.root(), "new.txt", 2);
+        sub.node_mut(new).mtime = 40;
+        let (g, _) = t.graft(data, &sub);
+        let time = |tree: &Tree, path: &str| tree.node(tree.find(path).unwrap()).mtime;
+        assert_eq!((time(&g, "ux0:data"), time(&g, "ux0:kept.txt"), time(&g, "ux0:data/new.txt")), (10, 20, 40));
+        let s = t.subtree(data);
+        assert_eq!((s.node(s.root()).mtime, time(&s, "ux0:data/old.txt")), (10, 30));
+        let (all, offsets) = Tree::combine(&[&t]);
+        assert_eq!(all.node(offsets[0] + old).mtime, 30);
+    }
 
     #[test]
     fn totals_roll_up_to_every_ancestor() {

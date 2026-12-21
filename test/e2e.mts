@@ -419,6 +419,26 @@ async function main() {
   } else s.fail("× on a file opens its details", "no file in the first 40 rows");
   await s.step("△ △ goes back to the map", () => h.press("triangle", "triangle"), { mode: "Map" });
 
+  say("sorting");
+  await s.step("△ opens Largest, sorted by size", () => h.press("triangle"), { mode: "Largest", sort: "size" });
+  const sorted = s.state.selected ?? "";
+  await s.step("L sorts by name and keeps the row", () => h.press("l"), { tab: "ux0", sort: "name", selected: sorted });
+  await s.shot("sort-name");
+  await s.step("R reverses it", () => h.press("r"), { tab: "ux0", sort: "name-desc", selected: sorted });
+  const settings = join(log.dir, "settings.toml");
+  await vita(["get", "ux0:data/VitDirStat/settings.toml", settings]);
+  s.check("the sort is saved", readFileSync(settings, "utf8").includes('list_sort = "name-desc"'), "settings.toml has no list_sort line");
+  await s.step("L sorts by date", () => h.press("l"), { tab: "ux0", sort: "date", selected: sorted });
+  await s.shot("sort-date");
+  await s.step("START, →, ↓ reaches the Sort row", () => h.press("start", "right", "down"), { menu: starts("Sort:") });
+  await s.step("→ on it picks size", () => h.press("right"), { sort: "size", menu: starts("Sort:") });
+  await s.step("× reverses it and leaves the menu open", () => h.press("cross"), { sort: "size-asc", menu: starts("Sort:") });
+  await s.shot("sort-menu");
+  await s.step("× again, then ○ closes the menu", () => h.press("cross", "circle"), { sort: "size", menu: "closed" });
+  await s.step("△ △ goes back to the map", () => h.press("triangle", "triangle"), { mode: "Map" });
+  await s.step("L on the map still switches tabs", () => h.press("l"), { tab: "All", sort: "size" });
+  await s.step("R comes back to ux0", () => h.press("r"), { tab: "ux0" });
+
   say("marking");
   await s.step("△ △ opens the empty Marked view", () => h.press("triangle", "triangle"), {
     mode: "Marked",

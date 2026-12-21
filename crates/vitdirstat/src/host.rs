@@ -19,7 +19,8 @@ impl DirSource for StdSource {
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             let meta = entry.metadata()?;
-            out.push(Entry::new(&entry.file_name().to_string_lossy(), meta.len(), meta.is_dir()));
+            let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(0));
+            out.push(Entry::new(&entry.file_name().to_string_lossy(), meta.len(), meta.is_dir()).with_mtime(mtime));
         }
         Ok(())
     }

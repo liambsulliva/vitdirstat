@@ -5,7 +5,7 @@
 use std::ffi::{CStr, CString, c_void};
 use std::mem::{MaybeUninit, size_of};
 
-use vitasdk_sys::{SceIoDirent, SceUID, sceIoDclose, sceIoDevctl, sceIoDopen, sceIoDread};
+use vitasdk_sys::{SceDateTime, SceIoDirent, SceUID, sceIoDclose, sceIoDevctl, sceIoDopen, sceIoDread};
 use vitdirstat_core::{DirSource, Entry};
 
 const S_IFMT: i32 = 0xf000;
@@ -31,12 +31,23 @@ impl DirSource for VitaSource {
             let d = unsafe { dirent.assume_init_ref() };
             let name = unsafe { CStr::from_ptr(d.d_name.as_ptr()) }.to_string_lossy();
             let is_dir = d.d_stat.st_mode & S_IFMT == S_IFDIR;
-            out.push(Entry::new(&name, d.d_stat.st_size.max(0) as u64, is_dir));
+            out.push(Entry::new(&name, d.d_stat.st_size.max(0) as u64, is_dir).with_mtime(unix_secs(&d.d_stat.st_mtime)));
         };
         // SAFETY: closes the handle opened above, before the walker goes deeper.
         unsafe { sceIoDclose(fd) };
         result
     }
+}
+
+/// A stat time, which the Vita keeps in UTC, as seconds since the Unix
+/// epoch, or 0 when it's unset or past what a u32 holds.
+fn unix_secs(t: &SceDateTime) -> u32 {
+    if t.year < 1970 || !(1..=12).contains(&t.month) || t.day == 0 {
+        return 0;
+    }
+    let f = |v: u16| v as i64;
+    let secs = vitdirstat_core::format::from_civil(f(t.year), f(t.month), f(t.day), f(t.hour), f(t.minute), f(t.second));
+    u32::try_from(secs).unwrap_or(0)
 }
 
 /// Opens `ux0:music` as written, then as `ux0:/music`: syncthing-vita found

@@ -2,14 +2,15 @@
 //! panel with two columns. The left one acts on the selection or on the
 //! marked items; the right one holds the device switcher and the global
 //! actions. ↑ and ↓ run through both columns, ← and → jump between them
-//! or pick a device on the Device row.
+//! or pick a device on the Device row or a key on the Sort row.
 
 use vitdirstat_core::fileop::{Denied, Op, is_inside};
 use vitdirstat_core::text::{BODY, META, SMALL};
 use vitdirstat_core::tree::NodeKind;
 use vitdirstat_core::{Rect, Tree, format, palette};
 
-use super::{Action, App, is_device};
+use super::sort::Key;
+use super::{Action, App, Mode, is_device};
 
 const MENU_W: i32 = 760;
 const RIGHT_W: i32 = 320;
@@ -29,6 +30,8 @@ pub(super) enum MenuItem {
     NewFolder,
     Delete,
     Device,
+    /// The list's order, while Largest or Marked is open (app/sort.rs).
+    Sort,
     Rescan,
     Export,
     /// Start or stop the FTP server, over Wi-Fi or over Tailnet
@@ -78,6 +81,7 @@ pub(super) struct Menu {
 pub(super) struct MenuHits {
     rows: Vec<(Rect, usize)>,
     devices: Vec<(Rect, usize)>,
+    sorts: Vec<(Rect, Key)>,
 }
 
 impl App {
@@ -152,7 +156,13 @@ impl App {
                 (row.disabled, row.note) = (true, Some(why));
             }
         }
-        let mut global = vec![Row::new(MenuItem::Device, "Device"), rescan, export];
+        let mut global = vec![Row::new(MenuItem::Device, "Device")];
+        if self.mode != Mode::Map {
+            let mut sort = Row::new(MenuItem::Sort, "Sort");
+            sort.note = Some(format!("{}, × reverses", self.sort().order()));
+            global.push(sort);
+        }
+        global.extend([rescan, export]);
         global.extend(super::connect::menu_items().into_iter().map(|item| Row::new(item, "").blocked(super::connect::blocked(self, item))));
         if self.has_usb_item() {
             // In the Connect group, after FTP and Tailnet and before Settings.
@@ -198,6 +208,13 @@ impl App {
                 let step = if button == Button::Left { devices - 1 } else { 1 };
                 menu.device = (menu.device + step) % devices;
             }
+            Button::Left | Button::Right if item(menu.index) == MenuItem::Sort => {
+                let sort = self.sort();
+                let step = if button == Button::Left { Key::ALL.len() - 1 } else { 1 };
+                let at = Key::ALL.iter().position(|&k| k == sort.key).unwrap_or(0);
+                let key = Key::ALL[(at + step) % Key::ALL.len()];
+                self.set_sort(super::sort::Sort { key, is_reversed: false });
+            }
             Button::Left | Button::Right => {
                 if menu.index < context.len() {
                     menu.index = context.len() + menu.index.min(global.len() - 1);
@@ -220,9 +237,20 @@ impl App {
         false
     }
 
-    /// A tap inside the open menu: a row runs it, a device picks it.
+    /// A tap inside the open menu: a row runs it, a device picks it, and a
+    /// sort key picks it or, when it's already picked, reverses it.
     pub(super) fn tap_menu(&mut self, x: i32, y: i32, tree: &Tree) -> bool {
         let Some(mut menu) = self.menu else { return false };
+        if let Some(&(_, key)) = self.menu_hits.sorts.iter().find(|(r, _)| r.contains(x, y)) {
+            let sort = self.sort();
+            self.set_sort(if sort.key == key { sort.reversed() } else { super::sort::Sort { key, is_reversed: false } });
+            if let Some(&(_, i)) = self.menu_hits.rows.iter().find(|(r, _)| r.contains(x, y)) {
+                menu.index = i;
+                self.menu = Some(menu);
+            }
+            self.draw_menu(tree);
+            return true;
+        }
         if let Some(&(_, d)) = self.menu_hits.devices.iter().find(|(r, _)| r.contains(x, y)) {
             menu.device = d;
             self.menu = Some(menu);
@@ -246,6 +274,13 @@ impl App {
             return false;
         }
         let item = row.item;
+        // × on the Sort row reverses the order and leaves the menu open.
+        if item == MenuItem::Sort {
+            let sort = self.sort();
+            self.set_sort(sort.reversed());
+            self.draw_menu(tree);
+            return true;
+        }
         self.close_overlay();
         match item {
             MenuItem::Details => {
@@ -273,6 +308,7 @@ impl App {
             item @ (MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) => super::connect::run(self, item),
             MenuItem::Usb => self.toggle_usb(),
             MenuItem::Device => self.actions.push(Action::Device(menu.device)),
+            MenuItem::Sort => {}
             MenuItem::Rescan => self.actions.push(Action::Rescan),
             MenuItem::Export => self.actions.push(Action::Export),
         }
@@ -372,7 +408,22 @@ impl App {
             }
             return;
         }
-        if row.item == MenuItem::Usb && !row.disabled {
+        if row.item == MenuItem::Sort {
+            self.text_on(x, y, "Sort", BODY, palette::FG, ground);
+            let ty = self.baseline(r.y, ROW_H as f32, META);
+            let mut tx = x + 72 + 16;
+            let picked = self.sort().key;
+            for key in Key::ALL {
+                let is_picked = key == picked;
+                let style = if is_picked { META.bold() } else { META };
+                let end = self.text_on(tx, ty, key.label(), style, if is_picked { palette::FG } else { palette::FG_MUTED }, ground);
+                if is_picked {
+                    self.fill(Rect::new(tx, r.y + (ROW_H + 28) / 2 - 2, end - tx, 2), palette::FG);
+                }
+                self.menu_hits.sorts.push((Rect::new(tx - 4, r.y, end - tx + 8, ROW_H), key));
+                tx = end + 16;
+            }
+        } else if row.item == MenuItem::Usb && !row.disabled {
             self.draw_usb_row(x, r.right() - 20, r.y, ROW_H, ground);
         } else if matches!(row.item, MenuItem::Ftp | MenuItem::Tailnet | MenuItem::Settings) {
             super::connect::draw_menu_row(self, row.item, x, r.right() - 20, r.y, ground);
