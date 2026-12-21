@@ -1,4 +1,4 @@
-//! The jobs behind the Tailnet MCP screens: find, download, install, start,
+//! The jobs behind the Tailvita-MCP screens: find, download, install, start,
 //! sign in, share, set up VitaCompanion, sign out and remove. They run one
 //! after another on one thread, and what they have to say comes back as
 //! [`Event`]s that the screens in `app/tailnet.rs` show.
@@ -83,11 +83,11 @@ pub enum Event {
 
 pub const FILES_MISSING: &str = "VitaCompanion's two files are missing from ur0:tai.";
 pub const CONFIG_MISSING: &str = "The taiHEN config doesn't load VitaCompanion yet.";
-const NO_DOWNLOAD: &str = "Tailnet MCP didn't download";
-const NO_INSTALL: &str = "Tailnet MCP didn't install";
-const NO_START: &str = "Tailnet MCP didn't start";
+const NO_DOWNLOAD: &str = "Tailvita-MCP didn't download";
+const NO_INSTALL: &str = "Tailvita-MCP didn't install";
+const NO_START: &str = "Tailvita-MCP didn't start";
 const NO_CONNECTION: &str = "Tailscale didn't connect";
-const NO_REMOVAL: &str = "Tailnet MCP wasn't removed";
+const NO_REMOVAL: &str = "Tailvita-MCP wasn't removed";
 const NO_COMPANION: &str = "VitaCompanion didn't install";
 
 /// What only the Vita can do.
@@ -106,7 +106,7 @@ pub trait Platform: Send {
 pub struct Paths {
     /// The service's own folder.
     pub service: String,
-    /// Tailnet MCP's app folder.
+    /// Tailvita-MCP's app folder.
     pub app: String,
     /// Where the download goes, and nothing stays.
     pub vpk: String,
@@ -421,7 +421,7 @@ impl Flow {
         match self.client.share(on) {
             Ok(()) => {}
             Err(Error::Status(409)) => return Err(Stop::Say("VitaCompanion isn't running.")),
-            Err(_) => return Err(Stop::Say("Tailnet MCP didn't answer.")),
+            Err(_) => return Err(Stop::Say("Tailvita-MCP didn't answer.")),
         }
         talk.say(Event::Shared(on));
         // the end of VitaCompanion setup, where the page says how to connect
@@ -451,7 +451,7 @@ impl Flow {
         self.start(talk)?;
         let setup = self.client.install_companion().map_err(|e| match e {
             Error::Status(409) => Stop::Say("Wi-Fi is off."),
-            _ => Stop::Say("Tailnet MCP didn't answer."),
+            _ => Stop::Say("Tailvita-MCP didn't answer."),
         })?;
         if setup.step == "done" {
             talk.say(Event::AskShare);
@@ -480,7 +480,7 @@ impl Flow {
             }
             match install.state.as_str() {
                 "running" if changed.elapsed() > self.waits.connect => {
-                    return Err(Stop::Failed(NO_COMPANION, "Tailnet MCP didn't answer.".into()));
+                    return Err(Stop::Failed(NO_COMPANION, "Tailvita-MCP didn't answer.".into()));
                 }
                 "running" => std::thread::sleep(self.waits.poll),
                 _ => return Ok(()),
@@ -498,7 +498,7 @@ impl Flow {
         let state = self.start(talk)?;
         talk.say(match self.client.note_restart() {
             Ok(()) => Event::RestartNow,
-            Err(_) => Event::Say(missing(&state).unwrap_or("Tailnet MCP didn't answer.")),
+            Err(_) => Event::Say(missing(&state).unwrap_or("Tailvita-MCP didn't answer.")),
         });
         Ok(())
     }

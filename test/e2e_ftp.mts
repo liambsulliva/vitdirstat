@@ -87,7 +87,7 @@ export async function openRow(s: Suite, h: Hands, row: string, name: string, exp
   if (await toRow(s, h, row, name)) await s.step(`× runs ${name}`, () => h.press("cross"), expect);
 }
 
-/** The Tailnet row always shows, and the Tailnet MCP row in Settings opens
+/** The Tailnet row always shows, and the Tailvita-MCP row in Settings opens
  * its menu. Nothing is started or changed. */
 async function tailnetSection(s: Suite, h: Hands) {
   say("Tailnet");
@@ -98,7 +98,7 @@ async function tailnetSection(s: Suite, h: Hands) {
   if (s.state.tailnet === "absent") return;
   await openRow(s, h, "Settings", "Settings", { settings: v => v !== "closed" });
   for (let i = 0; i < 12 && !(s.state.settings ?? "").startsWith("tailnet_mcp:"); i++) {
-    await s.step("↓ looks for Tailnet MCP", () => h.press("down"), { settings: v => v !== "closed" });
+    await s.step("↓ looks for Tailvita-MCP", () => h.press("down"), { settings: v => v !== "closed" });
   }
   await s.step("× opens its menu", () => h.press("cross"), { flow: starts("manage:") });
   await s.shot("tailnet-manage");

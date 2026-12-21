@@ -55,7 +55,7 @@
 				class="hover:text-fg"
 				onclick={() => app.setTailnetState(next(TAILNET, app.sim.tailnet))}
 			>
-				Tailnet MCP <span class="text-fg">{label(TAILNET, app.sim.tailnet)}</span>
+				Tailvita-MCP <span class="text-fg">{label(TAILNET, app.sim.tailnet)}</span>
 			</button>
 		</li>
 		<li>
@@ -115,7 +115,7 @@
 				onclick={() =>
 					(app.latestVersion = app.latestVersion === FIRST_VERSION ? NEXT_VERSION : FIRST_VERSION)}
 			>
-				Newest Tailnet MCP <span class="text-fg">{app.latestVersion}</span>
+				Newest Tailvita-MCP <span class="text-fg">{app.latestVersion}</span>
 			</button>
 		</li>
 		<li>
@@ -123,7 +123,7 @@
 				class="hover:text-fg"
 				onclick={() => (app.sim.isDaemonTooNew = !app.sim.isDaemonTooNew)}
 			>
-				Installed Tailnet MCP
+				Installed Tailvita-MCP
 				<span class="text-fg">{app.sim.isDaemonTooNew ? 'too new' : 'compatible'}</span>
 			</button>
 		</li>

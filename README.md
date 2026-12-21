@@ -22,7 +22,7 @@ A disk usage analyzer for the PS Vita that draws your storage as a block treemap
 - Shows text, images and `param.sfo` details, plays audio and lets you inspect files in hex.
 - Extracts ZIP, 7z, RAR and tar archives.
 - Installs apps from VPKs and unpacked folders. You can choose which files to keep when you uninstall an app.
-- Runs an FTP server over Wi-Fi, or over your tailnet with [Tailnet MCP](https://github.com/liambsulliva/tailvita-mcp), which VitDirStat can install for you.
+- Runs an FTP server over Wi-Fi, or over your tailnet with [Tailvita-MCP](https://github.com/liambsulliva/tailvita-mcp), which VitDirStat can install for you.
 
 ## Roadmap
 

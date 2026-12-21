@@ -1,4 +1,4 @@
-//! Tailnet MCP: its releases, its start and its local API, as tailvita-mcp's
+//! Tailvita-MCP: its releases, its start and its local API, as tailvita-mcp's
 //! `tailnet/API.md` describes them. The API is HTTP on `127.0.0.1:41112`
 //! with a bearer token from a file the service writes at every start.
 //!
@@ -19,7 +19,7 @@ use crate::ftp::Server;
 
 pub const API: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 41112);
 pub const TOKEN_PATH: &str = "ux0:data/tailscale-vita-api/token";
-/// Tailnet MCP's app, and the service in the same package.
+/// Tailvita-MCP's app, and the service in the same package.
 pub const APP_ID: &str = "TVIT00013";
 pub const SERVICE_ID: &str = "TVIT00014";
 pub const APP_DIR: &str = "ux0:app/TVIT00013";
@@ -175,10 +175,10 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// The firmware versions Tailnet MCP's SceShell module knows.
+/// The firmware versions Tailvita-MCP's SceShell module knows.
 const FIRMWARE: [u32; 4] = [0x0360, 0x0365, 0x0367, 0x0368];
 
-/// Tailnet MCP as the app last saw it.
+/// Tailvita-MCP as the app last saw it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     /// The Vita's real firmware, as `0x0365` for 3.65.
@@ -459,7 +459,7 @@ fn numbers(body: &str, key: &str) -> Vec<u64> {
 /// Why Tailnet mode can't start, as the dialog says it.
 pub fn failure(e: &Error) -> &'static str {
     match e {
-        Error::NotRunning => "Tailnet MCP isn't running",
+        Error::NotRunning => "Tailvita-MCP isn't running",
         Error::Status(400) => "This port can't go over Tailnet",
         Error::Status(409) => "Tailnet has no free forward",
         Error::Status(_) => "Tailnet couldn't open the port",
@@ -918,7 +918,7 @@ mod tests {
         assert_eq!(open(&m.client, 2121, || { started = true; server(free_port()) }).err().as_deref(), Some("Tailnet offline"));
         assert!(!started, "started a server for an offline tailnet");
         let off = Mock::start(None);
-        assert_eq!(open(&off.client, 2121, || server(free_port())).err().as_deref(), Some("Tailnet MCP isn't running"));
+        assert_eq!(open(&off.client, 2121, || server(free_port())).err().as_deref(), Some("Tailvita-MCP isn't running"));
     }
 
     #[test]

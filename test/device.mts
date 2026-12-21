@@ -349,7 +349,7 @@ export async function startApp() {
   await vita(["launch", TITLE]);
 }
 
-/** The Tailnet MCP state the app logged last. It logs each change by itself,
+/** The Tailvita-MCP state the app logged last. It logs each change by itself,
  * so this needs no input. Empty before the first one. */
 export function tailnetState(lines: string[]): State {
   const line = lines.findLast(l => l.includes("] tailnet: state="));
@@ -362,13 +362,13 @@ const LATE_SCREEN = 15;
 
 async function stopIfAsked(log: LogReader) {
   const { flow = "none" } = tailnetState(await log.lines());
-  if (flow !== "none") throw new Fatal(`a Tailnet MCP screen is open (${flow}); close it on the Vita first`);
+  if (flow !== "none") throw new Fatal(`a Tailvita-MCP screen is open (${flow}); close it on the Vita first`);
 }
 
 /** Presses ↑ until the app logs it, launching it again when it doesn't,
  * since an app behind the home screen gets no presses. ↑ is harmless on the
  * map's top-left tile and on the home screen. Waits first, and stops before
- * any input when a Tailnet MCP screen is open, since it would take every
+ * any input when a Tailvita-MCP screen is open, since it would take every
  * press meant for the map and × would accept what it asks. */
 export async function bringToFront(h: Hands, log: LogReader, settle = LATE_SCREEN) {
   for (let i = 0; i < 3; i++) {
@@ -379,7 +379,7 @@ export async function bringToFront(h: Hands, log: LogReader, settle = LATE_SCREE
       const state = await log.nextState(1, 6);
       h.sent = Number(state.inputs ?? "0");
       if ((state.flow ?? "none") !== "none") {
-        throw new Fatal(`a Tailnet MCP screen is open (${state.flow}); close it on the Vita first`);
+        throw new Fatal(`a Tailvita-MCP screen is open (${state.flow}); close it on the Vita first`);
       }
       return;
     } catch (e) {

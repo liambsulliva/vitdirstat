@@ -1,4 +1,4 @@
-//! Which Tailnet MCP release to install, and whether the download is it, as
+//! Which Tailvita-MCP release to install, and whether the download is it, as
 //! `tailnet/API.md` in tailvita-mcp describes under "Versions".
 
 use serde_json::Value;
@@ -112,7 +112,7 @@ fn parse_info(info: &Value, tag: &str) -> Option<(u64, String, String)> {
     is_right.then(|| (size, sha, file.to_string()))
 }
 
-/// Tailnet MCP as installed on this Vita.
+/// Tailvita-MCP as installed on this Vita.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Installed {
     /// A build from before 1.0.0, which has no `release.json`.
@@ -274,7 +274,7 @@ pub(crate) mod tests {
         assert!(Installed::Early.is_too_old());
     }
 
-    /// Downloads the published Tailnet MCP from GitHub, so it runs only by name.
+    /// Downloads the published Tailvita-MCP from GitHub, so it runs only by name.
     #[test]
     #[ignore]
     fn the_published_release_matches_its_size_and_hash() {

@@ -1834,7 +1834,7 @@ class App {
 
 	// Connections
 
-	//* the installed Tailnet MCP has a newer API than this VitDirStat knows
+	//* the installed Tailvita-MCP has a newer API than this VitDirStat knows
 	get needsAppUpdate(): boolean {
 		return this.sim.isDaemonTooNew && this.daemonVersion !== null;
 	}
@@ -2036,7 +2036,7 @@ class App {
 				kind: 'ask',
 				action: 'update',
 				title: 'New version available, update?',
-				note: `Tailnet MCP ${this.latestVersion}`,
+				note: `Tailvita-MCP ${this.latestVersion}`,
 				verb: 'Update',
 				dismiss: 'Not now'
 			}
@@ -2074,7 +2074,7 @@ class App {
 				verb: 'Sign out'
 			});
 		else if (action === 'remove')
-			this.openOverlay({ kind: 'ask', action, title: 'Remove Tailnet MCP?', verb: 'Remove' });
+			this.openOverlay({ kind: 'ask', action, title: 'Remove Tailvita-MCP?', verb: 'Remove' });
 		else {
 			const block = this.tailnetBlock();
 			if (block) return this.say(block);
@@ -2114,7 +2114,7 @@ class App {
 		this.sim.tailnet = 'none';
 		this.daemonVersion = null;
 		this.isCompanionShared = false;
-		this.say('Tailnet MCP removed.');
+		this.say('Tailvita-MCP removed.');
 	}
 
 	usbDevices(): string[] {
@@ -2768,7 +2768,7 @@ class App {
 			{
 				key: 'tailnet',
 				kind: 'choice',
-				label: 'Tailnet MCP',
+				label: 'Tailvita-MCP',
 				value: !this.sim.isFirmwareSupported
 					? 'Not on 3.74'
 					: !this.daemonVersion
