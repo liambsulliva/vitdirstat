@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::rules::{Rules, Subject};
+use crate::rules::Rules;
 use crate::tree::{NodeId, Tree, flags, join};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,12 +88,12 @@ impl Walker {
     /// Fills in each entry's class. The Vita scanner calls this before
     /// taking the tree's lock, so matching rules doesn't block the frontend.
     pub fn classify(path: &str, entries: &mut [Entry], rules: &Rules) {
-        let mut child_path = String::with_capacity(path.len() + 64);
+        if entries.is_empty() {
+            return;
+        }
+        let mut classify = rules.in_folder(path, entries.len());
         for e in entries {
-            child_path.clear();
-            child_path.push_str(path);
-            join(&mut child_path, &e.name);
-            e.class = rules.classify_pack(&Subject::new(&child_path, e.is_dir));
+            e.class = classify(&e.name, e.is_dir);
         }
     }
 
@@ -101,24 +101,19 @@ impl Walker {
     /// subdirectories. With `rules`, every new node gets its class;
     /// without, it keeps the class already in the entry.
     pub fn apply(&mut self, tree: &mut Tree, dir: NodeId, path: &str, entries: &[Entry], rules: Option<&Rules>) {
-        let mut child_path = String::with_capacity(path.len() + 64);
+        let mut classify = rules.map(|r| r.in_folder(path, entries.len()));
         for e in entries {
             if e.name.is_empty() || e.name == "." || e.name == ".." {
                 continue;
             }
-            if e.is_dir || rules.is_some() {
-                child_path.clear();
-                child_path.push_str(path);
-                join(&mut child_path, &e.name);
-            }
             let id = if e.is_dir { tree.add_dir(dir, &e.name) } else { tree.add_file(dir, &e.name, e.size) };
             tree.node_mut(id).mtime = e.mtime;
-            tree.node_mut(id).class = match rules {
-                Some(rules) => rules.classify(&Subject::new(&child_path, e.is_dir)).pack(),
-                None => e.class,
-            };
+            tree.node_mut(id).class = classify.as_mut().map_or(e.class, |f| f(&e.name, e.is_dir));
             if e.is_dir {
-                self.pending.push((id, child_path.clone()));
+                let mut child = String::with_capacity(path.len() + e.name.len() + 1);
+                child.push_str(path);
+                join(&mut child, &e.name);
+                self.pending.push((id, child));
             }
         }
         tree.node_mut(dir).flags |= flags::SCANNED;
@@ -197,7 +192,7 @@ impl DirSource for MemSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::{Category, Classification};
+    use crate::rules::{Category, Classification, Subject};
     use crate::tree::Metric;
 
     #[test]
@@ -263,6 +258,55 @@ mod tests {
         w.apply(&mut tree, root, &path, &entries, None);
         let classes: Vec<_> = tree.children(root).map(|c| Classification::unpack(tree.node(c).class).0).collect();
         assert_eq!(classes, [Category::System, Category::Cruft]);
+    }
+
+    #[test]
+    fn folder_rules_agree_with_full_paths_and_user_overrides() {
+        let mut rules = Rules::with_user(
+            r#"
+            [[rule]]
+            id = "family"
+            path = ["ux0:custom/**", "{dev}:data/games/**"]
+            category = "media"
+            [[rule]]
+            id = "table"
+            data_table = true
+            category = "apps"
+            [[rule]]
+            id = "wild"
+            path = "*:foo*/**/ba?.exe"
+            category = "saves"
+            [[rule]]
+            id = "owner"
+            owner = "bubble"
+            category = "media"
+            [[rule]]
+            id = "dir"
+            path = "**/unlisted"
+            dir = true
+            category = "cruft"
+            "#,
+        ).unwrap();
+        let deep = format!("ux0:{}", "deep/".repeat(34));
+        for disabled in [false, true] {
+            rules.set_category_enabled(Category::Apps, !disabled);
+            rules.set_enabled("family", !disabled).unwrap();
+            for path in ["ux0:", "uma0:/", "ur0:tai", "ux0:data/gtasa", "UX0:APP", "ux0:app/PCSA12345",
+                "ux0:custom", "uma0:data/games", "test:fooBar/b", "ux0:roms/", &deep] {
+                let mut entries = vec![
+                    Entry::dir("PCSE00001"), Entry::dir("unlisted"), Entry::file("unlisted", 1), Entry::file("bar.exe", 2),
+                    Entry::file("x.zip", 3), Entry::file("game.vpk", 4), Entry::file("試.bin", 5), Entry::dir("tai"),
+                    Entry::file("a/b", 6), Entry::file("a:b", 7), Entry::file("", 0),
+                ];
+                Walker::classify(path, &mut entries, &rules);
+                for entry in entries {
+                    let mut full = path.to_string();
+                    join(&mut full, &entry.name);
+                    let want = rules.classify(&Subject::new(&full, entry.is_dir)).pack();
+                    assert_eq!(entry.class, want, "{full}, disabled {disabled}");
+                }
+            }
+        }
     }
 
     #[test]

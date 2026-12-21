@@ -317,15 +317,51 @@ impl Rules {
     /// decides the category, for the scanner's per-entry pass.
     pub fn classify_pack(&self, s: &Subject) -> u8 {
         let (device, parts) = PathParts::split(s.path);
-        let parts = parts.as_slice();
+        self.classify_parts(s, device, parts.as_slice(), self.rules.iter())
+    }
+
+    pub(crate) fn in_folder<'a>(&self, path: &'a str, count: usize) -> impl FnMut(&'a str, bool) -> u8 {
+        let mut child = String::with_capacity(path.len() + 64);
+        child.push_str(path);
+        //* filtering rules costs more than matching a few names
+        let mut prepared = (count >= 4).then(|| {
+            let (device, parent) = PathParts::split(path);
+            let mut parts = Vec::with_capacity(parent.as_slice().len() + 1);
+            parts.extend_from_slice(parent.as_slice());
+            let candidates: Vec<_> = self.rules.iter().filter(|r| {
+                r.enabled
+                    && (r.category.is_some() || r.data_table)
+                    && r.owner.is_empty()
+                    && r.sfo_category.is_empty()
+                    && r.has.is_empty()
+                    && (r.paths.is_empty() || r.paths.iter().any(|g| g.matches_prefix(device, &parts)))
+            }).collect();
+            (device, parts, candidates)
+        });
+        move |name, is_dir| {
+            child.truncate(path.len());
+            crate::tree::join(&mut child, name);
+            let subject = Subject::new(&child, is_dir);
+            let Some((device, parts, candidates)) = &mut prepared else { return self.classify_pack(&subject) };
+            if name.is_empty() || name.contains(['/', ':']) {
+                return self.classify_pack(&subject);
+            }
+            parts.push(name);
+            let class = self.classify_parts(&subject, device, parts, candidates.iter().copied());
+            parts.pop();
+            class
+        }
+    }
+
+    fn classify_parts<'a>(&self, s: &Subject, device: &str, parts: &[&str], rules: impl Iterator<Item = &'a Rule>) -> u8 {
         let ext = if s.is_dir { None } else { extension(s.path) };
         let derived_tid = s.title_id.or_else(|| parts.iter().copied().find(|p| is_title_id(p)));
-        for rule in &self.rules {
+        for rule in rules {
             if !rule.enabled || (rule.category.is_none() && !rule.data_table) {
                 continue;
             }
             if let Some(c) = rule.category {
-                if self.category_off[c as usize] {
+                if !rule.data_table && self.category_off[c as usize] {
                     continue;
                 }
             }

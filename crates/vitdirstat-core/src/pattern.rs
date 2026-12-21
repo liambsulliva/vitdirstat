@@ -104,18 +104,20 @@ impl Glob {
 
     /// Matches a path already split by [`PathParts::split`].
     pub fn matches_parts(&self, device: &str, parts: &[&str]) -> bool {
-        if let Some(Seg::Lit(lit)) = self.segments.first() {
-            let Some(first) = parts.first() else { return false };
+        self.matches_prefix(device, parts) && match_segments(&self.segments, parts)
+    }
+
+    pub(crate) fn matches_prefix(&self, device: &str, parts: &[&str]) -> bool {
+        if let (Some(Seg::Lit(lit)), Some(first)) = (self.segments.first(), parts.first()) {
             if first.len() != lit.len() || !first.eq_ignore_ascii_case(lit) {
                 return false;
             }
         }
-        let device_ok = match &self.device {
+        match &self.device {
             DevicePat::Any => true,
             DevicePat::User => USER_DEVICES.iter().any(|d| d.eq_ignore_ascii_case(device)),
             DevicePat::Name(n) => n.eq_ignore_ascii_case(device),
-        };
-        device_ok && match_segments(&self.segments, parts)
+        }
     }
 }
 
