@@ -1,0 +1,31 @@
+---
+import { download, repo } from "../data/release";
+import Vita from "./device/Vita.astro";
+import ButtonLink from "./ui/ButtonLink.astro";
+---
+
+<section class="wrap grid min-h-[min(100svh,900px)] content-center items-center gap-x-[clamp(28px,4vw,64px)] gap-y-8 py-[clamp(40px,8svh,80px)] md:grid-cols-2">
+  <div class="text-center md:text-left">
+    <h1 class="text-[clamp(56px,8vw,118px)]/none font-black tracking-[-0.045em]">
+      VitDirStat
+    </h1>
+    <p class="mt-5 text-[clamp(18px,1.6vw,22px)]/[1.45] text-balance">
+      See what fills your PS&nbsp;Vita, then clear it out.
+      <a
+        class="-ml-2 inline-block px-2.5 text-base text-muted hover:text-fg"
+        href="#vitashell"
+        aria-label="Footnote 1"
+      >
+        <sup>1</sup>
+      </a>
+    </p>
+    <div class="mt-7 flex flex-wrap justify-center gap-1 md:justify-start">
+      <ButtonLink href={download} isPrimary>
+        Download VPK
+      </ButtonLink>
+      <ButtonLink href="#install">Install</ButtonLink>
+      <ButtonLink href={repo}>GitHub</ButtonLink>
+    </div>
+  </div>
+  <Vita />
+</section>

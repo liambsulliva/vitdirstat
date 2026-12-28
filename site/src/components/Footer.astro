@@ -1,0 +1,24 @@
+---
+import { license, releases, repo } from "../data/release";
+---
+
+<footer class="bg-panel pt-8 pb-[calc(32px+env(safe-area-inset-bottom))] text-base">
+  <div class="wrap grid gap-6">
+    <p id="vitashell" class="max-w-[46em] text-muted">
+      <sup>1</sup> VitDirStat covers most everyday VitaShell file tasks. Keep
+      VitaShell for USB transfers, editing files, making ZIPs, browsing archives
+      and refreshing LiveArea.
+    </p>
+    <div class="flex flex-wrap items-center justify-between gap-x-8 gap-y-2">
+      <nav
+        class="-ml-2 flex flex-wrap [&_a]:px-2 [&_a]:py-1 [&_a]:underline"
+        aria-label="Links"
+      >
+        <a href={repo}>GitHub</a>
+        <a href={releases}>Releases</a>
+        <a href={license}>Licence</a>
+      </nav>
+      <p>Not affiliated with Sony.</p>
+    </div>
+  </div>
+</footer>

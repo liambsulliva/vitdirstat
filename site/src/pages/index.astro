@@ -1,0 +1,27 @@
+---
+import Footer from "../components/Footer.astro";
+import Hero from "../components/Hero.astro";
+import Install from "../components/install/Install.astro";
+import Mosaic from "../components/Mosaic.astro";
+import Scenes from "../components/scenes/Scenes.astro";
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout
+  title="VitDirStat"
+  description="See what fills your PS Vita, then clear it out. A treemap and file manager for hacked consoles."
+>
+  <Mosaic />
+  <main>
+    <Hero />
+    <Scenes />
+    <Install />
+  </main>
+  <Footer />
+</Layout>
+
+<script>
+  import { startCopyButtons } from "../lib/copyCode";
+
+  startCopyButtons();
+</script>

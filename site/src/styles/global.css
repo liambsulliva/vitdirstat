@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Zen Kaku Gothic New", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --color-bg: #0f0f0f;
+  --color-fg: #fff;
+  --color-muted: #b5b5b5;
+  --color-line: #333;
+  --color-panel: #1b1b1b;
+  --color-greyed: #262626;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --games: #81d7a5;
+    --apps: #7baeff;
+    --media: #e99af7;
+    --saves: #f5cf77;
+    --system: #cea580;
+    --cruft: #ffa581;
+    --other: #8a8a8a;
+    --pad: clamp(24px, 6vw, 96px);
+  }
+
+  html {
+    @apply bg-bg font-medium text-fg antialiased;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    @apply relative overflow-x-clip font-sans text-lg/normal;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  a {
+    text-underline-offset: 0.2em;
+  }
+
+  :focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+}
+
+@utility wrap {
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: max(var(--pad), env(safe-area-inset-left))
+    max(var(--pad), env(safe-area-inset-right));
+}
+
+@utility heading {
+  @apply text-center text-[clamp(34px,3.9vw,58px)]/[1.06] font-black tracking-[-0.025em] text-balance md:text-left;
+}
+
+@utility press-* {
+  transition:
+    transform 460ms cubic-bezier(0.34, 2.1, 0.5, 1),
+    background-color 150ms;
+
+  &:active {
+    transform: scale(--value([number]));
+    transition-duration: 90ms;
+    transition-timing-function: ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &:active {
+      transform: none;
+    }
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

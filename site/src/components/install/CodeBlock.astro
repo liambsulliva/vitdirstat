@@ -1,0 +1,35 @@
+---
+import CheckIcon from "../icons/CheckIcon.astro";
+import CopyIcon from "../icons/CopyIcon.astro";
+
+interface Props {
+  lines: string[];
+  output?: string;
+  label: string;
+}
+
+const { lines, output, label } = Astro.props;
+---
+
+<div
+  class="group relative border border-line bg-bg pr-14"
+  data-code={lines.join("\n")}
+>
+  <div class="no-scrollbar overflow-x-auto py-4 pl-4 font-mono text-sm/[1.7] whitespace-nowrap">
+    {lines.map((line) => (
+      <p>
+        <span class="text-muted select-none">$ </span>
+        {line}
+      </p>
+    ))}
+    {output && <p class="text-muted">{output}</p>}
+  </div>
+  <button
+    class="press-0.95 absolute top-1 right-1 grid size-11 place-items-center bg-bg text-muted hover:bg-greyed hover:text-fg"
+    data-copy
+    aria-label={label}
+  >
+    <CopyIcon class="size-5 group-data-copied:hidden" />
+    <CheckIcon class="hidden size-5 group-data-copied:block" />
+  </button>
+</div>

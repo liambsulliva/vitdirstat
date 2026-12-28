@@ -1,0 +1,55 @@
+---
+import { download, file } from "../../data/release";
+import ButtonLink from "../ui/ButtonLink.astro";
+import CodeBlock from "./CodeBlock.astro";
+import Step from "./Step.astro";
+
+const needs = [
+  "A hacked PS Vita",
+  "VitaShell",
+  "Unsafe homebrew turned on in HENkaku Settings",
+];
+---
+
+<section
+  id="install"
+  class="wrap grid items-start gap-x-[clamp(28px,5vw,80px)] gap-y-7 py-[clamp(56px,11svh,120px)] md:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] md:gap-y-9"
+>
+  <h2 class="heading md:col-span-2">Install</h2>
+  <div class="grid gap-5 bg-panel p-6 md:p-7">
+    <h3 class="text-xl/[1.3] font-bold">What you need</h3>
+    <ul class="grid gap-2.5">
+      {needs.map((need) => (
+        <li class="border-t border-line pt-2.5">{need}</li>
+      ))}
+    </ul>
+    <ButtonLink href={download} isPrimary>
+      Download VPK
+    </ButtonLink>
+  </div>
+  <ol class="grid grid-cols-[minmax(0,1fr)] gap-9">
+    <Step title="Download the VPK">
+      <CodeBlock
+        lines={[
+          `curl -LO "${download}{,.sha256}"`,
+          `shasum -a 256 -c ${file}.sha256`,
+        ]}
+        output={`${file}: OK`}
+        label="Copy the download commands"
+      />
+    </Step>
+    <Step title="Copy it to the Vita">
+      <p>
+        In VitaShell, press START, set the SELECT button to FTP, then press
+        SELECT to see the address.
+      </p>
+      <CodeBlock
+        lines={[`curl -T ${file} ftp://VITA-ADDRESS:1337/ux0:/`]}
+        label="Copy the upload command"
+      />
+    </Step>
+    <Step title="Install it">
+      <p>Press × on the file in VitaShell, then × to accept each question.</p>
+    </Step>
+  </ol>
+</section>
